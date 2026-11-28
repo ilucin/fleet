@@ -23,6 +23,14 @@
 //! with `requestShape: "background"`, no `finished: true`, and a transcript created since the
 //! process started is a running background agent.
 //!
+//! A background agent whose turn ended while shells *it* started still run is not done for
+//! Claude: it waits on them and resumes when one reports (its notification says "waiting on
+//! its own background work"). Those are `waiting`, with their shell count, from the agent
+//! transcripts: a `backgroundTaskId` result starts a shell, a `<task-notification>` or
+//! `TaskStop` / `KillShell` ends it. Agent transcripts grow to hundreds of MB per session
+//! and `fleet list` is a fresh process, so the scan is kept on disk (`$XDG_STATE_HOME/fleet/
+//! agent-shells/<session>.json`: offset and open shells per transcript) and resumed.
+//!
 //! None of this is a stable Claude Code API: what is not recognised changes nothing (the
 //! registry status stands). Like [`super::prompted`], the first read scans the tail
 //! (2 MiB) and later reads only what was appended.
@@ -48,11 +56,14 @@ pub struct Background {
     pub agents: Vec<Agent>,
     /// Running background shells (`run_in_background` Bash).
     pub shells: u32,
+    /// Background agents whose turn ended while their own shells run (`shells` each): Claude
+    /// resumes them when one reports.
+    pub waiting: Vec<Agent>,
 }
 
 impl Background {
     pub fn is_empty(&self) -> bool {
-        self.agents.is_empty() && self.shells == 0
+        self.agents.is_empty() && self.shells == 0 && self.waiting.is_empty()
     }
 }
 
@@ -73,6 +84,8 @@ pub struct Agent {
     pub last_activity_at: Option<i64>,
     /// Its last tool call, short: `Bash: run the tests`.
     pub activity: Option<String>,
+    /// Background shells it started that still run (set on `waiting` agents).
+    pub shells: u32,
 }
 
 /// The main thread and what runs beside it.
@@ -149,15 +162,18 @@ fn main_of(st: &State, path: &Path, started_at: Option<i64>) -> Main {
         .filter(|a| alive(a.started_at))
         .cloned()
         .collect();
+    let mut waiting = Vec::new();
     if let Some(start) = started_at {
-        agents.extend(unfinished(&subagents, start, |id| {
+        let (running, w) = from_meta(path, &subagents, start, |id| {
             st.agents.contains_key(id) || st.done.contains_key(id)
-        }));
+        });
+        agents.extend(running);
+        waiting = w;
     }
     if st.ended_at.is_none() {
         agents.extend(st.foreground.values().cloned());
     }
-    for a in &mut agents {
+    for a in agents.iter_mut().chain(waiting.iter_mut()) {
         if a.id.is_empty() {
             continue;
         }
@@ -173,27 +189,43 @@ fn main_of(st: &State, path: &Path, started_at: Option<i64>) -> Main {
         }
     }
     agents.sort_by_key(|a| a.started_at.unwrap_or(0));
+    waiting.sort_by_key(|a| a.started_at.unwrap_or(0));
     Main {
         ended_at: st.ended_at,
         background: Background {
             agents,
             shells: st.shells.values().filter(|at| alive(**at)).count() as u32,
+            waiting,
         },
     }
 }
 
-/// Background agents the meta files say are running, launched since `start` (ms), except
-/// those `known` from the transcript (running or finished there).
-fn unfinished(subagents: &Path, start: i64, known: impl Fn(&str) -> bool) -> Vec<Agent> {
+/// From the meta files, background agents launched since `start` (ms): those running, except
+/// the ones `known` from the transcript (running or finished there), and those finished but
+/// waiting on shells of their own.
+fn from_meta(
+    transcript: &Path,
+    subagents: &Path,
+    start: i64,
+    known: impl Fn(&str) -> bool,
+) -> (Vec<Agent>, Vec<Agent>) {
+    let (mut running, mut waiting) = (Vec::new(), Vec::new());
     let Ok(entries) = std::fs::read_dir(subagents) else {
-        return Vec::new();
+        return (running, waiting);
     };
     let ms = |t: std::io::Result<std::time::SystemTime>| {
         t.ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64)
     };
-    let mut out = Vec::new();
+    let cache_file = shells_cache_file(transcript);
+    let mut cache = cache_file
+        .as_deref()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| serde_json::from_str::<ShellsCache>(&t).ok())
+        .unwrap_or_default();
+    let before = cache.clone();
+    let mut seen = std::collections::BTreeSet::new();
     for e in entries.flatten() {
         let name = e.file_name();
         let Some(id) = name
@@ -202,26 +234,24 @@ fn unfinished(subagents: &Path, start: i64, known: impl Fn(&str) -> bool) -> Vec
         else {
             continue;
         };
-        if known(id) {
-            continue;
-        }
         let Some(meta) = std::fs::read_to_string(e.path())
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         else {
             continue;
         };
-        if meta["requestShape"] != "background" || meta["finished"] == true {
+        if meta["requestShape"] != "background" {
             continue;
         }
-        let Ok(m) = std::fs::metadata(subagents.join(format!("agent-{id}.jsonl"))) else {
+        let file = subagents.join(format!("agent-{id}.jsonl"));
+        let Ok(m) = std::fs::metadata(&file) else {
             continue;
         };
         let created = ms(m.created()).or(ms(m.modified()));
         if created.is_none_or(|c| c < start) {
             continue;
         }
-        out.push(Agent {
+        let agent = || Agent {
             id: id.to_string(),
             description: text(&meta["description"]),
             agent_type: text(&meta["agentType"]),
@@ -229,9 +259,126 @@ fn unfinished(subagents: &Path, start: i64, known: impl Fn(&str) -> bool) -> Vec
             background: true,
             started_at: created,
             ..Default::default()
-        });
+        };
+        if meta["finished"] != true {
+            if !known(id) {
+                running.push(agent());
+            }
+            continue;
+        }
+        seen.insert(id.to_string());
+        let entry = cache.agents.entry(id.to_string()).or_default();
+        if entry.offset > m.len() {
+            *entry = AgentShells::default();
+        }
+        if entry.offset < m.len() {
+            scan_shells(&file, entry, m.len());
+        }
+        if !entry.open.is_empty() {
+            waiting.push(Agent {
+                shells: entry.open.len() as u32,
+                ..agent()
+            });
+        }
     }
-    out
+    cache.agents.retain(|id, _| seen.contains(id));
+    if cache != before
+        && let Some(f) = cache_file
+    {
+        let _ = f.parent().map(std::fs::create_dir_all);
+        if let Ok(t) = serde_json::to_string(&cache) {
+            let tmp = f.with_extension("tmp");
+            if std::fs::write(&tmp, t).is_ok() {
+                let _ = std::fs::rename(&tmp, &f);
+            }
+        }
+    }
+    (running, waiting)
+}
+
+/// Open shells per finished agent of one session, and how far its transcript was read.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct ShellsCache {
+    agents: BTreeMap<String, AgentShells>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct AgentShells {
+    offset: u64,
+    open: std::collections::BTreeSet<String>,
+}
+
+fn shells_cache_file(transcript: &Path) -> Option<PathBuf> {
+    let sid = transcript.file_stem()?.to_str()?;
+    #[cfg(test)]
+    let base = std::env::temp_dir().join(format!("fleet-test-state-{}", std::process::id()));
+    #[cfg(not(test))]
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".local/state")))?;
+    // The project dir too: session ids are unique, but test homes reuse them.
+    let proj = transcript.parent()?.file_name()?.to_str()?;
+    Some(
+        base.join("fleet")
+            .join("agent-shells")
+            .join(format!("{proj}--{sid}.json")),
+    )
+}
+
+/// Read an agent transcript from `entry.offset` to `size`: shells it started and stopped.
+fn scan_shells(file: &Path, entry: &mut AgentShells, size: u64) {
+    let Ok(mut f) = File::open(file) else {
+        return;
+    };
+    if f.seek(SeekFrom::Start(entry.offset)).is_err() {
+        return;
+    }
+    let mut buf = Vec::new();
+    if f.take(size - entry.offset).read_to_end(&mut buf).is_err() {
+        return;
+    }
+    let whole = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    for line in String::from_utf8_lossy(&buf[..whole]).lines() {
+        let started = line.contains("\"backgroundTaskId\"");
+        let reported = line.contains("<task-notification>");
+        let stopped = line.contains("\"TaskStop\"")
+            || line.contains("\"KillShell\"")
+            || line.contains("\"KillBash\"");
+        if !(started || reported || stopped) {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if reported && v["type"] != "assistant" {
+            for id in notified(line) {
+                entry.open.remove(&id);
+            }
+        }
+        if started && let Some(id) = v["toolUseResult"]["backgroundTaskId"].as_str() {
+            entry.open.insert(id.to_string());
+        }
+        if stopped && v["type"] == "assistant" {
+            for b in v["message"]["content"].as_array().into_iter().flatten() {
+                if b["type"] == "tool_use"
+                    && matches!(
+                        b["name"].as_str(),
+                        Some("TaskStop" | "KillShell" | "KillBash")
+                    )
+                {
+                    for key in ["task_id", "shell_id", "id"] {
+                        if let Some(id) = b["input"][key].as_str() {
+                            entry.open.remove(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    entry.offset += whole as u64;
 }
 
 fn scan(path: &Path, st: &mut State, start: u64, size: u64, aligned: bool) -> Option<()> {
@@ -707,6 +854,51 @@ mod tests {
         // No process start known: the meta files are not trusted.
         let m = for_session(h.path(), Some(&cwd), sid, None).unwrap();
         assert!(m.background.agents.is_empty());
+    }
+
+    #[test]
+    fn a_finished_agent_with_its_own_shells_running_is_waiting() {
+        let (h, cwd) = home();
+        let dir = proj(h.path(), &cwd);
+        let sid = "s-wait";
+        write(&dir, sid, &[prompt(T3), end(T4)]);
+        let sub = dir.join(sid).join("subagents");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(
+            sub.join("agent-w1.meta.json"),
+            r#"{"agentType":"fork","description":"tiles","requestShape":"background","model":"inherit","finished":true}"#,
+        )
+        .unwrap();
+        let line = |v: Value| format!("{v}\n");
+        let started = |task: &str| {
+            line(
+                json!({"type":"user","isSidechain":true,"message":{"content":[{"type":"tool_result","tool_use_id":"x","content":"…"}]},"toolUseResult":{"backgroundTaskId":task}}),
+            )
+        };
+        let note = |task: &str| {
+            line(
+                json!({"type":"user","isSidechain":true,"message":{"content":format!("<task-notification>\n<task-id>{task}</task-id>\n<status>completed</status>\n</task-notification>")}}),
+            )
+        };
+        let file = sub.join("agent-w1.jsonl");
+        std::fs::write(&file, started("b1") + &started("b2") + &note("b1")).unwrap();
+
+        let m = for_session(h.path(), Some(&cwd), sid, Some(0)).unwrap();
+        assert!(m.background.agents.is_empty());
+        assert_eq!(m.background.waiting.len(), 1);
+        let w = &m.background.waiting[0];
+        assert_eq!((w.id.as_str(), w.shells), ("w1", 1));
+        assert_eq!(w.description.as_deref(), Some("tiles"));
+        assert_eq!(w.model, None);
+
+        // A stop appended: read on from where the last scan ended.
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap();
+        f.write_all(line(json!({"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","id":"k","name":"TaskStop","input":{"task_id":"b2"}}]}})).as_bytes()).unwrap();
+        let m = for_session(h.path(), Some(&cwd), sid, Some(0)).unwrap();
+        assert!(m.background.is_empty());
     }
 
     #[test]

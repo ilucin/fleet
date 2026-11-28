@@ -249,7 +249,11 @@ That is the source of truth; `fleet` enriches each entry:
    finished agent again; `TaskStop` / `KillShell` stop one; what started before the process did is
    not running). Only the transcript's tail is read, so a background agent launched before it is
    taken from `subagents/agent-<id>.meta.json`: `requestShape: "background"`, no
-   `finished: true`, its transcript created since the process started. When the main turn has ended and something runs beside it (or the registry says
+   `finished: true`, its transcript created since the process started. A finished background
+   agent whose own shells still run (Claude: "waiting on its own background work", resumed when
+   one reports) is listed in `background.waiting` with `shells`, from its transcript (shells
+   started minus those notified or stopped); that scan is kept in
+   `$XDG_STATE_HOME/fleet/agent-shells/` and resumed, since agent transcripts get large. When the main turn has ended and something runs beside it (or the registry says
    `shell`), the session is reported `idle` — `updated_at` then is when the turn ended — with
    `background`. An `Agent` call not answered yet in a turn in progress is a foreground agent
    (`background: false`). None of this is a stable Claude Code API: what is not recognised leaves

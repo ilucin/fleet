@@ -60,6 +60,7 @@ test('statusMeta / statusLabel', () => {
   const agent = { id: 'a1', description: 'x', type: null, model: null, background: true, started_at: 1, last_activity_at: null, activity: null }
   expect(statusLabel({ status: 'idle', background: { agents: [agent, agent], shells: 1 } })).toBe('idle · 2 agents, 1 shell')
   expect(statusLabel({ status: 'idle', background: { agents: [], shells: 0 } })).toBe('idle')
+  expect(statusLabel({ status: 'idle', background: { agents: [agent], shells: 0, waiting: [agent, agent] } })).toBe('idle · 1 agent, 2 waiting')
   expect(statusLabel({ status: 'waiting', waiting_for: null })).toBe('needs you')
   expect(statusLabel({ status: 'busy', waiting_for: 'x' })).toBe('working')
 })

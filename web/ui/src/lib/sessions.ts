@@ -38,11 +38,16 @@ export function statusLabel(s: Pick<Session, 'status' | 'waiting_for' | 'backgro
   return bg ? `${meta.label} · ${bg}` : meta.label
 }
 
-/** "2 agents", "1 agent, 1 shell" — what runs beside the main thread; '' for nothing. */
+/** "2 agents", "1 agent, 1 shell, 3 waiting" — what runs beside the main thread; '' for nothing. */
 export function backgroundLabel(bg: Session['background']): string {
   if (!bg) return ''
   const n = bg.agents?.length ?? 0
-  return [n ? `${n} agent${n === 1 ? '' : 's'}` : '', bg.shells ? `${bg.shells} shell${bg.shells === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')
+  const w = bg.waiting?.length ?? 0
+  return [
+    n ? `${n} agent${n === 1 ? '' : 's'}` : '',
+    bg.shells ? `${bg.shells} shell${bg.shells === 1 ? '' : 's'}` : '',
+    w ? `${w} waiting` : '',
+  ].filter(Boolean).join(', ')
 }
 
 export type StatusFilterId = 'all' | 'waiting' | 'busy' | 'idle' | 'scheduled' | 'slack' | 'veranda' | 'github' | 'productive' | 'embedded'

@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { BotIcon, ChevronDownIcon, TerminalIcon } from "lucide-react";
+import {
+  BotIcon,
+  ChevronDownIcon,
+  HourglassIcon,
+  TerminalIcon,
+} from "lucide-react";
 
 import type { Session } from "@/api/types";
 import {
@@ -49,6 +54,12 @@ export function BackgroundChip({
               {s.background.shells}
             </>
           ) : null}
+          {!agents.length && !s.background?.shells && s.background?.waiting?.length ? (
+            <>
+              <HourglassIcon className="size-3 shrink-0" />
+              {s.background.waiting.length}
+            </>
+          ) : null}
         </span>
       </TooltipTrigger>
       <TooltipContent>
@@ -63,8 +74,9 @@ export function BackgroundChip({
 
 /**
  * Above the composer, like Claude Code's agent panel: what runs beside the main thread — each
- * subagent (what, type and model, how long, its last step) and the background shells. Folds to
- * one line. Nothing when none.
+ * subagent (what, type and model, how long, its last step), the background shells, and the
+ * agents that wait on shells of their own (Claude resumes them). Folds to one line. Nothing
+ * when none.
  */
 export function BackgroundPanel({
   session: s,
@@ -152,6 +164,28 @@ export function BackgroundPanel({
                     </div>
                   ) : null}
                 </div>
+              </li>
+            ))}
+            {(bg.waiting ?? []).map((a) => (
+              <li
+                key={`w-${a.id}`}
+                className="flex min-w-0 items-baseline gap-2 rounded-lg px-1.5 py-1 text-muted-foreground"
+                title="Its turn ended while shells it started still run; Claude resumes it when one reports."
+              >
+                <span
+                  className="size-1.5 shrink-0 self-center rounded-full border border-muted-foreground"
+                  aria-hidden
+                />
+                <span className="min-w-0 truncate text-sm">
+                  {a.description || "Subagent"}
+                </span>
+                <span className="min-w-0 shrink truncate text-xs text-dimmer">
+                  waiting on {a.shells ?? 1} shell{a.shells === 1 ? "" : "s"}
+                  {a.type ? ` · ${a.type}` : ""}
+                </span>
+                <span className="ml-auto shrink-0 text-xs text-dimmer tabular-nums">
+                  {a.started_at ? relTime(a.started_at, now) : ""}
+                </span>
               </li>
             ))}
             {bg.shells ? (

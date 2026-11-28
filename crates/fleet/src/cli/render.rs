@@ -245,6 +245,9 @@ pub fn background_words(bg: &crate::core::background::Background) -> String {
     if bg.shells > 0 {
         parts.push(plural(bg.shells as usize, "shell"));
     }
+    if !bg.waiting.is_empty() {
+        parts.push(format!("{} waiting", bg.waiting.len()));
+    }
     parts.join(", ")
 }
 

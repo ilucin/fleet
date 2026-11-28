@@ -20,11 +20,15 @@ export interface BackgroundAgent {
   last_activity_at: number | null
   /** Its last tool call: `Bash: run the tests`. */
   activity: string | null
+  /** Background shells of its own that still run (on `waiting` agents). */
+  shells?: number
 }
 
 export interface SessionBackground {
   agents: BackgroundAgent[]
   shells: number
+  /** Agents whose turn ended while their own shells run; Claude resumes them when one reports. */
+  waiting?: BackgroundAgent[]
 }
 
 export interface Session {
