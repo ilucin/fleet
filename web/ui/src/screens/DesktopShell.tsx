@@ -87,6 +87,8 @@ import {
 import { sessionTitle } from '@/lib/title'
 import { cn } from '@/lib/utils'
 import { NotesScreen } from '@/screens/NotesScreen'
+import { ArchitectureScreen } from '@/screens/ArchitectureScreen'
+import { parseArchLocation } from '@/lib/architectures'
 import { PrsScreen } from '@/screens/PrsScreen'
 import { TasksScreen } from '@/screens/TasksScreen'
 import { ReviewScreen } from '@/screens/ReviewScreen'
@@ -138,6 +140,8 @@ export function DesktopShell() {
   const prReviewLoc = parsePrReviewLocation(location)
   // `#/code/:host/:id`: VS Code on the session's checkout, the session beside it (the whole window too).
   const codeOpen = parseCodeLocation(location) !== null
+  // `#/arch…`: an architecture map, the whole window too.
+  const archOpen = parseArchLocation(location) !== null
   const reviewOpen = reviewLoc !== null || prReviewLoc !== null || codeOpen
   const notesHosts = useNotesHosts()
   const selected = match ? { host: params.host, id: params.id } : null
@@ -656,7 +660,7 @@ export function DesktopShell() {
   ]
 
   // Anything but `/`, `/settings`, `/usage`, `/bots`, `/inbox`, `/prs`, `/tasks`, notes and `/s/:host/:id` → the list (same as mobile).
-  if (!match && !settingsOpen && !usageOpen && !jobsOpen && !inboxOpen && !operatorOpen && !memosOpen && !notesOpen && !prsOpen && !tasksOpen && !reviewOpen && location !== '/') return <Redirect to="/" replace />
+  if (!match && !settingsOpen && !usageOpen && !jobsOpen && !inboxOpen && !operatorOpen && !memosOpen && !notesOpen && !prsOpen && !tasksOpen && !reviewOpen && !archOpen && location !== '/') return <Redirect to="/" replace />
 
   const onSearchNav = (a: 'next' | 'prev' | 'open') => {
     if (a === 'open') {
@@ -700,6 +704,10 @@ export function DesktopShell() {
       {reviewOpen ? (
         <main className="flex min-h-0 min-w-0 flex-1">
           {codeOpen ? <CodeScreen layout="pane" /> : <ReviewScreen layout="pane" />}
+        </main>
+      ) : archOpen ? (
+        <main className="flex min-h-0 min-w-0 flex-1">
+          <ArchitectureScreen />
         </main>
       ) : (
         <>

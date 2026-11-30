@@ -33,6 +33,7 @@ import { createPrNotes } from './lib/pr-notes.mjs';
 import { createFiles } from './lib/files.mjs';
 import { createNotes } from './lib/notes.mjs';
 import { createSpawnDirsEditor } from './lib/spawn-dirs.mjs';
+import { createArchitectures } from './lib/architectures.mjs';
 import { createRepos } from './lib/repos.mjs';
 import { createJobs } from './lib/jobs.mjs';
 import { createTouchedIndex } from './lib/touched.mjs';
@@ -483,6 +484,8 @@ const handleApi = createApi({
   })(),
   // Settings → Start directories: writes through `fleet config set`, hot-reloads config.spawnDirs.
   spawnDirs: createSpawnDirsEditor({ config, configFile: config.configFile ?? configPath(process.env), cli }),
+  // Architecture maps: Settings → Architectures, builds run here, the viewer page.
+  architectures: createArchitectures({ config, configFile: config.configFile ?? configPath(process.env), cli, log: (m) => console.log(m) }),
   // Settings → Git repos: `fleet --local repos …` + `fleet config set repos`.
   repos: createRepos({ cli, configFile: config.configFile ?? configPath(process.env), self: config.self }),
   // Jobs screen: `fleet --local jobs …` (list / show / run now / enable|disable).

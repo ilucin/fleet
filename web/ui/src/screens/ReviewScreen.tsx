@@ -1,4 +1,4 @@
-import { ExternalLinkIcon, FileDiffIcon, NetworkIcon, RefreshCwIcon, SparklesIcon, ChevronLeftIcon, Columns2Icon, FoldVerticalIcon, FolderGitIcon, GitBranchIcon, ListTreeIcon, MessageSquarePlusIcon, MessageSquareTextIcon, RowsIcon, UnfoldVerticalIcon } from 'lucide-react'
+import { BoxesIcon, ExternalLinkIcon, FileDiffIcon, NetworkIcon, RefreshCwIcon, SparklesIcon, ChevronLeftIcon, Columns2Icon, FoldVerticalIcon, FolderGitIcon, GitBranchIcon, ListTreeIcon, MessageSquarePlusIcon, MessageSquareTextIcon, RowsIcon, UnfoldVerticalIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { useLocation } from 'wouter'
@@ -26,6 +26,10 @@ import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { useFleet } from '@/hooks/useFleet'
+import { usePrs } from '@/hooks/usePrs'
+import { ArchAsk } from '@/components/arch/ArchAsk'
+import { ArchViewer, type ArchSelection } from '@/components/arch/ArchViewer'
+import { archForPrs, fleetArchitectures, linkedPrs, prRefOf as archPrRef, revOf } from '@/lib/architectures'
 import { useDiff } from '@/hooks/useDiff'
 import { useLazyFiles } from '@/hooks/useLazyFiles'
 import { useSpecMap } from '@/hooks/useSpecMap'
@@ -51,7 +55,8 @@ const NO_THREADS: ReviewThread[] = []
 const parseView = (r: string) => (r === 'split' || r === 'unified' ? r : undefined)
 const parseBool = (r: string) => (r === 'true' ? true : r === 'false' ? false : undefined)
 const parseTarget = (r: string) => (r === 'session' || r === 'note' ? r : undefined)
-const parseMode = (r: string) => (r === 'files' || r === 'map' ? r : undefined)
+type ReviewMode = 'files' | 'map' | 'arch'
+const parseMode = (r: string) => (r === 'files' || r === 'map' || r === 'arch' ? r : undefined)
 const PLAIN_RE = /\.plain$/i
 const SECTION_TITLE: Record<EntryBucket, string> = { pr: 'Pull requests', done: 'Merged or closed', local: 'Without a PR' }
 
@@ -64,6 +69,20 @@ const DEFAULT_SHOWN = FILE_KINDS.filter((k) => DEFAULT_KINDS[k.kind]).map((k) =>
 const parseKinds = (r: string) => (r === '' || r.split(',').every((k) => KIND_NAMES.has(k)) ? r : undefined)
 
 type Layout = 'screen' | 'pane'
+
+/** The PRs of a review that belong to a configured architecture, and where to ask about the map. */
+interface ReviewArch {
+  host: string
+  id: string
+  name: string
+  /** `owner/repo#n`, lower case, sorted */
+  prs: string[]
+  rev: string | null
+  /** the session a question about a box goes to (a session's review); else a new one */
+  session: { host: string; id: string; label: string } | null
+  /** a PR review: its PRs on the same branch in the architecture's other repos, in the diff or not */
+  linked?: { count: number; on: boolean; set: (on: boolean) => void } | null
+}
 
 /** What the reviewer needs from where the diff comes from: a session's checkouts, or a PR without a session. */
 interface ReviewSource {
@@ -105,6 +124,8 @@ interface ReviewSource {
   lazy?: { need: (repo: DiffRepo, file: DiffFile) => void; failed: (repo: DiffRepo, file: DiffFile) => boolean }
   /** The Map view: the spec map of the same entries (a session's review; scoped like its diff). */
   specMap?: { host: string; id: string; root: string | null }
+  /** The Architecture view: the diff these PRs make to a configured architecture (built on its host). */
+  arch?: ReviewArch | null
   /** A session's entries that have a PR: notes on them, and a worktree for one without. */
   prs?: {
     notes: Record<string, PrNote[]>
@@ -182,6 +203,7 @@ function SessionReview({ host, id, root, layout }: { host: string; id: string; r
   const askStart = useCallback((body: AskBody) => api.ask(host, id, body).then((r) => r.ask), [host, id])
   const entryPrs = useMemo(() => (data?.repos ?? []).flatMap((r) => (r.pr ? [r.pr] : [])), [data])
   const prNotes = useSessionPrNotes(host, entryPrs)
+  const archMatch = useMemo(() => archForPrs(fleetArchitectures(fleet?.hosts), entryPrs), [fleet, entryPrs])
   const { refresh: refreshDiff } = useDiffRefresh
   const setUp = useCallback(
     async (pr: ReviewPr) => {
@@ -230,6 +252,9 @@ function SessionReview({ host, id, root, layout }: { host: string; id: string; r
     hint: 'To comment: select code with the mouse, or click a line number (shift-click for a range). The comment goes to the session with those lines.',
     lazy: { need: lazy.need, failed: lazy.failed },
     specMap: { host, id, root },
+    arch: archMatch
+      ? { host: archMatch.arch.host, id: archMatch.arch.id, name: archMatch.arch.name, prs: archMatch.prs.map(archPrRef), rev: revOf(archMatch.prs), session: { host, id, label: typeof title === 'string' ? title : 'the session' } }
+      : null,
     fullFile: (repo, file) => fullFileOf(repo, file, (at) => api.diffFiles(host, id, { root: repo.root, ...at })),
     prs: {
       notes: prNotes.notes,
@@ -263,6 +288,27 @@ function PrReview({ host, pr, from, layout }: { host: string; pr: PrKey; from: {
     [host, pr.owner, pr.repo, pr.number, head, base],
   )
   const ref = `${pr.owner}/${pr.repo}#${pr.number}`
+  // The architecture this PR's repo belongs to; its PRs on the same branch in the architecture's other repos join the diff.
+  const prsBoard = usePrs()
+  const [withLinked, setWithLinked] = usePersistentState<boolean>('fleet.archLinked', false, parseBool)
+  const arch = useMemo((): ReviewArch | null => {
+    const archs = fleetArchitectures(fleet?.hosts)
+    const self = { owner: pr.owner, repo: pr.repo, number: pr.number, headBranch: info?.headBranch ?? null, headOid: info?.headOid ?? null }
+    const m = archForPrs(archs, [self])
+    if (!m) return null
+    const linked = linkedPrs(m.arch, self, (prsBoard.data?.prs ?? []).map((p) => ({ owner: p.owner, repo: p.repo, number: p.number, headBranch: p.headBranch, headOid: p.headOid })))
+    const used = withLinked ? linked : [self]
+    return {
+      host: m.arch.host,
+      id: m.arch.id,
+      name: m.arch.name,
+      prs: used.map(archPrRef).sort(),
+      rev: revOf(used),
+      session: null,
+      linked: linked.length > 1 ? { count: linked.length - 1, on: withLinked, set: setWithLinked } : null,
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fleet, pr.owner, pr.repo, pr.number, info?.headBranch, info?.headOid, prsBoard.data, withLinked])
   const handoff = async (summary: string) => {
     if (!canSpawnOn(fleet, host)) {
       toast.error(`${host} runs no agent sessions`, { description: 'Its config says spawn: false' })
@@ -308,6 +354,7 @@ function PrReview({ host, pr, from, layout }: { host: string; pr: PrKey; from: {
     askStart,
     plainSession: null,
     chat: null,
+    arch,
     notes: {
       post: (thread) => {
         if (!head) {
@@ -349,6 +396,48 @@ function PrReview({ host, pr, from, layout }: { host: string; pr: PrKey; from: {
   return <ReviewView layout={layout} source={source} />
 }
 
+const MODE_INFO: Record<ReviewMode, { label: string; title: string; icon: ReactNode }> = {
+  files: { label: 'Files', title: 'Files: the diff', icon: <FileDiffIcon /> },
+  map: { label: 'Map', title: 'Map: how the specs’ modules and concepts relate, and what the change did to them', icon: <NetworkIcon /> },
+  arch: { label: 'Architecture', title: 'Architecture: what the change does to the system’s architecture map', icon: <BoxesIcon /> },
+}
+
+/** The Architecture view: the PRs' architecture diff, built on the architecture's host, drawn by the viewer. */
+function ArchPane({ arch }: { arch: ReviewArch }) {
+  const [, navigate] = useLocation()
+  const [selection, setSelection] = useState<ArchSelection | null>(null)
+  const onSelect = useCallback((s: ArchSelection | null) => setSelection(s), [])
+  const target = useMemo(() => ({ kind: 'diff' as const, prs: arch.prs, rev: arch.rev }), [arch.prs, arch.rev])
+  return (
+    <ArchViewer
+      key={`${arch.host}/${arch.id}/${arch.prs.join(',')}`}
+      host={arch.host}
+      id={arch.id}
+      target={target}
+      onSelect={onSelect}
+      toolbar={
+        <>
+          <span className="max-w-72 truncate font-mono" title={`The diff of ${arch.prs.join(' + ')} on ${arch.name}`}>
+            {arch.name} · {arch.prs.map((p) => p.replace(/^[^/]+\//, '')).join(' + ')}
+          </span>
+          {arch.linked ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7"
+              title={arch.linked.on ? 'Diff this PR alone: the other repos at their current state' : `Add the ${arch.linked.count} PR(s) on the same branch in the architecture's other repos`}
+              onClick={() => arch.linked?.set(!arch.linked.on)}
+            >
+              {arch.linked.on ? 'This PR only' : `+ ${arch.linked.count} linked`}
+            </Button>
+          ) : null}
+          <ArchAsk selection={selection} ctx={{ name: arch.name, host: arch.host, id: arch.id, kind: 'diff', prs: arch.prs }} session={arch.session} onOpenSession={(href) => navigate(href)} />
+        </>
+      }
+    />
+  )
+}
+
 function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }) {
   const pane = layout === 'pane'
   const { host, data, error, changedAt, plainSession } = source
@@ -358,10 +447,12 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
   const [showTree, setShowTree] = usePersistentState<boolean>('fleet.reviewTree', true, parseBool)
   const [showChat, setShowChat] = usePersistentState<boolean>('fleet.reviewChat', true, parseBool)
   // Files (the diff) or Map (the specs' graph): Map only for a session whose change has .plain files.
-  const [modeRaw, setMode] = usePersistentState<'files' | 'map'>('fleet.reviewMode', 'files', parseMode)
+  const [modeRaw, setMode] = usePersistentState<ReviewMode>('fleet.reviewMode', 'files', parseMode)
   const hasPlain = useMemo(() => (data?.repos ?? []).some((r) => r.files?.some((f) => PLAIN_RE.test(f.path) || PLAIN_RE.test(f.oldPath ?? ''))), [data])
   const canMap = !!source.specMap && hasPlain
-  const mode = canMap ? modeRaw : 'files'
+  const canArch = !!source.arch
+  const mode: ReviewMode = modeRaw === 'map' && canMap ? 'map' : modeRaw === 'arch' && canArch ? 'arch' : 'files'
+  const modes: ReviewMode[] = ['files', ...(canMap ? (['map'] as const) : []), ...(canArch ? (['arch'] as const) : [])]
 
   const [shownRaw, setShownRaw] = usePersistentState<string>('fleet.reviewKinds', DEFAULT_SHOWN, parseKinds)
   const shown = useMemo(() => {
@@ -717,26 +808,25 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
           {pane ? source.submit.label : (source.submit.shortLabel ?? source.submit.label)}
           {toSubmit ? ` (${toSubmit})` : ''}
         </Button>
-        {canMap && !pane ? (
-          // Phone: one button to the other view, so the title keeps its room.
+        {modes.length > 1 && !pane ? (
+          // Phone: one button to the next view, so the title keeps its room.
           <Button
             variant="ghost"
             size="icon"
             className="size-10 shrink-0 rounded-xl"
-            aria-label={mode === 'map' ? 'Files' : 'Map'}
-            title={mode === 'map' ? 'Files: the diff' : 'Map: how the specs’ modules and concepts relate'}
-            onClick={() => setMode(mode === 'map' ? 'files' : 'map')}
+            aria-label={MODE_INFO[modes[(modes.indexOf(mode) + 1) % modes.length]].label}
+            title={MODE_INFO[modes[(modes.indexOf(mode) + 1) % modes.length]].title}
+            onClick={() => setMode(modes[(modes.indexOf(mode) + 1) % modes.length])}
           >
-            {mode === 'map' ? <FileDiffIcon className="size-5" /> : <NetworkIcon className="size-5" />}
+            {MODE_INFO[modes[(modes.indexOf(mode) + 1) % modes.length]].icon}
           </Button>
-        ) : canMap ? (
-          <ToggleGroup type="single" value={mode} onValueChange={(v) => v && setMode(v as 'files' | 'map')} spacing={0} aria-label="Review view" className="shrink-0 rounded-xl bg-muted p-0.5">
-            <ToggleGroupItem value="files" aria-label="Files" title="Files: the diff" className={toggleItem}>
-              <FileDiffIcon />
-            </ToggleGroupItem>
-            <ToggleGroupItem value="map" aria-label="Map" title="Map: how the specs’ modules and concepts relate, and what the change did to them" className={toggleItem}>
-              <NetworkIcon />
-            </ToggleGroupItem>
+        ) : modes.length > 1 ? (
+          <ToggleGroup type="single" value={mode} onValueChange={(v) => v && setMode(v as ReviewMode)} spacing={0} aria-label="Review view" className="shrink-0 rounded-xl bg-muted p-0.5">
+            {modes.map((m) => (
+              <ToggleGroupItem key={m} value={m} aria-label={MODE_INFO[m].label} title={m === 'arch' && source.arch ? `${MODE_INFO.arch.title} (${source.arch.name})` : MODE_INFO[m].title} className={toggleItem}>
+                {MODE_INFO[m].icon}
+              </ToggleGroupItem>
+            ))}
           </ToggleGroup>
         ) : null}
         {mode === 'files' ? (
@@ -949,7 +1039,14 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
     </div>
   )
 
-  const main = mode === 'map' && source.specMap ? <MapPane {...source.specMap} onOpenFile={openFromMap} pane={pane} chatOpen={showChat} onChatOpen={setShowChat} /> : body
+  const main =
+    mode === 'map' && source.specMap ? (
+      <MapPane {...source.specMap} onOpenFile={openFromMap} pane={pane} chatOpen={showChat} onChatOpen={setShowChat} />
+    ) : mode === 'arch' && source.arch ? (
+      <ArchPane arch={source.arch} />
+    ) : (
+      body
+    )
 
   const fullDialog = <FullFileDialog target={fullTarget} view={view} load={loadFull} onClose={() => setFullTarget(null)} />
 

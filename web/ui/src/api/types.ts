@@ -260,6 +260,8 @@ export interface Host {
   home?: string
   /** Set when that host's server has a notes explorer (`web.notes.root`). */
   notes?: { name: string | null }
+  /** The architecture maps this host builds (config `architectures`); absent when none. */
+  architectures?: ArchitectureSummary[]
   /** A shared shed (config `hosts.<name>.shared`, as the serving host sees it): out of the default view, the Inbox and the waiting count. Older servers omit it. */
   shared?: boolean
   /** That host's load, when its server watches it (config `resources.enabled`); absent otherwise. */
@@ -2440,4 +2442,58 @@ export interface BeadDetail {
   parent: { id: string; title: string; status: string } | null
   children: BeadIssue[]
   comments: { author: string | null; text: string; createdAt: string | null }[]
+}
+
+// ---- architecture maps (docs/architecture.md → Architecture maps) ------------------------------
+
+/** What /api/fleet advertises per host: enough to match a PR's repo to an architecture. */
+export interface ArchitectureSummary {
+  id: string
+  name: string
+  /** the GitHub `owner/name`s (lower case) of the repos it spans */
+  remotes: string[]
+  map: boolean
+  diff: boolean
+}
+
+/** One build of an architecture: its current map, or the diff of a set of PRs. */
+export interface ArchitectureBuild {
+  host: string
+  id: string
+  name: string
+  kind: 'map' | 'diff'
+  key: string
+  prs: string[]
+  rev: string | null
+  state: 'none' | 'queued' | 'building' | 'ready' | 'error'
+  queuedAt: number | null
+  startedAt: number | null
+  builtAt: number | null
+  durationMs: number | null
+  builtRev: string | null
+  error: string | null
+  /** the command's output, its last 8 KB */
+  log: string
+  stats: { boxes: number; relations: number; changes?: number; counts?: { added: number; changed: number; removed: number } | null; notice?: string | null } | null
+  hasModel: boolean
+}
+
+/** One Settings → Architectures entry (config `architectures`). */
+export interface ArchitectureEntry {
+  id: string
+  name: string
+  repos: { path: string; remote?: string | null }[]
+  central: string | null
+  map: string | null
+  diff: string | null
+  timeoutMinutes?: number | null
+}
+
+export interface ArchitecturesResponse {
+  host: string
+  architectures: (Omit<ArchitectureEntry, 'repos'> & {
+    repos: { path: string; resolved: string; exists: boolean; remote: string | null; remoteOverride?: string }[]
+    lastMap: ArchitectureBuild | null
+  })[]
+  saved?: boolean
 }

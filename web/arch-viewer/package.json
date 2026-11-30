@@ -1,0 +1,19 @@
+{
+  "name": "@fleet/arch-viewer",
+  "version": "1.0.0",
+  "description": "A zoomable canvas viewer for architecture model JSON (Fleet's architecture model contract): semantic zoom, perspectives, flows, diffs.",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.mjs",
+    "./layout.js": "./layout.js",
+    "./template.html": "./template.html"
+  },
+  "files": ["index.mjs", "layout.js", "template.html", "README.md"],
+  "peerDependencies": {
+    "elkjs": "^0.12.0"
+  },
+  "peerDependenciesMeta": {
+    "elkjs": { "optional": true }
+  }
+}
