@@ -29,6 +29,4 @@ fs.writeFileSync('index.html', renderPage(data))   // self-contained; opens from
 - `render(template, data, live)` fills a custom template, with `live` for a page that listens for
   server-sent `model` events (a dev server with hot reload).
 
-It started as the work repo's architecture pilot viewer and now lives here, so there is one copy.
-That repo's compiler and CLI import it and keep only their own tooling: the compile step, the dev
-server and the screenshot script.
+It started as the viewer of another repo's architecture pilot. That repo keeps its own copy for now; any change to the shared files (`template.html`, `layout.js`, the model → canvas step) has to be made in both until one consumes the other.
