@@ -11,6 +11,7 @@ import type {
   CompleteResponse,
   DiffResponse,
   DiffsResponse,
+  SpecMapResponse,
   DormantResponse,
   FileOpenResponse,
   PlainModulesResponse,
@@ -223,6 +224,11 @@ export const api = {
   diffFiles: (host: string, id: string, at: { root: string; base: string; tree: string; paths: string[]; full?: boolean }, o: Opts = {}) => {
     const q = [`root=${enc(at.root)}`, `base=${enc(at.base)}`, `tree=${enc(at.tree)}`, ...at.paths.map((p) => `path=${enc(p)}`), ...(at.full ? ['full=1'] : [])].join('&')
     return request<{ host: string; root: string; files: DiffFile[]; truncated: boolean }>(`${sessionPath(host, id, 'diffs/files')}?${q}`, o)
+  },
+  /** The spec map: every .plain module of the reviewed entries as one graph, base against head; scoped like diffs. */
+  specMap: (host: string, id: string, since: string | null = null, o: Opts = {}, root: string | null = null) => {
+    const q = [since ? `since=${enc(since)}` : null, root ? `root=${enc(root)}` : null].filter(Boolean).join('&')
+    return request<SpecMapResponse>(`${sessionPath(host, id, 'spec-map')}${q ? `?${q}` : ''}`, o)
   },
   // Prompt queue (server-side): sent one per run once the session is idle.
   queueAdd: (host: string, id: string, text: string, o: Opts = {}) =>

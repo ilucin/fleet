@@ -23,6 +23,7 @@ import { SESSION_ID_RE } from './briefs.mjs';
 import { parseBrief } from './brief-format.mjs';
 import { BEAD_ID_PARAM_RE } from './beads.mjs';
 import { displayPath, validThreadId } from './reviews.mjs';
+import { SPEC_MAP_VERSION, buildSpecMap, repoIds } from './spec-map.mjs';
 import { askPrompt, validAskId, ASK_TOOLS } from './asks.mjs';
 import { notesPrompt, validNoteId } from './pr-notes.mjs';
 import { validItemId } from './queue.mjs';
@@ -106,6 +107,7 @@ const FILES_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/files\/(stat|raw
 const COMPLETE_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/complete$/;
 const COMPLETE_KINDS = new Set(['skills', 'files', 'brain']);
 const DIFF_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/(diffs?|diffs\/files)$/;
+const SPEC_MAP_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/spec-map$/;
 const REVIEW_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/review(?:\/(submit)|\/(threads)(?:\/([^/]+)(?:\/(reply))?)?)?$/;
 /** Side questions: POST …/sessions/:id/ask starts one in a fork of the session; GET / DELETE /asks/:ask polls / cancels it. */
 const ASK_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/ask$/;
@@ -1211,6 +1213,68 @@ export function createApi({
   }
 
   /** Serve locally when `host` is self, proxy (once, with ?local=1) when it is a peer. */
+  /**
+   * What the diff reviewer of a session covers (…/diffs, …/spec-map): every checkout it works in
+   * (its cwd's, then those of the files it worked on), joined with their PRs and the brief's PRs.
+   * `?root=<checkout>`: just that one (the per-worktree / per-PR review in the brief).
+   * `?pr=owner/repo#n`: just that PR of the session (a brief PR with no worktree here).
+   * → { roots, prs, extra (the PR annotations, part of the fingerprint), entries(repos) (labels
+   * and annotations onto the differ's answer, plus the brief's PRs missing a clone) }
+   */
+  async function reviewScope(session, cwd, url) {
+    const only = url.searchParams.get('root');
+    const onlyPr = url.searchParams.get('pr');
+    let roots;
+    if (only) {
+      const top = await differ.checkout?.(only);
+      if (!top) throw new HttpError('root is not a git checkout on this host', 400);
+      roots = [top];
+    } else if (onlyPr) {
+      roots = [];
+    } else {
+      const worked = (await touched?.get(session).catch(() => null))?.worked ?? [];
+      roots = await differ.roots(cwd, worked);
+    }
+    // Each checkout's GitHub repo and PR; the brief's PRs without a checkout here diff from a clone.
+    let plan = null;
+    if (reviewPrs) {
+      const prUrls = only ? [] : onlyPr ? [onlyPr] : await briefPrUrls(session.session_id);
+      plan = await reviewPrs.plan(roots, prUrls).catch((err) => {
+        console.error(`review prs: ${err?.message ?? err}`);
+        return null;
+      });
+      if (plan) roots = plan.roots;
+    }
+    const annotation = (root) => {
+      const i = plan?.info.get(root);
+      return i ? { remote: i.remote ?? null, pr: i.pr ?? null } : {};
+    };
+    const extra = plan
+      ? JSON.stringify([
+          roots.map((r) => annotation(r)),
+          plan.prs.map((p) => p.pr),
+          plan.missing.map((m) => [m.key, m.pr]),
+        ])
+      : '';
+    const home = os.homedir();
+    const label = (root) => {
+      const rel = cwd ? path.relative(cwd, root) : '';
+      if (cwd && rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel;
+      return root === home ? '~' : root.startsWith(`${home}/`) ? `~/${root.slice(home.length + 1)}` : root;
+    };
+    const entries = (repos) => {
+      const byKey = new Map((plan?.prs ?? []).map((p) => [p.key, p.pr]));
+      const out = repos.map((r) =>
+        r.source === 'pr'
+          ? { ...r, label: `${byKey.get(r.key)?.owner ?? ''}/${byKey.get(r.key)?.repo ?? ''}`, remote: byKey.get(r.key) ? `${byKey.get(r.key).owner}/${byKey.get(r.key).repo}` : null, pr: byKey.get(r.key) ?? null }
+          : { ...r, source: 'worktree', label: label(r.root), ...annotation(r.root) },
+      );
+      for (const m of plan?.missing ?? []) out.push({ root: '', key: m.key, source: 'pr', label: `${m.pr.owner}/${m.pr.repo}`, remote: `${m.pr.owner}/${m.pr.repo}`, pr: m.pr, branch: m.pr.headBranch, error: m.error });
+      return out;
+    };
+    return { roots, prs: plan?.prs ?? [], extra, entries };
+  }
+
   async function forHost({ req, url, host, local, stream = false, streamResponse = false, timeoutMs = peerProxyTimeoutMs, bodyLimit }) {
     const target = resolveHost(host, config);
     if (target.kind === 'unknown') throw new HttpError(`unknown host: ${host}`, 404);
@@ -1776,60 +1840,10 @@ export function createApi({
             }
           }
           if (d[3] === 'diffs') {
-            // Every checkout the session works in: its cwd's, then those of the files it worked on.
-            // `?root=<checkout>`: just that one (the per-worktree / per-PR review in the brief).
-            // `?pr=owner/repo#n`: just that PR of the session (a brief PR with no worktree here).
-            const only = url.searchParams.get('root');
-            const onlyPr = url.searchParams.get('pr');
-            let roots;
-            if (only) {
-              const top = await differ.checkout?.(only);
-              if (!top) throw new HttpError('root is not a git checkout on this host', 400);
-              roots = [top];
-            } else if (onlyPr) {
-              roots = [];
-            } else {
-              const worked = (await touched?.get(session).catch(() => null))?.worked ?? [];
-              roots = await differ.roots(cwd, worked);
-            }
-            // Each checkout's GitHub repo and PR; the brief's PRs without a checkout here diff from a clone.
-            let plan = null;
-            if (reviewPrs) {
-              const prUrls = only ? [] : onlyPr ? [onlyPr] : await briefPrUrls(session.session_id);
-              plan = await reviewPrs.plan(roots, prUrls).catch((err) => {
-                console.error(`review prs: ${err?.message ?? err}`);
-                return null;
-              });
-              if (plan) roots = plan.roots;
-            }
-            const annotation = (root) => {
-              const i = plan?.info.get(root);
-              return i ? { remote: i.remote ?? null, pr: i.pr ?? null } : {};
-            };
-            const extra = plan
-              ? JSON.stringify([
-                  roots.map((r) => annotation(r)),
-                  plan.prs.map((p) => p.pr),
-                  plan.missing.map((m) => [m.key, m.pr]),
-                ])
-              : '';
+            const scope = await reviewScope(session, cwd, url);
             // `?lite=1`: files without their lines (the lazy reviewer fetches those per file, …/diffs/files).
-            const all = await differ.diffAll(roots, { since: url.searchParams.get('since'), prs: plan?.prs ?? [], extra, lite: url.searchParams.get('lite') === '1' });
-            const home = os.homedir();
-            const label = (root) => {
-              const rel = cwd ? path.relative(cwd, root) : '';
-              if (cwd && rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel;
-              return root === home ? '~' : root.startsWith(`${home}/`) ? `~/${root.slice(home.length + 1)}` : root;
-            };
-            if (all.repos) {
-              const byKey = new Map((plan?.prs ?? []).map((p) => [p.key, p.pr]));
-              all.repos = all.repos.map((r) =>
-                r.source === 'pr'
-                  ? { ...r, label: `${byKey.get(r.key)?.owner ?? ''}/${byKey.get(r.key)?.repo ?? ''}`, remote: byKey.get(r.key) ? `${byKey.get(r.key).owner}/${byKey.get(r.key).repo}` : null, pr: byKey.get(r.key) ?? null }
-                  : { ...r, source: 'worktree', label: label(r.root), ...annotation(r.root) },
-              );
-              for (const m of plan?.missing ?? []) all.repos.push({ root: '', key: m.key, source: 'pr', label: `${m.pr.owner}/${m.pr.repo}`, remote: `${m.pr.owner}/${m.pr.repo}`, pr: m.pr, branch: m.pr.headBranch, error: m.error });
-            }
+            const all = await differ.diffAll(scope.roots, { since: url.searchParams.get('since'), prs: scope.prs, extra: scope.extra, lite: url.searchParams.get('lite') === '1' });
+            if (all.repos) all.repos = scope.entries(all.repos);
             return { status: 200, body: { host: config.self, id: session.session_id, cwd, ...all } };
           }
           if (!cwd) throw new HttpError('this session has no working directory', 409);
@@ -1840,6 +1854,31 @@ export function createApi({
             if (err?.status) throw statusHttpError(err);
             throw err;
           }
+        },
+      });
+    }
+
+    const sm = SPEC_MAP_ROUTE.exec(url.pathname);
+    if (sm) {
+      if (req.method !== 'GET') throw new HttpError('method not allowed', 405);
+      const id = decodeURIComponent(sm[2]);
+      return forHost({
+        req,
+        url,
+        host: decodeURIComponent(sm[1]),
+        local: async () => {
+          if (!differ?.plainAll) throw new HttpError('the spec map is not available on this server', 501);
+          const session = await resolveLocalSession(id);
+          const cwd = typeof session.cwd === 'string' && session.cwd ? session.cwd : null;
+          const scope = await reviewScope(session, cwd, url);
+          // The map's own version is part of the fingerprint: a new builder never answers "unchanged".
+          const all = await differ.plainAll(scope.roots, { since: url.searchParams.get('since'), prs: scope.prs, extra: `spec-map/${SPEC_MAP_VERSION}\n${scope.extra}` });
+          if (all.unchanged) return { status: 200, body: { host: config.self, id: session.session_id, version: SPEC_MAP_VERSION, fingerprint: all.fingerprint, unchanged: true } };
+          const entries = scope.entries(all.repos);
+          const ids = repoIds(entries);
+          const map = buildSpecMap(entries.map((r, i) => ({ ...r, id: ids[i], root: undefined })));
+          map.repos = map.repos.map((r, i) => ({ ...r, root: entries[i].root || null, key: entries[i].key ?? null, source: entries[i].source ?? null }));
+          return { status: 200, body: { host: config.self, id: session.session_id, version: map.version, fingerprint: all.fingerprint, unchanged: false, ...map } };
         },
       });
     }

@@ -21,6 +21,8 @@ const GIT_TIMEOUT_MS = 20000;
 export const MAX_ROOTS = 12;
 /** PlainLang specs: the diff carries their whole text, up to this size per side. */
 export const MAX_PLAIN_BYTES = 512 * 1024;
+/** `.plain` files read per entry and side at most (the spec map). */
+export const MAX_PLAIN_MODULES = 2000;
 /** Files per lazy request (…/diffs/files) at most. */
 export const MAX_LAZY_PATHS = 40;
 /** The whole-file view (`full`): one file's lines at most, its changes in place. */
@@ -357,15 +359,8 @@ export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir() })
     return { uncommitted, unpushed };
   }
 
-  /**
-   * Every checkout's diff in one answer, plus `prs` with no worktree here: each `{ key, clone,
-   * number, baseBranch, headBranch }` diffed from the clone like prDiff (`source: 'pr'`, `key`).
-   * `extra`: anything else the answer depends on (the PR annotations), folded into the
-   * fingerprint. `since`: the combined fingerprint of an earlier one — unchanged →
-   * { unchanged: true } without repos. A checkout that fails (deleted worktree) comes back as
-   * { root, error }.
-   */
-  async function diffAll(rootList, { since = null, prs = [], extra = '', lite = false } = {}) {
+  /** Every checkout's and PR's snapshot (errors in place), and their combined fingerprint. */
+  async function snapshotAll(rootList, prs = [], extra = '') {
     const metas = await mapLimit(rootList, 4, (root) => snapshot(root, null).catch((err) => ({ root, error: err.message || String(err) })));
     const prMetas = await mapLimit(prs, 2, (p) =>
       prSnapshot(p.clone, { number: p.number, baseBranch: p.baseBranch, headBranch: p.headBranch, background: true })
@@ -377,6 +372,78 @@ export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir() })
       .update(all.map((m) => `${m.key ?? m.root}=${m.fingerprint ?? 'error'}`).join('\n'))
       .update(`\n${extra}`)
       .digest('hex');
+    return { all, fingerprint };
+  }
+
+  /**
+   * Every `.plain` file of a tree or commit → [{ path, text }] sorted by path, at most
+   * MAX_PLAIN_MODULES; a file over MAX_PLAIN_BYTES is skipped (`truncated`). Blobs already read
+   * (`blobs`: sha → text) are reused — the base and head sides share their unchanged files.
+   */
+  async function plainFilesAt(root, rev, blobs) {
+    if (rev === EMPTY_TREE) return { files: [], truncated: false };
+    const { stdout } = await git(root, ['ls-tree', '-r', '-l', '-z', '--full-tree', rev]);
+    let truncated = false;
+    const want = [];
+    for (const rec of stdout.split('\0')) {
+      const tab = rec.indexOf('\t');
+      if (tab < 0) continue;
+      const p = rec.slice(tab + 1);
+      if (!PLAIN_RE.test(p)) continue;
+      const [, type, sha, size] = rec.slice(0, tab).trim().split(/\s+/);
+      if (type !== 'blob') continue;
+      if (Number(size) > MAX_PLAIN_BYTES) {
+        truncated = true;
+        continue;
+      }
+      want.push({ path: p, sha });
+    }
+    want.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    if (want.length > MAX_PLAIN_MODULES) {
+      want.length = MAX_PLAIN_MODULES;
+      truncated = true;
+    }
+    const missing = [...new Set(want.map((w) => w.sha).filter((sha) => !blobs.has(sha)))];
+    if (missing.length) {
+      const { stdout: out } = await git(root, ['cat-file', '--batch'], { input: `${missing.join('\n')}\n`, encoding: 'buffer' });
+      for (const [sha, text] of parseCatFileBatch(out)) blobs.set(sha, text);
+    }
+    return { files: want.filter((w) => blobs.has(w.sha)).map((w) => ({ path: w.path, text: blobs.get(w.sha) })), truncated };
+  }
+
+  /**
+   * The spec map's source: like diffAll, but instead of the diff every `.plain` file of each
+   * entry at its base and at its tree (head) → { fingerprint, unchanged, repos: [{ …snapshot,
+   * plain: { base: [{ path, text }], head: […] }, truncated }] }. Entries that failed or are
+   * still pending come back as they are.
+   */
+  async function plainAll(rootList, { since = null, prs = [], extra = '' } = {}) {
+    const { all, fingerprint } = await snapshotAll(rootList, prs, extra);
+    if (since && since === fingerprint) return { fingerprint, unchanged: true };
+    const repos = await mapLimit(all, 4, async (m) => {
+      if (m.error || m.pending) return m;
+      try {
+        const blobs = new Map();
+        const base = await plainFilesAt(m.root, m.base.sha, blobs);
+        const head = await plainFilesAt(m.root, m.tree, blobs);
+        return { ...m, plain: { base: base.files, head: head.files }, truncated: base.truncated || head.truncated };
+      } catch (err) {
+        return { ...m, error: err.message || String(err) };
+      }
+    });
+    return { fingerprint, unchanged: false, repos };
+  }
+
+  /**
+   * Every checkout's diff in one answer, plus `prs` with no worktree here: each `{ key, clone,
+   * number, baseBranch, headBranch }` diffed from the clone like prDiff (`source: 'pr'`, `key`).
+   * `extra`: anything else the answer depends on (the PR annotations), folded into the
+   * fingerprint. `since`: the combined fingerprint of an earlier one — unchanged →
+   * { unchanged: true } without repos. A checkout that fails (deleted worktree) comes back as
+   * { root, error }.
+   */
+  async function diffAll(rootList, { since = null, prs = [], extra = '', lite = false } = {}) {
+    const { all, fingerprint } = await snapshotAll(rootList, prs, extra);
     if (since && since === fingerprint) return { fingerprint, unchanged: true };
     const repos = await mapLimit(all, 4, async (m) => {
       if (m.error || m.pending) return m;
@@ -509,7 +576,7 @@ export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir() })
     return b ? b.replace(/^origin\//, '') : null;
   }
 
-  return { diff, roots, diffAll, prDiff, checkout, remote, branch, worktreeOn, defaultBranch, filesAt };
+  return { diff, roots, diffAll, plainAll, prDiff, checkout, remote, branch, worktreeOn, defaultBranch, filesAt };
 }
 
 /** `git diff --raw -z --abbrev=40` → [{ status, path, oldPath, sig }] (sig: both blob ids). */
@@ -555,6 +622,24 @@ export function parseNumstat(out) {
 export function githubSlug(url) {
   const m = /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(String(url ?? '').trim());
   return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/** `git cat-file --batch` output (a Buffer) → [[sha, utf-8 text]] for each blob found. */
+export function parseCatFileBatch(buf) {
+  const out = [];
+  let i = 0;
+  while (i < buf.length) {
+    const nl = buf.indexOf(10, i);
+    if (nl < 0) break;
+    const head = buf.subarray(i, nl).toString('utf8').split(' ');
+    i = nl + 1;
+    if (head[1] === 'missing' || head.length < 3) continue;
+    const size = Number(head[2]);
+    if (!Number.isInteger(size) || size < 0) break;
+    if (head[1] === 'blob') out.push([head[0], buf.subarray(i, i + size).toString('utf8')]);
+    i += size + 1;
+  }
+  return out;
 }
 
 function cutHunks(hunks, max) {

@@ -1,4 +1,4 @@
-import { ExternalLinkIcon, RefreshCwIcon, SparklesIcon, ChevronLeftIcon, Columns2Icon, FoldVerticalIcon, FolderGitIcon, GitBranchIcon, ListTreeIcon, MessageSquarePlusIcon, MessageSquareTextIcon, RowsIcon, UnfoldVerticalIcon } from 'lucide-react'
+import { ExternalLinkIcon, FileDiffIcon, NetworkIcon, RefreshCwIcon, SparklesIcon, ChevronLeftIcon, Columns2Icon, FoldVerticalIcon, FolderGitIcon, GitBranchIcon, ListTreeIcon, MessageSquarePlusIcon, MessageSquareTextIcon, RowsIcon, UnfoldVerticalIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { useLocation } from 'wouter'
@@ -13,6 +13,7 @@ import { FullFileDialog, type FullFileTarget } from '@/components/review/FullFil
 import { CommentComposer, ReviewThreadCard, type CommentTarget, type ThreadActions } from '@/components/review/ReviewThread'
 import { EntryHeader, EntryRow } from '@/components/review/ReviewEntry'
 import { SideAsks } from '@/components/review/SideAsks'
+import { SpecMapView } from '@/components/review/SpecMap'
 import { api, type PrKey } from '@/api/client'
 import { watchForSpawned } from '@/api/spawnWatch'
 import { toast } from 'sonner'
@@ -25,13 +26,14 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { useFleet } from '@/hooks/useFleet'
 import { useDiff } from '@/hooks/useDiff'
 import { useLazyFiles } from '@/hooks/useLazyFiles'
+import { useSpecMap } from '@/hooks/useSpecMap'
 import { useReview } from '@/hooks/useReview'
 import { useNow } from '@/hooks/useNow'
 import { usePersistentState } from '@/hooks/usePersistentState'
 import { useSessionTitle } from '@/hooks/useTitles'
 import { relTime } from '@/lib/format'
 import { reviewHref, descriptionAnchor, DEFAULT_KINDS, FILE_KINDS, entryAnchor, entryBucket, entrySections, fileAnchor, fileKey, fileSignature, kindCounts, orphanThreadsByKey, parsePrReviewLocation, parseReviewLocation, prRefOf, rangeText, repoKey, repoViews, rowsToRange, selectLine, selectionCode, threadKey, type EntryBucket, type FileKind, type LineRow, type LineSelection, type Side } from '@/lib/review'
-import type { DiffFile, DiffRepo, PrNote, ReviewAnchor, ReviewPr, ReviewThread, SideAsk } from '@/api/types'
+import type { DiffFile, DiffRepo, PrNote, ReviewAnchor, ReviewPr, ReviewThread, SideAsk, SpecMapRepo } from '@/api/types'
 import { prHref } from '@/lib/prs'
 import { canSpawnOn, findSession, sessionHref } from '@/lib/sessions'
 import { storage } from '@/lib/storage'
@@ -44,6 +46,8 @@ const NO_THREADS: ReviewThread[] = []
 const parseView = (r: string) => (r === 'split' || r === 'unified' ? r : undefined)
 const parseBool = (r: string) => (r === 'true' ? true : r === 'false' ? false : undefined)
 const parseTarget = (r: string) => (r === 'session' || r === 'note' ? r : undefined)
+const parseMode = (r: string) => (r === 'files' || r === 'map' ? r : undefined)
+const PLAIN_RE = /\.plain$/i
 const SECTION_TITLE: Record<EntryBucket, string> = { pr: 'Pull requests', done: 'Merged or closed', local: 'Without a PR' }
 
 /** A PR note shown in a session's reviewer: which PR it is on (its own actions). */
@@ -94,6 +98,8 @@ interface ReviewSource {
   fullFile?: (repo: DiffRepo, file: DiffFile) => Promise<DiffFile>
   /** A lite diff: fetch a file's lines (`need`), its last fetch failed (`failed`). */
   lazy?: { need: (repo: DiffRepo, file: DiffFile) => void; failed: (repo: DiffRepo, file: DiffFile) => boolean }
+  /** The Map view: the spec map of the same entries (a session's review; scoped like its diff). */
+  specMap?: { host: string; id: string; root: string | null }
   /** A session's entries that have a PR: notes on them, and a worktree for one without. */
   prs?: {
     notes: Record<string, PrNote[]>
@@ -217,6 +223,7 @@ function SessionReview({ host, id, root, layout }: { host: string; id: string; r
     },
     hint: 'To comment: select code with the mouse, or click a line number (shift-click for a range). The comment goes to the session with those lines.',
     lazy: { need: lazy.need, failed: lazy.failed },
+    specMap: { host, id, root },
     fullFile: (repo, file) => fullFileOf(repo, file, (at) => api.diffFiles(host, id, { root: repo.root, ...at })),
     prs: {
       notes: prNotes.notes,
@@ -343,6 +350,11 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
   const [view, setView] = usePersistentState<DiffView>('fleet.diffView', pane ? 'split' : 'unified', parseView)
   const [showTree, setShowTree] = usePersistentState<boolean>('fleet.reviewTree', true, parseBool)
   const [showChat, setShowChat] = usePersistentState<boolean>('fleet.reviewChat', true, parseBool)
+  // Files (the diff) or Map (the specs' graph): Map only for a session whose change has .plain files.
+  const [modeRaw, setMode] = usePersistentState<'files' | 'map'>('fleet.reviewMode', 'files', parseMode)
+  const hasPlain = useMemo(() => (data?.repos ?? []).some((r) => r.files?.some((f) => PLAIN_RE.test(f.path) || PLAIN_RE.test(f.oldPath ?? ''))), [data])
+  const canMap = !!source.specMap && hasPlain
+  const mode = canMap ? modeRaw : 'files'
 
   const [shownRaw, setShownRaw] = usePersistentState<string>('fleet.reviewKinds', DEFAULT_SHOWN, parseKinds)
   const shown = useMemo(() => {
@@ -490,6 +502,16 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
       return next
     })
     requestAnimationFrame(() => document.getElementById(fileAnchor(path))?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
+  }
+
+  /** "Open in diff" on the map: back to the files, at that file (false when it is not in the diff). */
+  const openFromMap = (repo: SpecMapRepo, path: string) => {
+    const owner = (data?.repos ?? []).find((r) => (repo.key ? r.key === repo.key : r.root === repo.root))
+    const key = owner ? fileKey(repoKey(owner), path) : null
+    if (!key || !entries.has(key)) return false
+    setMode('files')
+    setTimeout(() => openFile(key), 50)
+    return true
   }
 
   // --- comments --------------------------------------------------------------
@@ -684,6 +706,18 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
           {source.submit.label}
           {toSubmit ? ` (${toSubmit})` : ''}
         </Button>
+        {canMap ? (
+          <ToggleGroup type="single" value={mode} onValueChange={(v) => v && setMode(v as 'files' | 'map')} spacing={0} aria-label="Review view" className="shrink-0 rounded-xl bg-muted p-0.5">
+            <ToggleGroupItem value="files" aria-label="Files" title="Files: the diff" className={toggleItem}>
+              <FileDiffIcon />
+            </ToggleGroupItem>
+            <ToggleGroupItem value="map" aria-label="Map" title="Map: how the specs’ modules and concepts relate, and what the change did to them" className={toggleItem}>
+              <NetworkIcon />
+            </ToggleGroupItem>
+          </ToggleGroup>
+        ) : null}
+        {mode === 'files' ? (
+        <>
         <Button
           variant="ghost"
           size="icon"
@@ -702,6 +736,8 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
             <Columns2Icon />
           </ToggleGroupItem>
         </ToggleGroup>
+        </>
+        ) : null}
         {pane ? (
           <>
             <Button variant="ghost" size="icon" aria-label="File tree" title="File tree" aria-pressed={showTree} onClick={() => setShowTree(!showTree)} className={cn('size-10 shrink-0 rounded-xl', showTree && 'bg-muted text-foreground')}>
@@ -715,7 +751,7 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
           </>
         ) : null}
       </div>
-      {data && allKeys.size ? (
+      {data && allKeys.size && mode === 'files' ? (
         <div className="px-2 pb-1.5">
           <div role="group" aria-label="Show files" className="flex w-fit max-w-full items-center gap-0.5 overflow-x-auto rounded-xl bg-muted p-0.5">
             {FILE_KINDS.map(({ kind, label }) => (
@@ -890,6 +926,8 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
     </div>
   )
 
+  const main = mode === 'map' && source.specMap ? <MapPane {...source.specMap} onOpenFile={openFromMap} /> : body
+
   const fullDialog = <FullFileDialog target={fullTarget} view={view} load={loadFull} onClose={() => setFullTarget(null)} />
 
   const dialog = (
@@ -927,7 +965,7 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
     return (
       <div className="flex h-dvh flex-col bg-background">
         {header}
-        {body}
+        {main}
         {dialog}
         {fullDialog}
       </div>
@@ -938,7 +976,7 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
       <div className="flex min-w-0 flex-1 flex-col">
         {header}
         <div className="flex min-h-0 flex-1">
-          {showTree && files.length ? (
+          {showTree && files.length && mode === 'files' ? (
             <ResizablePanel side="left" label="Changed files" storageKey="fleet.reviewTreeWidth" min={TREE_MIN_W} defaultWidth={defaultTreeWidth}>
               <div className="min-w-0 flex-1 overflow-y-auto px-1.5">
               {treeDescription ? <PrDescriptionRow title={treeDescription.title} number={treeDescription.number} body={treeDescription.body} onOpen={() => openDescription(treeDescription.key, treeDescription.bucket)} /> : null}
@@ -988,7 +1026,7 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
               </div>
             </ResizablePanel>
           ) : null}
-          {body}
+          {main}
         </div>
       </div>
       {showChat && source.chat ? (
@@ -998,6 +1036,18 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
       ) : null}
       {dialog}
       {fullDialog}
+    </div>
+  )
+}
+
+/** The Map view's data: the session's spec map, polled while shown. */
+function MapPane({ host, id, root, onOpenFile }: { host: string; id: string; root: string | null; onOpenFile: (repo: SpecMapRepo, path: string) => boolean }) {
+  const { data, error } = useSpecMap(host, id, root)
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {error ? <p className="m-3 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">{error}</p> : null}
+      {!data && !error ? <p className="px-1 py-6 text-center text-sm text-muted-foreground">Reading the specs…</p> : null}
+      {data ? <SpecMapView map={data} onOpenFile={onOpenFile} /> : null}
     </div>
   )
 }

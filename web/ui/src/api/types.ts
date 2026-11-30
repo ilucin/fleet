@@ -2042,6 +2042,82 @@ export interface DiffsResponse {
   repos?: DiffRepo[]
 }
 
+/** What the change did to a spec map item, base against head. */
+export type SpecMapStatus = 'added' | 'changed' | 'removed' | 'same'
+
+/** Where a spec map item is: relative to its entry's root, at the head (or the base, for a removed one). */
+export interface SpecMapAt {
+  path: string
+  line: number
+  side: 'head' | 'base'
+}
+
+/** One entry of the spec map (GET …/spec-map), in the reviewer's order. */
+export interface SpecMapRepo {
+  /** `owner/name`, else the entry's label (`#2` … on a clash) */
+  id: string
+  label: string
+  remote: string | null
+  branch: string | null
+  base: { ref: string | null; sha: string } | null
+  pr: ReviewPr | null
+  /** the entry's checkout root on its host ('' / null: none) */
+  root?: string | null
+  /** the diff entry's key when it is not its root (`pr:owner/repo#n`) */
+  key?: string | null
+  source?: 'worktree' | 'pr' | null
+  modules?: number
+  concepts?: number
+  truncated?: boolean
+  error?: string
+  pending?: boolean
+}
+
+export interface SpecMapNode {
+  /** `m:<repo>:<path>` / `c:<repo>:<Name>` */
+  id: string
+  kind: 'module' | 'concept'
+  repo: string
+  name: string
+  status: SpecMapStatus
+  /** `spec`: built from the files; other layers (agent annotations) bring their own */
+  source: string
+  at: SpecMapAt
+  text: string
+  oldText?: string
+  /** a concept's defining module */
+  module?: string
+  exported?: boolean | string[]
+  stats?: { concepts: number; specs: number }
+}
+
+export type SpecMapEdgeKind = 'defines' | 'refers' | 'uses' | 'imports' | 'requires'
+
+export interface SpecMapEdge {
+  id: string
+  kind: SpecMapEdgeKind
+  from: string
+  to: string
+  status: SpecMapStatus
+  source: string
+  crossRepo: boolean
+  at: SpecMapAt
+  /** `uses`: the specs (`#n`, `§x`) and sections that mention the concept */
+  via?: string[]
+}
+
+export interface SpecMapResponse {
+  host: string
+  id: string
+  version: number
+  fingerprint: string
+  unchanged: boolean
+  repos?: SpecMapRepo[]
+  nodes?: SpecMapNode[]
+  edges?: SpecMapEdge[]
+  stats?: { modules: number; concepts: number; edges: number; changed: number; crossRepo: number }
+}
+
 /** A PR as the reviewer sees it (GET …/prs/:owner/:repo/:n/diff, /notes). */
 export interface PrReviewInfo {
   owner: string

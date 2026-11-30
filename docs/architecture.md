@@ -611,6 +611,7 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 | GET | `/api/hosts/:host/sessions/:id/diff[?base=<ref>&since=<fingerprint>]` | the diff reviewer: the session's worktree (tracked edits + untracked files) against the merge-base of HEAD with `base` (default branch by default) → `{ host, id, root, branch, base: { ref, sha }, tree, fingerprint, unchanged, files: [{ path, oldPath, status, additions, deletions, hunks: [{ …, lines: [{ t, o, n, text }] }], plain? }], stats, truncated }` — a `.plain` (PlainLang) file also carries `plain: { old, new }`, its whole text at the base and now (null when absent or over 512 KB), for the reviewer's Spec view; with `since` equal to the current `fingerprint` → `unchanged: true` and no `files` (cheap polling). 409 outside git |
 | GET | `/api/hosts/:host/sessions/:id/diffs[?since=<fingerprint>&root=<checkout>&pr=<owner/repo#n>&lite=1]` | the diff reviewer over **every checkout the session works in**: its cwd's, then the checkouts holding the files it worked on (tool inputs from its transcript, most recent first, at most 12, never `$HOME`) — a session in a meta repo editing several worktrees sees them all → `{ host, id, cwd, fingerprint, unchanged, repos: [{ root, label (relative to the cwd when inside it, else `~/…`), branch, head, base, tree, fingerprint, files, stats, truncated } \| { root, label, error }] }`; `since` = the combined fingerprint → `unchanged: true` without `repos`; `root` = an absolute checkout root (git's toplevel; never `$HOME` or `/`) → only that one, 400 otherwise (the Brief's per-worktree / per-PR Review) — **one entry per repo + branch, joined with its PR** (lib/review-prs.mjs): every checkout gets `source: 'worktree'`, `remote` (the GitHub `owner/name` of its origin, else null), `pr` (`{ owner, repo, number, title, body, url, state: draft\|open\|merged\|closed\|null, headBranch, baseBranch, headOid }`, `body` the description in markdown, cut at 20 000 chars, of the PR on its branch via `gh pr list --head`, never for the default branch; else null) and `local: { uncommitted, unpushed }` (files changed against HEAD, commits not on the upstream; null = unknown). The PRs the session's brief lists join a checkout on their head branch; else a worktree of the repo on that branch is added; else they come as `{ source: 'pr', key: 'pr:<owner/repo#n>' (lower case), root: <the clone>, remote, pr, …diff }` diffed from a clone like `…/prs/:o/:r/:n/diff` (a session checkout of the repo, else one under the repos roots), or `{ source: 'pr', key, pr, error }` without one. The annotations are part of the fingerprint. `pr` = just that PR. A `pr` entry never fetched yet comes as `{ source: 'pr', key, pending: true }` (its fetch runs in the background; a stale one is served while it refreshes). `lite=1`: each file without its lines — `{ path, oldPath, status, binary, additions, deletions, truncated: false, hunks: [], lazy: true, sig: '<old blob>:<new blob>' }` (the same fingerprint) — for the reviewer to fetch lines per file with `…/diffs/files` |
 | GET | `/api/hosts/:host/sessions/:id/diffs/files?root=<entry root>&base=<sha>&tree=<sha>&path=<p>[&path=…]` | some files of a lite list with their lines (and .plain texts), diffed `base`..`tree` (the entry's `base.sha` and `tree`: immutable ids, so the answer is too); paths literal, 1–40 (a rename: its new and old path) → `{ host, id, root, files, truncated }`; 400 a root that is not a checkout, bad ids or paths |
+| GET | `/api/hosts/:host/sessions/:id/spec-map[?since=<fingerprint>&root=<checkout>&pr=<owner/repo#n>]` | the [spec map](#spec-map): every PlainLang module of the same entries as `…/diffs` (same `root` / `pr` scoping, 400 the same way), at their base and at their head, as one graph → `{ host, id, version: 1, fingerprint, unchanged, repos, nodes, edges, stats }`; `since` = the fingerprint → `{ host, id, version, fingerprint, unchanged: true }` (the diffs' combined fingerprint with the map's version folded in). Byte-identical for the same inputs |
 | GET | `/api/hosts/:host/sessions/:id/review` | the diff reviewer's comment threads → `{ host, id, threads: [{ id: "c-…", path, side: new\|old, start, end, code, status: draft\|sent, resolved, reviewId, entries: [{ body, sentAt, state: draft\|sent\|queued\|working\|done, replies: [{ text, ts, final }] }] }], reviews, drafts }`; every comment / reply was typed into the session with its marker `[review c-…]`, and the replies are read back from the transcript (the assistant messages after the marked prompt, up to the next prompt) and kept in `<state>/fleet/reviews/<session_id>.json` on the session's host |
 | POST | `/api/hosts/:host/sessions/:id/review/threads` | `{ path, side, start, end, code: [lines], body, draft }` (+ `root`: the checkout, absolute — the prompt names the file relative to the session cwd, `display`; + `pr`: `owner/repo#n` for a PR entry with no worktree — the prompt names the file in that PR) → a thread; `draft: false` types the comment (the lines quoted, fenced) into the session now, `draft: true` keeps it for submit → `{ …, thread }`. Types into the agent like `send` |
 | POST | `/api/hosts/:host/sessions/:id/review/threads/:thread/reply` | `{ body }` → a follow-up typed into the session with the thread's marker; 409 on a draft |
@@ -656,6 +657,61 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 the `/stacks/:id` routes a stack id (or anything `fleet stack` resolves). The
 full contract (status codes, limits, timeouts) lives with the server: [web/README.md](../web/README.md),
 [web/ARCHITECTURE.md](../web/ARCHITECTURE.md).
+
+## Spec map
+
+`GET …/sessions/:id/spec-map` (lib/spec-map.mjs, its files from `differ.plainAll` in lib/diff.mjs)
+turns the PlainLang (`.plain`) specs of every entry the diff reviewer shows into one graph of
+modules and concepts, built from the files alone (no model): every `.plain` file of each entry's
+base (`base.sha`) and head (its working tree, or a PR's head commit) is parsed, both sides are
+built as graphs, and the two are compared. The same inputs give byte-identical JSON: ids are
+sorted and keys come in a fixed order. Contract version 1 (`version`); adding fields is fine,
+anything else bumps it.
+
+- `repos: [{ id, label, remote, branch, base: { ref, sha }, pr, root, key, source, modules, concepts, truncated }]` (`root`, `key`, `source` as the entry in `…/diffs`),
+  in the reviewer's order. `id` is the GitHub `owner/name`, else the entry's label, with `#2`, `#3` …
+  when two entries share it (two branches of one repo). An entry that failed carries `error` (and no
+  counts); a PR whose refs are still being fetched carries `pending: true`. `truncated`: some file
+  was over 512 KB or the entry had more than 2000 modules.
+- `nodes: [{ id, kind, repo, name, status, source, at, text, … }]`
+  - `kind: "module"`: a `.plain` file. `id` `m:<repo>:<path without .plain>`, `name` that path,
+    `text` its frontmatter description, `stats: { concepts, specs }`, `exported` (its
+    `exported_concepts`).
+  - `kind: "concept"`: a `:Name:` defined in a module's `***definitions***`; one node per repo and
+    name (a name defined in two modules of a repo: the first by path, both get a `defines` edge).
+    `id` `c:<repo>:<Name>`, `text` its definition (sub-bullets and `>` notes joined, the leading
+    `:Name:` dropped), `module` the defining module's id, `exported`.
+  - `status`: `added` (only at the head), `removed` (only at the base), `changed` (the module's
+    text / the concept's definition differs), `same`. A changed node whose `text` differs also
+    carries `oldText`.
+  - `at: { path, line, side: "head" | "base" }`: where it is, relative to the entry's root (a
+    removed item points into the base).
+  - Texts are cut at 600 characters.
+- `edges: [{ id, kind, from, to, status, source, crossRepo, at, via? }]`, `id` = `<kind>:<from>><to>`:
+  - `defines`: module → concept it defines.
+  - `refers`: concept → concept its definition mentions.
+  - `uses`: module → concept mentioned by its functional specs (with their acceptance tests) or
+    another non-definitions section; `via` lists where: spec ids (`#n` by position, or the
+    module's own `> spec: §x`) and section names (`implementation reqs`, …), sorted.
+  - `imports` / `requires`: module → module from the frontmatter lists; an entry resolves to the
+    module with that path, else the one whose path ends with it nearest to the importer.
+  - `status`: `added`, `removed`, `same`, and `changed` for a `uses` edge whose `via` differs.
+  - A mention resolves to the repo's own concept; a name the repo does not define resolves to
+    every other repo that defines it, with `crossRepo: true` (the same for an import that only
+    another repo has). A name defined nowhere and PlainLang's predefined concepts (`:UnitTests:`, …)
+    make no edge.
+- `stats: { modules, concepts, edges, changed, crossRepo }`.
+- `source` is `"spec"` on every item built from the files. Items from other layers (agent
+  annotations, later) keep the same shapes with their own `source`, so a view can tell them apart.
+
+The reviewer's **Map** view (web/ui `components/review/SpecMap.tsx`) draws it: one band per repo,
+modules as cards in columns by import depth (what a module imports sits to its left), the concepts
+each defines as rows, coloured by status; imports / requires between cards, `refers` between
+concept rows, cross-repo edges always. Pan (drag), zoom (wheel, pinch, buttons), Fit. A filter
+shows what changed (nodes and both ends of changed edges) plus the neighbours of changed concepts
+and of added / removed modules (the default when anything changed), or everything; a click on
+a card or row selects it and opens its text, status, source and neighbours; "Open in diff" jumps
+to the file when it is in the diff.
 
 ## Embed view
 
