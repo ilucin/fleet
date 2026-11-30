@@ -88,6 +88,19 @@ test('plan: a brief PR with no checkout → a worktree on its branch if one exis
   assert.deepEqual(plan.missing.map((m) => m.key), ['pr:acme/web#3']);
 });
 
+test('plan: a clone listed as `~/…` (as `fleet repos` prints it) is found under home', async () => {
+  const f = fakes({
+    checkouts: { '/work': { remote: 'me/work', branch: 'main' } },
+    worktrees: { '/u/code/ai-agent:feat': '/u/wts/ai-agent-feat' },
+    clones: [{ name: 'ai-agent', path: '/u/code/ai-agent', remote: 'acme/ai-agent' }],
+    prs: [{ ...ghPr(9, 'feat'), url: 'https://github.com/acme/ai-agent/pull/9' }],
+  });
+  const rp = createReviewPrs({ gh: f.gh, differ: f.differ, clones: async () => [{ name: 'ai-agent', path: '~/code/ai-agent' }], home: '/u', waitMs: 1000 });
+  const plan = await rp.plan(['/work'], ['https://github.com/acme/ai-agent/pull/9']);
+  assert.deepEqual(plan.roots, ['/work', '/u/wts/ai-agent-feat']);
+  assert.deepEqual(plan.missing, []);
+});
+
 test('plan: a brief PR whose branch a session checkout is on is that checkout (no second entry)', async () => {
   const f = fakes({ checkouts: { '/wt': { remote: 'acme/api', branch: 'fix' } }, prs: [ghPr(5, 'fix')] });
   const rp = createReviewPrs({ gh: f.gh, differ: f.differ, waitMs: 1000 });

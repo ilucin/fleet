@@ -5,6 +5,7 @@
 // worktree needed). PR lookups go through this host's `gh`, cached: open PRs are re-read every
 // few minutes, merged / closed ones rarely, failures retried after a while; a lookup still in
 // flight is not waited for long (the next poll picks it up).
+import { expandHome } from './config.mjs';
 import { parsePrUrl } from './github.mjs';
 
 const OPEN_TTL_MS = 3 * 60_000;
@@ -46,9 +47,11 @@ const lc = (s) => String(s ?? '').toLowerCase();
  * @param {object} deps
  *   gh       (args, opts) → { stdout }
  *   differ   lib/diff.mjs#createDiffer (remote, branch, worktreeOn, defaultBranch)
- *   clones   async () → [{ name, path }] the repos under this host's roots (`fleet repos`); optional
+ *   clones   async () → [{ name, path }] the repos under this host's roots (`fleet repos`, paths
+ *            `~/…`); optional
+ *   home     what a leading `~` in a clone's path stands for (default: this user's home)
  */
-export function createReviewPrs({ gh, differ, clones = async () => [], now = Date.now, waitMs = WAIT_MS }) {
+export function createReviewPrs({ gh, differ, clones = async () => [], home, now = Date.now, waitMs = WAIT_MS }) {
   const cache = new Map(); // key → { at, ttl, value }
   const inflight = new Map();
 
@@ -114,7 +117,9 @@ export function createReviewPrs({ gh, differ, clones = async () => [], now = Dat
     const name = lc(slug.split('/')[1]);
     for (const c of clonesList ?? []) {
       if (lc(c?.name) !== name || typeof c.path !== 'string') continue;
-      if (lc(await differ.remote(c.path)) === lc(slug)) return c.path;
+      // `fleet repos` prints paths as `~/…`; git needs them absolute.
+      const p = expandHome(c.path, home);
+      if (lc(await differ.remote(p)) === lc(slug)) return p;
     }
     return null;
   }
