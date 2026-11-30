@@ -1,6 +1,7 @@
 // The HTTP JSON API (/api/*), independent of any UI. server.mjs mounts it next to the
 // static UI; tests mount it on an ephemeral port with fake dependencies.
 // Endpoint reference: ARCHITECTURE.md → "HTTP API".
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -24,6 +25,7 @@ import { parseBrief } from './brief-format.mjs';
 import { BEAD_ID_PARAM_RE } from './beads.mjs';
 import { displayPath, validThreadId } from './reviews.mjs';
 import { SPEC_MAP_VERSION, buildSpecMap, repoIds } from './spec-map.mjs';
+import { AnnotationError, MAX_PATCH_BYTES, mergeAnnotations } from './spec-map-annotations.mjs';
 import { askPrompt, validAskId, ASK_TOOLS } from './asks.mjs';
 import { notesPrompt, validNoteId } from './pr-notes.mjs';
 import { validItemId } from './queue.mjs';
@@ -107,7 +109,9 @@ const FILES_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/files\/(stat|raw
 const COMPLETE_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/complete$/;
 const COMPLETE_KINDS = new Set(['skills', 'files', 'brain']);
 const DIFF_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/(diffs?|diffs\/files)$/;
-const SPEC_MAP_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/spec-map$/;
+const SPEC_MAP_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/spec-map(?:\/(annotations|enrich))?$/;
+/** Built spec maps kept by their source fingerprint (an annotation write reuses the graph). */
+const SPEC_MAP_CACHE = 16;
 const REVIEW_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/review(?:\/(submit)|\/(threads)(?:\/([^/]+)(?:\/(reply))?)?)?$/;
 /** Side questions: POST …/sessions/:id/ask starts one in a fork of the session; GET / DELETE /asks/:ask polls / cancels it. */
 const ASK_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/ask$/;
@@ -215,6 +219,7 @@ export const DEFAULT_QUICK_REPLIES = [
  *   reviewPrs   lib/review-prs.mjs (…/diffs: each checkout's repo + PR, the brief's PRs without a worktree)
  *   differ      lib/diff.mjs#createDiffer (…/diff, …/diffs: the diff reviewer; absent → 501)
  *   touched     lib/touched.mjs index — the files a session worked on (…/diffs finds their checkouts)
+ *   specMapAnnotations lib/spec-map-annotations.mjs#createSpecMapAnnotations (…/spec-map's agent layer; absent → none, writes 501)
  *   reviews     lib/reviews.mjs#createReviews (…/review: comment threads sent to the session; absent → 501)
  *   asks        lib/asks.mjs#createAsks (…/ask, /asks/:id: side questions in a fork of the session; absent → 501)
  *   prNotes     lib/pr-notes.mjs#createPrNotes (…/prs/:owner/:repo/:n/notes: review notes on a PR without a session; absent → 501)
@@ -266,6 +271,7 @@ export function createApi({
   differ = null,
   touched = null,
   reviews = null,
+  specMapAnnotations = null,
   asks = null,
   prNotes = null,
   reviewPrs = null,
@@ -1212,6 +1218,71 @@ export function createApi({
     throw new HttpError(target.error ?? 'smart grouping is not enabled on this fleet (web.grouping.enabled)', 501);
   }
 
+  // --- spec map ---------------------------------------------------------------
+  const specMapCache = new Map(); // source fingerprint → built map (without host / id / layer)
+
+  /** The deterministic graph of a session's review scope, built once per source fingerprint. */
+  async function specGraph(session, cwd, url) {
+    if (!differ?.plainAll) throw new HttpError('the spec map is not available on this server', 501);
+    const scope = await reviewScope(session, cwd, url);
+    // The map's version and the cwd (the repos' labels) are part of the fingerprint.
+    const opts = { prs: scope.prs, extra: `spec-map/${SPEC_MAP_VERSION}\n${cwd ?? ''}\n${scope.extra}` };
+    let all = await differ.plainAll(scope.roots, { ...opts, since: (fp) => specMapCache.has(fp) });
+    let map = specMapCache.get(all.fingerprint);
+    if (!map && all.unchanged) all = await differ.plainAll(scope.roots, opts); // evicted meanwhile
+    if (!map) {
+      const entries = scope.entries(all.repos);
+      const ids = repoIds(entries);
+      map = buildSpecMap(entries.map((r, i) => ({ ...r, id: ids[i], root: undefined })));
+      map.repos = map.repos.map((r, i) => ({ ...r, root: entries[i].root || null, key: entries[i].key ?? null, source: entries[i].source ?? null }));
+    }
+    specMapCache.delete(all.fingerprint);
+    specMapCache.set(all.fingerprint, map);
+    while (specMapCache.size > SPEC_MAP_CACHE) specMapCache.delete(specMapCache.keys().next().value);
+    return { fingerprint: all.fingerprint, map };
+  }
+
+  /** The merged spec map of a session (graph + agent layer) → the …/spec-map body. */
+  async function specMapBody(session, cwd, url, layer) {
+    const g = await specGraph(session, cwd, url);
+    const fingerprint = createHash('sha1').update(`${g.fingerprint}\nannotations/${layer?.rev ?? 0}`).digest('hex');
+    const head = { host: config.self, id: session.session_id, version: SPEC_MAP_VERSION, fingerprint };
+    if (url.searchParams.get('since') === fingerprint) return { ...head, unchanged: true };
+    const merged = mergeAnnotations(g.map, layer);
+    return { ...head, unchanged: false, ...merged, version: SPEC_MAP_VERSION };
+  }
+
+  async function localSpecMapRoute(id, sub, req, url) {
+    const session = await resolveLocalSession(id);
+    const cwd = typeof session.cwd === 'string' && session.cwd ? session.cwd : null;
+    const sid = typeof session.session_id === 'string' && SESSION_ID_RE.test(session.session_id) ? session.session_id : null;
+    const store = specMapAnnotations;
+    try {
+      if (!sub) return { status: 200, body: await specMapBody(session, cwd, url, store && sid ? await store.read(sid) : null) };
+      if (!store) throw new HttpError('spec map annotations are not available on this server', 501);
+      if (!sid) throw new HttpError('this session has no session id yet', 409);
+      if (sub === 'annotations' && req.method === 'GET') return { status: 200, body: { host: config.self, id: sid, ...(await store.read(sid)) } };
+      const body = await readJsonBody(req, MAX_PATCH_BYTES);
+      if (sub === 'enrich') {
+        const layer = await store.setEnrich(sid, body);
+        return { status: 200, body: { host: config.self, id: sid, rev: layer.rev, enrich: layer.enrich } };
+      }
+      const { layer, changed } = await store.patch(sid, body);
+      // What the layer now points at that the map lacks (a typo, or a node gone): best effort.
+      let dangling = null;
+      try {
+        dangling = (await specMapBody(session, cwd, url, layer)).annotations?.dangling ?? null;
+      } catch {
+        dangling = null;
+      }
+      const counts = { groups: layer.groups.length, nodes: layer.nodes.length, edges: layer.edges.length, notes: layer.notes.length };
+      return { status: 200, body: { host: config.self, id: sid, rev: layer.rev, changed, counts, dangling } };
+    } catch (err) {
+      if (err instanceof AnnotationError) throw new HttpError(err.message, err.status);
+      throw err;
+    }
+  }
+
   /** Serve locally when `host` is self, proxy (once, with ?local=1) when it is a peer. */
   /**
    * What the diff reviewer of a session covers (…/diffs, …/spec-map): every checkout it works in
@@ -1860,26 +1931,16 @@ export function createApi({
 
     const sm = SPEC_MAP_ROUTE.exec(url.pathname);
     if (sm) {
-      if (req.method !== 'GET') throw new HttpError('method not allowed', 405);
+      const sub = sm[3] ?? null;
+      const allowed = sub === 'annotations' ? ['GET', 'POST'] : sub === 'enrich' ? ['PUT'] : ['GET'];
+      if (!allowed.includes(req.method)) throw new HttpError('method not allowed', 405);
       const id = decodeURIComponent(sm[2]);
       return forHost({
         req,
         url,
         host: decodeURIComponent(sm[1]),
-        local: async () => {
-          if (!differ?.plainAll) throw new HttpError('the spec map is not available on this server', 501);
-          const session = await resolveLocalSession(id);
-          const cwd = typeof session.cwd === 'string' && session.cwd ? session.cwd : null;
-          const scope = await reviewScope(session, cwd, url);
-          // The map's own version is part of the fingerprint: a new builder never answers "unchanged".
-          const all = await differ.plainAll(scope.roots, { since: url.searchParams.get('since'), prs: scope.prs, extra: `spec-map/${SPEC_MAP_VERSION}\n${scope.extra}` });
-          if (all.unchanged) return { status: 200, body: { host: config.self, id: session.session_id, version: SPEC_MAP_VERSION, fingerprint: all.fingerprint, unchanged: true } };
-          const entries = scope.entries(all.repos);
-          const ids = repoIds(entries);
-          const map = buildSpecMap(entries.map((r, i) => ({ ...r, id: ids[i], root: undefined })));
-          map.repos = map.repos.map((r, i) => ({ ...r, root: entries[i].root || null, key: entries[i].key ?? null, source: entries[i].source ?? null }));
-          return { status: 200, body: { host: config.self, id: session.session_id, version: map.version, fingerprint: all.fingerprint, unchanged: false, ...map } };
-        },
+        bodyLimit: MAX_PATCH_BYTES,
+        local: () => localSpecMapRoute(id, sub, req, url),
       });
     }
 

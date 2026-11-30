@@ -165,6 +165,29 @@ enum Commands {
         cancel: bool,
     },
 
+    /// A reviewed session's spec map (its PlainLang specs as one graph, plus the agent layer),
+    /// from this host's web server; `--annotate` writes the agent layer (groups, extra nodes /
+    /// edges, notes) — what an enrich session runs
+    SpecMap {
+        /// the reviewed session: its full id or a unique prefix (≥ 8 chars)
+        session: String,
+        /// Only this checkout of the session (absolute path), like the reviewer's per-worktree view
+        #[arg(long, conflicts_with = "pr")]
+        root: Option<String>,
+        /// Only this PR of the session (owner/repo#n)
+        #[arg(long)]
+        pr: Option<String>,
+        /// The map (or the write's answer) as JSON — the web API's shape
+        #[arg(long)]
+        json: bool,
+        /// Write the agent layer: a JSON patch { upsert, remove, replace? } from this file (`-`: stdin)
+        #[arg(long, value_name = "FILE")]
+        annotate: Option<String>,
+        /// With --annotate: who writes (default: this session, from its tmux pane)
+        #[arg(long, requires = "annotate")]
+        author: Option<String>,
+    },
+
     /// Ask a session to report itself done once its work is finished (`fleet done`)
     AskDone {
         /// sessionId prefix, derived name, or pid
@@ -1906,6 +1929,21 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
         Commands::Send { target, text } => commands::send(&target, &text)?,
         Commands::Done { note, cancel } => commands::done(note, cancel)?,
         Commands::AskDone { target } => commands::ask_done(&target)?,
+        Commands::SpecMap {
+            session,
+            root,
+            pr,
+            json,
+            annotate,
+            author,
+        } => fleet::cli::spec_map::run(fleet::cli::spec_map::Args {
+            session,
+            root,
+            pr,
+            json,
+            annotate,
+            author,
+        })?,
         Commands::Sleep { target, json } => commands::sleep(&target, json)?,
         Commands::Snooze {
             target,

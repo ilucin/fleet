@@ -4,8 +4,8 @@ import { ApiError, api, sessionErrorMessage } from '@/api/client'
 import type { SpecMapResponse } from '@/api/types'
 import { usePoller } from '@/hooks/usePoller'
 
-/** The map follows the change like the diff, a little slower: an unchanged answer is a few bytes. */
-export const SPEC_MAP_POLL_MS = 5_000
+/** The map follows the change and its agent layer: an unchanged answer is a few bytes, and the server reuses the diff poll’s snapshot. */
+export const SPEC_MAP_POLL_MS = 3_000
 
 function mapError(err: unknown): string {
   if (err instanceof ApiError && err.status === 404 && err.message === 'not found') return 'This host’s fleet web server predates the spec map — update and restart it'

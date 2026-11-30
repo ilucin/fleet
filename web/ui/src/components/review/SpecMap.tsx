@@ -1,16 +1,16 @@
-import { ArrowUpRightIcon, LocateFixedIcon, MinusIcon, PlusIcon, XIcon } from 'lucide-react'
+import { ArrowUpRightIcon, BotIcon, LocateFixedIcon, MinusIcon, PlusIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 
-import type { SpecMapNode, SpecMapRepo, SpecMapResponse, SpecMapStatus } from '@/api/types'
+import type { SpecMapGroup, SpecMapNode, SpecMapNote, SpecMapRepo, SpecMapResponse, SpecMapStatus } from '@/api/types'
 import { inlineParts } from '@/lib/plain'
-import { CARD_HEAD, ROW_H, clip, layoutMap, moduleParts, neighbours, visibleIds, type MapLayout } from '@/lib/specMap'
+import { CARD_HEAD, ROW_H, clip, isAgent, layoutMap, moduleParts, neighbours, visibleIds, type MapLayout } from '@/lib/specMap'
 import { cn } from '@/lib/utils'
 
 // The review's Map view: the spec map (GET …/spec-map) drawn as bands of module cards, the
 // concepts each defines as rows, coloured by what the change did. Drag to pan, wheel / pinch /
 // buttons to zoom. A click selects a card or row (`focus`): its text, source and neighbours open
-// beside the map. Items from another layer than the files (`source` other than `spec`) are drawn
-// dashed, so a later agent layer reads apart.
+// beside the map. The agent layer (`source: "agent"`: nodes, labelled edges, groups, notes an
+// agent added) is drawn dashed in its own tint, groups as labelled regions, and can be hidden.
 
 export interface SpecMapViewProps {
   map: SpecMapResponse
@@ -19,6 +19,11 @@ export interface SpecMapViewProps {
   onFocus?: (id: string | null) => void
   /** open an item's file in the diff; false when that file is not in it */
   onOpenFile?: (repo: SpecMapRepo, path: string) => boolean
+  /** an agent item's author (a session id) as a name, and opening that session */
+  authorName?: (id: string) => string | null
+  onOpenAuthor?: (id: string) => void
+  /** more buttons in the toolbar (Enrich) */
+  actions?: ReactNode
 }
 
 const STATUS_STROKE: Record<SpecMapStatus, string> = {
@@ -48,6 +53,9 @@ const EDGE_STROKE: Record<SpecMapStatus, string> = {
 const DASH: Record<string, string | undefined> = { imports: '5 4', uses: '1.5 3.5' }
 const KIND_LABEL: Record<string, string> = { refers: 'refers to', uses: 'uses', imports: 'imports', requires: 'requires', defines: 'defines' }
 const KIND_LABEL_IN: Record<string, string> = { refers: 'referred to by', uses: 'used by', imports: 'imported by', requires: 'required by', defines: 'defined in' }
+const AGENT_DASH = '6 4'
+/** An edge's relation as the panel names it: an agent edge by its label (← when it points here). */
+const relation = (e: { kind: string; label?: string }, out: boolean) => (e.kind === 'agent' ? `${out ? '' : '← '}${e.label ?? 'linked'}` : out ? KIND_LABEL[e.kind] : KIND_LABEL_IN[e.kind])
 
 interface View {
   x: number
@@ -65,10 +73,15 @@ function fitView(layout: MapLayout, w: number, h: number): View {
   return { x: Math.round((w - layout.width * k) / 2), y: pad, k }
 }
 
-export function SpecMapView({ map, focus, onFocus, onOpenFile }: SpecMapViewProps) {
+export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpenAuthor, actions }: SpecMapViewProps) {
   const changes = (map.stats?.changed ?? 0) > 0
   const [changedOnly, setChangedOnly] = useState(changes)
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set())
+  const [agentOn, setAgentOn] = useState(true)
+  const [showDangling, setShowDangling] = useState(false)
+  const counts = map.annotations?.counts
+  const hasAgent = !!counts && counts.groups + counts.nodes + counts.edges + counts.notes > 0
+  const dangling = map.annotations?.dangling ?? []
   const [ownFocus, setOwnFocus] = useState<string | null>(null)
   const selected = focus !== undefined ? focus : ownFocus
   const select = useCallback(
@@ -80,9 +93,10 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile }: SpecMapViewProp
   )
   const byId = useMemo(() => new Map((map.nodes ?? []).map((n) => [n.id, n])), [map])
   const repoById = useMemo(() => new Map((map.repos ?? []).map((r) => [r.id, r])), [map])
-  const filter = useMemo(() => ({ changedOnly: changedOnly && changes, hidden }), [changedOnly, changes, hidden])
+  const groupById = useMemo(() => new Map((map.groups ?? []).map((g) => [g.id, g])), [map])
+  const filter = useMemo(() => ({ changedOnly: changedOnly && changes, hidden, agent: agentOn }), [changedOnly, changes, hidden, agentOn])
   const visible = useMemo(() => visibleIds(map, filter, selected), [map, filter, selected])
-  const layout = useMemo(() => layoutMap(map, visible, selected), [map, visible, selected])
+  const layout = useMemo(() => layoutMap(map, visible, selected, { agent: agentOn }), [map, visible, selected, agentOn])
   const linked = useMemo(() => {
     if (!selected) return null
     const s = new Set([selected])
@@ -101,7 +115,7 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile }: SpecMapViewProp
     if (el) setView(fitView(layout, el.clientWidth, el.clientHeight))
   }, [layout])
   // Fit when what is drawn changes shape (a filter, new data), not on every selection.
-  const shape = `${filter.changedOnly}|${[...hidden].join(',')}|${layout.bands.length}|${layout.cards.length}`
+  const shape = `${filter.changedOnly}|${agentOn}|${[...hidden].join(',')}|${layout.bands.length}|${layout.cards.length}|${layout.agents.length}`
   const fitted = useRef<string | null>(null)
   useEffect(() => {
     if (fitted.current === shape) return
@@ -178,7 +192,9 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile }: SpecMapViewProp
   }
 
   const sel = selected ? (byId.get(selected) ?? null) : null
+  const selGroup = selected && !sel ? (groupById.get(selected) ?? null) : null
   const dim = (id: string) => linked != null && !linked.has(id)
+  const noted = (n: SpecMapNode) => agentOn && !!n.notes?.length
   const repos = map.repos ?? []
 
   return (
@@ -222,8 +238,27 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile }: SpecMapViewProp
               </button>
             ))
           : null}
+        {hasAgent ? (
+          <button
+            type="button"
+            aria-pressed={agentOn}
+            title={agentOn ? 'Hide what the agent added' : 'Show what the agent added'}
+            onClick={() => setAgentOn(!agentOn)}
+            className={cn('inline-flex h-8 items-center gap-1 rounded-[10px] border border-dashed px-2.5 font-medium text-muted-foreground', agentOn && 'border-agent/60 bg-agent/10 text-agent')}
+          >
+            <BotIcon className="size-3.5" />
+            Agent
+          </button>
+        ) : null}
+        {agentOn && dangling.length ? (
+          <button type="button" aria-pressed={showDangling} onClick={() => setShowDangling(!showDangling)} title="Agent items that point at nodes the map no longer has" className="inline-flex h-8 items-center gap-1 rounded-[10px] border border-status-waiting/40 px-2 text-status-waiting">
+            <TriangleAlertIcon className="size-3.5" />
+            {dangling.length} not drawn
+          </button>
+        ) : null}
+        {actions}
         <span className="ml-auto text-muted-foreground tabular-nums">
-          {map.stats ? `${map.stats.modules} modules · ${map.stats.concepts} concepts${map.stats.crossRepo ? ` · ${map.stats.crossRepo} across repos` : ''}` : null}
+          {map.stats ? `${map.stats.modules} modules · ${map.stats.concepts} concepts${map.stats.crossRepo ? ` · ${map.stats.crossRepo} across repos` : ''}${hasAgent && agentOn ? ` · ${counts!.nodes + counts!.edges + counts!.groups + counts!.notes} by the agent` : ''}` : null}
         </span>
       </div>
       <div
@@ -236,7 +271,7 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile }: SpecMapViewProp
         onClickCapture={onClickCapture}
         onClick={() => select(null)}
       >
-        {!layout.cards.length ? (
+        {!layout.cards.length && !layout.agents.length ? (
           <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-muted-foreground">
             {map.nodes?.length ? 'Every repo is hidden.' : 'No PlainLang (.plain) modules in the reviewed checkouts.'}
           </div>
@@ -251,22 +286,53 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile }: SpecMapViewProp
             <marker id="sm-arrow-cross" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
               <path d="M0,0 L8,4 L0,8 z" className="fill-primary" />
             </marker>
+            <marker id="sm-arrow-agent" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L8,4 L0,8 z" className="fill-agent" />
+            </marker>
           </defs>
           <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
-            {layout.bands.map((b) => (
-              <g key={b.repo.id}>
-                <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={14} className="fill-muted/35 stroke-border" strokeDasharray="6 5" />
-                <text x={b.x + 18} y={b.y + 26} className="fill-foreground text-[15px] font-bold">
-                  {repoName(b.repo)}
-                  <tspan className="fill-muted-foreground font-mono text-[12px] font-normal">
-                    {b.repo.branch ? `  ${b.repo.branch}` : ''}
-                    {b.repo.pr ? `  #${b.repo.pr.number}` : ''}
-                  </tspan>
-                </text>
+            {layout.bands.map((b) =>
+              b.repo ? (
+                <g key={b.repo.id}>
+                  <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={14} className="fill-muted/35 stroke-border" strokeDasharray="6 5" />
+                  <text x={b.x + 18} y={b.y + 26} className="fill-foreground text-[15px] font-bold">
+                    {repoName(b.repo)}
+                    <tspan className="fill-muted-foreground font-mono text-[12px] font-normal">
+                      {b.repo.branch ? `  ${b.repo.branch}` : ''}
+                      {b.repo.pr ? `  #${b.repo.pr.number}` : ''}
+                    </tspan>
+                  </text>
+                </g>
+              ) : (
+                <g key="agent-band">
+                  <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={14} className="fill-agent/[0.04] stroke-agent/50" strokeDasharray={AGENT_DASH} />
+                  <text x={b.x + 18} y={b.y + 26} className="fill-agent text-[14px] font-bold">
+                    Outside the specs
+                    <tspan className="fill-muted-foreground text-[12px] font-normal">  added by the agent</tspan>
+                  </text>
+                </g>
+              ),
+            )}
+            {layout.groups.map((g) => (
+              <g key={g.group.id} className={cn(selected && selected !== g.group.id && !g.group.members.includes(selected) && 'opacity-40')}>
+                <rect x={g.x} y={g.y} width={g.w} height={g.h} rx={16} className={cn('fill-agent/[0.06] stroke-agent/70', selected === g.group.id && 'fill-agent/[0.12] stroke-agent')} strokeWidth={selected === g.group.id ? 2 : 1.25} strokeDasharray="3 4" />
               </g>
             ))}
-            {layout.edges.map(({ edge: e, d }) => {
+            {layout.edges.map(({ edge: e, d, mid }) => {
               const on = selected != null && (e.from === selected || e.to === selected)
+              if (isAgent(e))
+                return (
+                  <g key={e.id} className={cn(selected && !on && 'opacity-20')}>
+                    <path d={d} fill="none" className="stroke-agent" strokeWidth={on ? 2.2 : 1.5} strokeDasharray={AGENT_DASH} markerEnd="url(#sm-arrow-agent)">
+                      <title>{`${byId.get(e.from)?.name ?? e.from} ${e.label ?? ''} ${byId.get(e.to)?.name ?? e.to}${e.why ? `\n\n${e.why}` : ''}`}</title>
+                    </path>
+                    {e.label ? (
+                      <text x={mid.x} y={mid.y - 4} textAnchor="middle" className="fill-agent stroke-background text-[10.5px] font-medium [paint-order:stroke]" strokeWidth={3.5}>
+                        {clip(e.label, 28)}
+                      </text>
+                    ) : null}
+                  </g>
+                )
               return (
                 <path
                   key={e.id}
@@ -308,6 +374,7 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile }: SpecMapViewProp
                         {m.status}
                       </text>
                     ) : null}
+                    {noted(m) ? <NoteMark x={c.x + c.w - 14} y={c.y + 32} /> : null}
                   </g>
                   {c.rows.length ? <line x1={c.x} x2={c.x + c.w} y1={c.y + CARD_HEAD} y2={c.y + CARD_HEAD} className="stroke-border" /> : null}
                   {c.rows.map((r) => {
@@ -332,6 +399,7 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile }: SpecMapViewProp
                             {n.status}
                           </text>
                         ) : null}
+                        {noted(n) ? <NoteMark x={r.x + r.w - (n.status !== 'same' ? 70 : 14)} y={r.y + r.h / 2} /> : null}
                       </g>
                     )
                   })}
@@ -343,6 +411,53 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile }: SpecMapViewProp
                 </g>
               )
             })}
+            {layout.agents.map((a) => {
+              const n = a.node
+              return (
+                <g
+                  key={n.id}
+                  className={cn('cursor-pointer', dim(n.id) && 'opacity-35')}
+                  onClick={(ev) => {
+                    ev.stopPropagation()
+                    select(n.id)
+                  }}
+                >
+                  <rect x={a.x} y={a.y} width={a.w} height={a.h} rx={10} className={cn('fill-card stroke-agent', selected === n.id && 'fill-agent/10')} strokeWidth={selected === n.id ? 2.5 : 1.4} strokeDasharray={AGENT_DASH} />
+                  <rect x={a.x} y={a.y} width={a.w} height={a.h} rx={10} className="fill-agent/[0.06] hover:fill-agent/15" />
+                  <text x={a.x + 12} y={a.y + 17} className="fill-agent text-[9.5px] font-semibold tracking-wider uppercase">
+                    {n.kind}
+                  </text>
+                  {n.status !== 'same' ? (
+                    <text x={a.x + a.w - 10} y={a.y + 17} textAnchor="end" className={cn('text-[9.5px] font-semibold tracking-wider uppercase', STATUS_FILL[n.status])}>
+                      {n.status}
+                    </text>
+                  ) : null}
+                  <text x={a.x + 12} y={a.y + 35} className="fill-foreground text-[13px] font-semibold">
+                    {clip(n.name, 26)}
+                    <title>{n.text || n.name}</title>
+                  </text>
+                  {noted(n) ? <NoteMark x={a.x + a.w - 14} y={a.y + 32} /> : null}
+                </g>
+              )
+            })}
+            {/* Group labels on top: a group's region runs under its members' cards. */}
+            {layout.groups.map((g) => (
+              <g key={`${g.group.id}-label`} className={cn(selected && selected !== g.group.id && !g.group.members.includes(selected) && 'opacity-40')}>
+                <text
+                  x={g.x + 12}
+                  y={g.y + 16}
+                  className="cursor-pointer fill-agent stroke-background text-[12px] font-semibold [paint-order:stroke]"
+                  strokeWidth={4}
+                  onClick={(ev) => {
+                    ev.stopPropagation()
+                    select(g.group.id)
+                  }}
+                >
+                  {clip(g.group.label, Math.max(8, Math.floor(g.w / 7.5)))}
+                  {g.group.kind ? <tspan className="font-normal opacity-75">{`  ${g.group.kind}`}</tspan> : null}
+                </text>
+              </g>
+            ))}
           </g>
         </svg>
         <div className="absolute bottom-3 left-3 flex flex-col gap-1" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
@@ -356,10 +471,35 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile }: SpecMapViewProp
             <LocateFixedIcon />
           </MapButton>
         </div>
-        <Legend />
-        {sel ? (
+        <Legend agent={hasAgent && agentOn} />
+        {showDangling && agentOn && dangling.length ? (
+          <div onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} className="absolute top-2 left-2 max-h-[45%] w-80 max-w-[calc(100%-1rem)] cursor-auto overflow-y-auto rounded-xl border bg-background/95 p-3 text-xs shadow-lg backdrop-blur select-text">
+            <div className="mb-1.5 flex items-center gap-2">
+              <span className="flex-1 font-semibold">Not drawn: they point at nodes the map no longer has</span>
+              <button type="button" aria-label="Close" onClick={() => setShowDangling(false)} className="cursor-pointer rounded-md p-1 text-muted-foreground hover:bg-muted">
+                <XIcon className="size-3.5" />
+              </button>
+            </div>
+            <ul className="space-y-1.5">
+              {dangling.map((d) => (
+                <li key={d.id} className="[overflow-wrap:anywhere]">
+                  <span className="font-mono text-agent">{d.id}</span> <span className="text-muted-foreground">({d.type}{d.label ? ` “${d.label}”` : ''})</span>
+                  <div className="text-muted-foreground">
+                    missing <span className="font-mono">{d.missing.join(', ')}</span>
+                    {d.author ? ` · by ${authorName?.(d.author) ?? shortId(d.author)}` : ''}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {sel || selGroup ? (
           <div onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} className="absolute inset-x-2 bottom-2 max-h-[48%] cursor-auto overflow-y-auto rounded-xl border bg-background/95 shadow-lg backdrop-blur select-text md:inset-x-auto md:top-2 md:right-2 md:bottom-2 md:max-h-none md:w-96">
-            <NodePanel node={sel} map={map} repo={repoById.get(sel.repo) ?? null} onSelect={select} onOpenFile={onOpenFile} />
+            {sel ? (
+              <NodePanel node={sel} map={map} repo={sel.repo ? (repoById.get(sel.repo) ?? null) : null} agent={agentOn} onSelect={select} onOpenFile={onOpenFile} authorName={authorName} onOpenAuthor={onOpenAuthor} />
+            ) : selGroup ? (
+              <GroupPanel group={selGroup} map={map} onSelect={select} authorName={authorName} onOpenAuthor={onOpenAuthor} />
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -375,7 +515,17 @@ function MapButton({ label, onClick, children }: { label: string; onClick: () =>
   )
 }
 
-function Legend() {
+/** The mark of a node that carries agent notes. */
+function NoteMark({ x, y }: { x: number; y: number }) {
+  return (
+    <g>
+      <circle cx={x} cy={y} r={4} className="fill-agent" />
+      <title>has notes from the agent</title>
+    </g>
+  )
+}
+
+function Legend({ agent }: { agent: boolean }) {
   const item = 'inline-flex items-center gap-1'
   return (
     <div className="pointer-events-none absolute right-3 bottom-3 hidden flex-wrap justify-end gap-x-3 gap-y-1 rounded-lg border bg-background/85 px-2.5 py-1.5 text-[0.6875rem] text-muted-foreground backdrop-blur sm:flex md:max-w-[50%]">
@@ -392,6 +542,7 @@ function Legend() {
         { label: 'imports', dash: DASH.imports, cls: 'stroke-muted-foreground' },
         { label: 'uses', dash: DASH.uses, cls: 'stroke-muted-foreground' },
         { label: 'across repos', dash: undefined, cls: 'stroke-primary' },
+        ...(agent ? [{ label: 'agent', dash: AGENT_DASH, cls: 'stroke-agent' }] : []),
       ].map((l) => (
         <span key={l.label} className={item}>
           <svg width="18" height="6" viewBox="0 0 18 6">
@@ -424,16 +575,63 @@ function Inline({ text, onTerm }: { text: string; onTerm: (name: string) => void
   )
 }
 
-function NodePanel({ node, map, repo, onSelect, onOpenFile }: { node: SpecMapNode; map: SpecMapResponse; repo: SpecMapRepo | null; onSelect: (id: string | null) => void; onOpenFile?: (repo: SpecMapRepo, path: string) => boolean }) {
-  const near = useMemo(() => neighbours(map, node.id), [map, node.id])
+interface AuthorProps {
+  authorName?: (id: string) => string | null
+  onOpenAuthor?: (id: string) => void
+}
+
+/** "Added by <session>": an agent item's author, a link to that session when it is live. */
+function AgentBy({ author, why, authorName, onOpenAuthor }: { author?: string; why?: string } & AuthorProps) {
+  if (!author && !why) return null
+  const name = author ? (authorName?.(author) ?? null) : null
+  return (
+    <div className="mt-2.5 rounded-md border border-dashed border-agent/50 bg-agent/[0.05] px-2.5 py-1.5 text-xs">
+      {why ? <p className="leading-relaxed text-foreground">{why}</p> : null}
+      {author ? (
+        <div className={cn('text-muted-foreground', why && 'mt-1')}>
+          added by{' '}
+          {onOpenAuthor && name ? (
+            <button type="button" onClick={() => onOpenAuthor(author)} className="cursor-pointer font-medium text-agent hover:underline">
+              {name}
+            </button>
+          ) : (
+            <span className="font-medium text-agent" title={author}>
+              {name ?? shortId(author)}
+            </span>
+          )}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function Notes({ notes, ...author }: { notes: SpecMapNote[] } & AuthorProps) {
+  return (
+    <div className="mt-3 space-y-1.5 border-t pt-2.5">
+      <div className="text-[0.6875rem] font-semibold tracking-wider text-agent uppercase">
+        Agent notes <span className="font-normal">{notes.length}</span>
+      </div>
+      {notes.map((n) => (
+        <div key={n.id} className="text-sm">
+          <p className="leading-relaxed">{n.text}</p>
+          <AgentBy author={n.author} why={n.why} {...author} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function NodePanel({ node, map, repo, agent, onSelect, onOpenFile, authorName, onOpenAuthor }: { node: SpecMapNode; map: SpecMapResponse; repo: SpecMapRepo | null; agent: boolean; onSelect: (id: string | null) => void; onOpenFile?: (repo: SpecMapRepo, path: string) => boolean } & AuthorProps) {
+  const near = useMemo(() => neighbours(map, node.id).filter((n) => agent || (!isAgent(n.edge) && !isAgent(n.node))), [map, node.id, agent])
   const groups = useMemo(() => {
     const g = new Map<string, typeof near>()
     for (const n of near) {
-      const label = n.out ? KIND_LABEL[n.edge.kind] : KIND_LABEL_IN[n.edge.kind]
+      const label = relation(n.edge, n.out)
       g.set(label, [...(g.get(label) ?? []), n])
     }
     return [...g.entries()]
   }, [near])
+  const inGroups = useMemo(() => (agent ? (map.groups ?? []).filter((g) => g.members.includes(node.id)) : []), [map, node.id, agent])
   const findTerm = (name: string) => {
     const own = `c:${node.repo}:${name}`
     const hit = map.nodes?.find((n) => n.id === own) ?? map.nodes?.find((n) => n.kind === 'concept' && n.name === name)
@@ -441,18 +639,20 @@ function NodePanel({ node, map, repo, onSelect, onOpenFile }: { node: SpecMapNod
   }
   const module = node.module ? map.nodes?.find((n) => n.id === node.module) : null
   const [missing, setMissing] = useState(false)
+  const agentNode = isAgent(node)
+  const at = node.at
   return (
     <div className="p-3 text-sm">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <div className="text-[0.6875rem] font-semibold tracking-wider text-muted-foreground uppercase">
-            {node.kind}
+            <span className={cn(agentNode && 'text-agent')}>{node.kind}</span>
             {node.status !== 'same' ? <span className={cn('ml-2', STATUS_TEXT[node.status])}>{node.status}</span> : null}
-            {node.source !== 'spec' ? <span className="ml-2 text-primary">{node.source}</span> : null}
+            {agentNode ? <span className="ml-2 text-agent">added by the agent</span> : null}
           </div>
-          <div className="mt-0.5 font-semibold [overflow-wrap:anywhere]">{node.kind === 'module' ? `${node.name}.plain` : node.name}</div>
+          <div className="mt-0.5 font-semibold [overflow-wrap:anywhere]">{node.kind === 'module' && !agentNode ? `${node.name}.plain` : node.name}</div>
           <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground" title={repo?.root ?? undefined}>
-            {repo ? repoName(repo) : node.repo}
+            {repo ? repoName(repo) : node.repo ? node.repo : agentNode ? 'outside the specs' : ''}
             {module ? ` · ${moduleParts(module.name).base}` : ''}
           </div>
         </div>
@@ -465,6 +665,7 @@ function NodePanel({ node, map, repo, onSelect, onOpenFile }: { node: SpecMapNod
           <Inline text={node.text} onTerm={findTerm} />
         </p>
       ) : null}
+      {agentNode ? <AgentBy author={node.author} why={node.why} authorName={authorName} onOpenAuthor={onOpenAuthor} /> : null}
       {node.oldText != null ? (
         <div className="mt-2 rounded-md border border-diff-del/25 bg-diff-del/[0.05] px-2.5 py-1.5">
           <div className="text-[0.6875rem] font-semibold tracking-wider text-diff-del uppercase">Before</div>
@@ -473,27 +674,36 @@ function NodePanel({ node, map, repo, onSelect, onOpenFile }: { node: SpecMapNod
           </p>
         </div>
       ) : null}
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <span className="font-mono [overflow-wrap:anywhere]">
-          {node.at.path}:{node.at.line}
-          {node.at.side === 'base' ? ' (base)' : ''}
-        </span>
-        {onOpenFile && repo ? (
-          <button
-            type="button"
-            className="inline-flex cursor-pointer items-center gap-0.5 text-primary hover:underline"
-            onClick={() => setMissing(!onOpenFile(repo, node.at.path))}
-          >
-            Open in diff <ArrowUpRightIcon className="size-3" />
-          </button>
-        ) : null}
-        {missing ? <span className="text-dimmer">not changed, so not in the diff</span> : null}
-      </div>
+      {at ? (
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <span className="font-mono [overflow-wrap:anywhere]">
+            {at.path}:{at.line}
+            {at.side === 'base' ? ' (base)' : ''}
+          </span>
+          {onOpenFile && repo ? (
+            <button type="button" className="inline-flex cursor-pointer items-center gap-0.5 text-primary hover:underline" onClick={() => setMissing(!onOpenFile(repo, at.path))}>
+              Open in diff <ArrowUpRightIcon className="size-3" />
+            </button>
+          ) : null}
+          {missing ? <span className="text-dimmer">not changed, so not in the diff</span> : null}
+        </div>
+      ) : null}
+      {inGroups.length ? (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1 text-xs">
+          <span className="text-muted-foreground">in</span>
+          {inGroups.map((g) => (
+            <button key={g.id} type="button" onClick={() => onSelect(g.id)} className="cursor-pointer rounded-md border border-dashed border-agent/60 px-1.5 py-0.5 text-agent hover:bg-agent/10">
+              {g.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {agent && node.notes?.length ? <Notes notes={node.notes} authorName={authorName} onOpenAuthor={onOpenAuthor} /> : null}
       {groups.length ? (
         <div className="mt-3 space-y-2 border-t pt-2.5">
           {groups.map(([label, list]) => (
             <div key={label}>
-              <div className="mb-0.5 text-[0.6875rem] font-semibold tracking-wider text-muted-foreground uppercase">
+              <div className={cn('mb-0.5 text-[0.6875rem] font-semibold tracking-wider text-muted-foreground uppercase', list.some((n) => isAgent(n.edge)) && 'text-agent')}>
                 {label} <span className="font-normal">{list.length}</span>
               </div>
               <ul className="flex flex-wrap gap-1">
@@ -502,12 +712,21 @@ function NodePanel({ node, map, repo, onSelect, onOpenFile }: { node: SpecMapNod
                     <button
                       type="button"
                       onClick={() => onSelect(other.id)}
-                      title={`${other.text}${edge.via?.length ? `\n\n${edge.via.join(', ')}` : ''}`}
-                      className={cn('inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs hover:bg-muted', edge.crossRepo && 'border-primary/50', edge.status !== 'same' && STATUS_TEXT[edge.status])}
+                      title={[other.text, edge.via?.length ? edge.via.join(', ') : '', edge.why ?? '', edge.status !== 'same' ? `the link itself is ${edge.status}` : ''].filter(Boolean).join('\n\n')}
+                      className={cn('inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs hover:bg-muted', edge.crossRepo && 'border-primary/50', (isAgent(edge) || isAgent(other)) && 'border-dashed border-agent/60')}
                     >
-                      <span className="truncate">{other.kind === 'module' ? moduleParts(other.name).base : other.name}</span>
-                      {other.repo !== node.repo ? <span className="truncate font-mono text-[0.625rem] text-primary">{repoOf(map, other.repo)}</span> : null}
-                      {edge.status !== 'same' ? <span className="text-[0.625rem] uppercase">{edge.status}</span> : null}
+                      {/* The chip is the other node: its status. The link's own status, when it has one, comes apart. */}
+                      <svg className="size-2 shrink-0" viewBox="0 0 8 8" aria-hidden>
+                        <circle cx="4" cy="4" r="4" className={isAgent(other) && other.status === 'same' ? 'fill-agent' : STATUS_FILL[other.status]} />
+                      </svg>
+                      <span className={cn('truncate', other.status === 'removed' && 'line-through')}>{other.kind === 'module' && !isAgent(other) ? moduleParts(other.name).base : other.name}</span>
+                      {other.repo && other.repo !== node.repo ? <span className="truncate font-mono text-[0.625rem] text-primary">{repoOf(map, other.repo)}</span> : null}
+                      {other.status !== 'same' ? <span className={cn('text-[0.625rem] font-semibold uppercase', STATUS_TEXT[other.status])}>{other.status}</span> : null}
+                      {edge.status !== 'same' ? (
+                        <span className={cn('rounded-sm border px-1 text-[0.5625rem] uppercase', STATUS_TEXT[edge.status])} title={`the link is ${edge.status}`}>
+                          link {edge.status}
+                        </span>
+                      ) : null}
                     </button>
                   </li>
                 ))}
@@ -520,8 +739,48 @@ function NodePanel({ node, map, repo, onSelect, onOpenFile }: { node: SpecMapNod
   )
 }
 
+function GroupPanel({ group, map, onSelect, ...author }: { group: SpecMapGroup; map: SpecMapResponse; onSelect: (id: string | null) => void } & AuthorProps) {
+  const byId = new Map((map.nodes ?? []).map((n) => [n.id, n]))
+  return (
+    <div className="p-3 text-sm">
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="text-[0.6875rem] font-semibold tracking-wider text-agent uppercase">
+            {group.kind ?? 'group'} <span className="ml-1">added by the agent</span>
+          </div>
+          <div className="mt-0.5 font-semibold [overflow-wrap:anywhere]">{group.label}</div>
+        </div>
+        <button type="button" aria-label="Close" onClick={() => onSelect(null)} className="-mt-1 -mr-1 cursor-pointer rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground">
+          <XIcon className="size-4" />
+        </button>
+      </div>
+      <AgentBy author={group.author} why={group.why} {...author} />
+      <div className="mt-3 border-t pt-2.5">
+        <div className="mb-0.5 text-[0.6875rem] font-semibold tracking-wider text-muted-foreground uppercase">
+          Members <span className="font-normal">{group.members.length}</span>
+        </div>
+        <ul className="flex flex-wrap gap-1">
+          {group.members.map((id) => {
+            const n = byId.get(id)
+            return (
+              <li key={id}>
+                <button type="button" onClick={() => onSelect(id)} className={cn('inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs hover:bg-muted', n && isAgent(n) && 'border-dashed border-agent/60')}>
+                  <span className="truncate">{n ? (n.kind === 'module' && !isAgent(n) ? moduleParts(n.name).base : n.name) : id}</span>
+                  {n?.repo ? <span className="truncate font-mono text-[0.625rem] text-muted-foreground">{repoOf(map, n.repo)}</span> : null}
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+        {group.missing.length ? <p className="mt-2 text-xs text-status-waiting">No longer in the map: <span className="font-mono">{group.missing.join(', ')}</span></p> : null}
+      </div>
+    </div>
+  )
+}
+
 /** A repo as the map names it: its GitHub `owner/name`, else its label (a path). */
 const repoName = (r: SpecMapRepo) => r.remote || r.label
+const shortId = (id: string) => (id.length > 12 ? id.slice(0, 8) : id)
 const repoOf = (map: SpecMapResponse, id: string) => {
   const r = map.repos?.find((x) => x.id === id)
   return r ? repoName(r) : id

@@ -960,6 +960,35 @@ user, then the final message; otherwise say what it needs and stop). It goes bel
 Marks: `${XDG_STATE_HOME:-~/.local/state}/fleet/done.json` (`FLEET_DONE_STATE`),
 `{ marks: [{ sessionId, pane, tmuxSession, at, note }] }`.
 
+## Spec map
+
+`fleet spec-map <session>` prints a reviewed session's [spec map](architecture.md#spec-map) — the
+PlainLang specs of the checkouts and PRs its diff reviewer shows, as one graph, with the agent
+layer merged in — and `--annotate` writes that agent layer. It is what the review Map's **Enrich**
+session runs; any agent can use it from a short brief. Both go through this host's web server
+(`hosts.<self>.web`, else `http://127.0.0.1:<web.port>`, its token from `web.auth`) via `curl`;
+with `-H <host>` the command runs on that host. `<session>` is the reviewed session's full id or a
+unique prefix (≥ 8 chars).
+
+| form | does |
+| --- | --- |
+| `fleet spec-map <session>` | the map as text: repos, every node (`id · kind · status — text`, agent items with their author, `why` and notes), every edge but `defines`, the agent's groups, and the agent items that point at ids the map no longer has |
+| `--json` | the `GET …/sessions/:id/spec-map` body |
+| `--root <checkout>` / `--pr <owner/repo#n>` | only that checkout / PR of the session (the reviewer's per-worktree / per-PR scope) |
+| `--annotate <file\|->` | POST the JSON patch in the file (`-`: stdin) to `…/spec-map/annotations` → prints the new `rev`, how many items changed, the layer's counts and the items that do not resolve. `author` defaults to this session (found from its tmux pane, like `fleet done`); `--author <id>` or an `author` key in the patch overrides it. Exit 1 with the server's reason on a refused patch (400 invalid, 409 another author's item, 413 over a limit) |
+
+The patch (full rules in [architecture.md](architecture.md#spec-map)):
+
+```json
+{ "upsert": {
+    "groups": [{ "id": "ordering", "label": "Ordering", "kind": "bounded context", "members": ["c:acme/shop:Order", "a:orders-table"], "why": "…" }],
+    "nodes":  [{ "id": "orders-table", "kind": "table", "name": "orders", "repo": "acme/shop", "text": "…", "status": "added", "why": "…" }],
+    "edges":  [{ "id": "order-stored", "from": "c:acme/shop:Order", "to": "a:orders-table", "label": "stored in", "why": "…" }],
+    "notes":  [{ "id": "order-total", "on": "c:acme/shop:Order", "text": "…", "why": "…" }] },
+  "remove": { "nodes": ["an-old-id"] },
+  "replace": false }
+```
+
 ## Scheduled sessions
 
 One-off sessions started later on this host — at a set time, or on a Productive task's start date.

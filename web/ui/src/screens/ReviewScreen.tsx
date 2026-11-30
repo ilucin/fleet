@@ -33,9 +33,11 @@ import { usePersistentState } from '@/hooks/usePersistentState'
 import { useSessionTitle } from '@/hooks/useTitles'
 import { relTime } from '@/lib/format'
 import { reviewHref, descriptionAnchor, DEFAULT_KINDS, FILE_KINDS, entryAnchor, entryBucket, entrySections, fileAnchor, fileKey, fileSignature, kindCounts, orphanThreadsByKey, parsePrReviewLocation, parseReviewLocation, prRefOf, rangeText, repoKey, repoViews, rowsToRange, selectLine, selectionCode, threadKey, type EntryBucket, type FileKind, type LineRow, type LineSelection, type Side } from '@/lib/review'
-import type { DiffFile, DiffRepo, PrNote, ReviewAnchor, ReviewPr, ReviewThread, SideAsk, SpecMapRepo } from '@/api/types'
+import type { DiffFile, DiffRepo, PrNote, ReviewAnchor, ReviewPr, ReviewThread, Session, SideAsk, SpecMapRepo } from '@/api/types'
 import { prHref } from '@/lib/prs'
-import { canSpawnOn, findSession, sessionHref } from '@/lib/sessions'
+import { canSpawnOn, findSession, findSpawned, sessionHref } from '@/lib/sessions'
+import { enrichBrief } from '@/lib/specMap'
+import { sessionTitle } from '@/lib/title'
 import { storage } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 import { SessionScreen } from '@/screens/SessionScreen'
@@ -1040,14 +1042,89 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
   )
 }
 
-/** The Map view's data: the session's spec map, polled while shown. */
+/** The Map view's data: the session's spec map, polled while shown; Enrich starts (or opens) the session that fills its agent layer. */
 function MapPane({ host, id, root, onOpenFile }: { host: string; id: string; root: string | null; onOpenFile: (repo: SpecMapRepo, path: string) => boolean }) {
-  const { data, error } = useSpecMap(host, id, root)
+  const { data, error, refresh } = useSpecMap(host, id, root)
+  const { fleet, applyFleet } = useFleet()
+  const [, navigate] = useLocation()
+  const [busy, setBusy] = useState(false)
+  const session = findSession(fleet, host, id)
+  const enrich = data?.annotations?.enrich ?? null
+  const live = enrich ? ((enrich.session ? findSession(fleet, enrich.host, enrich.session) : null) ?? (enrich.tmuxSession ? findSpawned(fleet, enrich.host, { tmuxSession: enrich.tmuxSession }) : null)) : null
+  const bySession = useMemo(() => {
+    const m = new Map<string, Session>()
+    for (const h of fleet?.hosts ?? []) for (const s of h.sessions ?? []) if (s.session_id) m.set(s.session_id, s)
+    return m
+  }, [fleet])
+  const authorName = useCallback((sid: string) => {
+    const s = bySession.get(sid)
+    return s ? sessionTitle(s) : null
+  }, [bySession])
+  const onOpenAuthor = useCallback((sid: string) => {
+    const s = bySession.get(sid)
+    if (s) navigate(sessionHref(s))
+  }, [bySession, navigate])
+
+  const startEnrich = async () => {
+    if (live) return navigate(sessionHref(live))
+    const cwd = session?.cwd
+    if (!cwd) return toast.error('Cannot enrich: the reviewed session has no working directory')
+    setBusy(true)
+    try {
+      const prompt = enrichBrief({ id, map: data, root })
+      const name = `enrich-map-${Date.now().toString(36).slice(-5)}` // tmux names must not clash
+      // In the reviewed session's stack when it has one (the sibling shares its context), else beside it.
+      const stack = session?.stack ?? null
+      const home = stack?.host || host
+      const res = stack
+        ? home === host
+          ? await api.spawnSibling(host, id, { prompt, name })
+          : await api.spawnInStack(home, stack.id, { prompt, name, host, dir: cwd })
+        : await api.spawn(host, { dir: cwd, prompt, name })
+      const spawn = 'spawn' in res ? res.spawn : res
+      const tmuxSession = spawn.tmuxSession ?? spawn.name
+      const spawnHost = ('host' in spawn && spawn.host) || host
+      await api.setSpecMapEnrich(host, id, { host: spawnHost, tmuxSession }).catch(() => null)
+      refresh()
+      const tid = toast.loading('Starting the enrich session…', { description: 'It reads the specs and the code, then adds what the map is missing.' })
+      watchForSpawned(
+        { host: spawnHost, name: spawn.name ?? tmuxSession, tmuxSession },
+        {
+          onFleet: applyFleet,
+          onFound: (s) => {
+            void api.setSpecMapEnrich(host, id, { host: spawnHost, session: s.session_id, tmuxSession }).then(() => refresh(), () => null)
+            toast.success('Enrich session started', { id: tid, description: 'The map updates as it adds items.', action: { label: 'Open', onClick: () => navigate(sessionHref(s)) } })
+            setBusy(false)
+          },
+          onTimeout: () => {
+            toast.error('The enrich session did not show up', { id: tid, description: `Look for ${tmuxSession} on ${spawnHost}.` })
+            setBusy(false)
+          },
+        },
+      )
+    } catch (err) {
+      toast.error('Could not start the enrich session', { description: (err as Error)?.message })
+      setBusy(false)
+    }
+  }
+  const canEnrich = !!live || (!!session?.cwd && canSpawnOn(fleet, host))
+  const action = data ? (
+    <button
+      type="button"
+      onClick={() => void startEnrich()}
+      disabled={busy || !canEnrich}
+      title={live ? 'Open the session enriching this map' : 'Start a session that adds what the map is missing (groups, tables, services, labelled links, notes) — it writes only to the map'}
+      className="inline-flex h-8 items-center gap-1 rounded-[10px] border border-agent/50 px-2.5 font-medium text-agent hover:bg-agent/10 disabled:opacity-50"
+    >
+      <SparklesIcon className="size-3.5" />
+      {busy ? 'Starting…' : live ? 'Enriching · open' : 'Enrich'}
+    </button>
+  ) : null
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {error ? <p className="m-3 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">{error}</p> : null}
       {!data && !error ? <p className="px-1 py-6 text-center text-sm text-muted-foreground">Reading the specs…</p> : null}
-      {data ? <SpecMapView map={data} onOpenFile={onOpenFile} /> : null}
+      {data ? <SpecMapView map={data} onOpenFile={onOpenFile} authorName={authorName} onOpenAuthor={onOpenAuthor} actions={action} /> : null}
     </div>
   )
 }

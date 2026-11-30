@@ -25,6 +25,8 @@ export const MAX_PLAIN_BYTES = 512 * 1024;
 export const MAX_PLAIN_MODULES = 2000;
 /** Files per lazy request (…/diffs/files) at most. */
 export const MAX_LAZY_PATHS = 40;
+/** plainAll reuses a checkout's snapshot (from diffAll, the diff poll) this young. */
+export const SNAPSHOT_REUSE_MS = 4000;
 /** The whole-file view (`full`): one file's lines at most, its changes in place. */
 export const MAX_FULL_LINES = 20000;
 /** Context lines for a whole file: more than any file it shows. */
@@ -136,7 +138,7 @@ export function parsePatch(text) {
  *   tmpDir   where throwaway index files go (default os.tmpdir())
  *   home     never a checkout to diff ($HOME as a dotfiles repo)
  */
-export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir() }) {
+export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir(), now = () => Date.now() }) {
   const git = (cwd, args, opts = {}) =>
     run('git', ['-C', cwd, '-c', 'core.quotePath=false', ...args], { timeout: GIT_TIMEOUT_MS, maxBuffer: MAX_BUFFER, ...opts });
 
@@ -359,9 +361,24 @@ export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir() })
     return { uncommitted, unpushed };
   }
 
+  // The last snapshot of each checkout (diffAll takes a fresh one every time and keeps it here):
+  // the spec map, polled beside the diff, reuses one younger than SNAPSHOT_REUSE_MS instead of
+  // writing the working tree again. A snapshot is content-addressed, so a reused one is never
+  // wrong, at most that many ms old.
+  const recent = new Map(); // root → { at, meta }, diffAll's only
+  async function snapshotOf(root, maxAgeMs) {
+    const hit = recent.get(root);
+    if (maxAgeMs > 0) return hit && now() - hit.at <= maxAgeMs ? hit.meta : snapshot(root, null);
+    const at = now();
+    const meta = await snapshot(root, null);
+    recent.set(root, { at, meta });
+    if (recent.size > 64) recent.delete(recent.keys().next().value);
+    return meta;
+  }
+
   /** Every checkout's and PR's snapshot (errors in place), and their combined fingerprint. */
-  async function snapshotAll(rootList, prs = [], extra = '') {
-    const metas = await mapLimit(rootList, 4, (root) => snapshot(root, null).catch((err) => ({ root, error: err.message || String(err) })));
+  async function snapshotAll(rootList, prs = [], extra = '', maxAgeMs = 0) {
+    const metas = await mapLimit(rootList, 4, (root) => snapshotOf(root, maxAgeMs).catch((err) => ({ root, error: err.message || String(err) })));
     const prMetas = await mapLimit(prs, 2, (p) =>
       prSnapshot(p.clone, { number: p.number, baseBranch: p.baseBranch, headBranch: p.headBranch, background: true })
         .then((m) => ({ ...m, key: p.key, source: 'pr' }))
@@ -415,11 +432,13 @@ export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir() })
    * The spec map's source: like diffAll, but instead of the diff every `.plain` file of each
    * entry at its base and at its tree (head) → { fingerprint, unchanged, repos: [{ …snapshot,
    * plain: { base: [{ path, text }], head: […] }, truncated }] }. Entries that failed or are
-   * still pending come back as they are.
+   * still pending come back as they are. `since`: a fingerprint, or a function of it (true →
+   * unchanged: the caller has that one already). A checkout's snapshot younger than `maxAgeMs`
+   * (the diff poll's) is reused.
    */
-  async function plainAll(rootList, { since = null, prs = [], extra = '' } = {}) {
-    const { all, fingerprint } = await snapshotAll(rootList, prs, extra);
-    if (since && since === fingerprint) return { fingerprint, unchanged: true };
+  async function plainAll(rootList, { since = null, prs = [], extra = '', maxAgeMs = SNAPSHOT_REUSE_MS } = {}) {
+    const { all, fingerprint } = await snapshotAll(rootList, prs, extra, maxAgeMs);
+    if (since && (typeof since === 'function' ? since(fingerprint) : since === fingerprint)) return { fingerprint, unchanged: true };
     const repos = await mapLimit(all, 4, async (m) => {
       if (m.error || m.pending) return m;
       try {

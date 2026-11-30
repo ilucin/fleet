@@ -11,6 +11,7 @@ import type {
   CompleteResponse,
   DiffResponse,
   DiffsResponse,
+  SpecMapEnrich,
   SpecMapResponse,
   DormantResponse,
   FileOpenResponse,
@@ -230,6 +231,9 @@ export const api = {
     const q = [since ? `since=${enc(since)}` : null, root ? `root=${enc(root)}` : null].filter(Boolean).join('&')
     return request<SpecMapResponse>(`${sessionPath(host, id, 'spec-map')}${q ? `?${q}` : ''}`, o)
   },
+  /** Remember the session the Map's Enrich button started (the reviewed session's spec map). */
+  setSpecMapEnrich: (host: string, id: string, body: { host: string; session?: string | null; tmuxSession?: string | null }, o: Opts = {}) =>
+    request<{ host: string; id: string; rev: number; enrich: SpecMapEnrich }>(sessionPath(host, id, 'spec-map/enrich'), { ...o, method: 'PUT', body }),
   // Prompt queue (server-side): sent one per run once the session is idle.
   queueAdd: (host: string, id: string, text: string, o: Opts = {}) =>
     request<PromptQueue & { item: QueuedPrompt }>(sessionPath(host, id, 'queue'), { ...o, method: 'POST', body: { text } }),

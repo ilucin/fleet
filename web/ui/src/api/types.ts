@@ -2073,25 +2073,48 @@ export interface SpecMapRepo {
   pending?: boolean
 }
 
-export interface SpecMapNode {
-  /** `m:<repo>:<path>` / `c:<repo>:<Name>` */
+/** An agent's note on a spec map node or edge (the agent layer). */
+export interface SpecMapNote {
+  /** `n:<slug>` */
   id: string
-  kind: 'module' | 'concept'
-  repo: string
+  text: string
+  why?: string
+  /** the session that wrote it */
+  author: string
+  updatedAt?: number
+}
+
+/** What the agent layer adds as nodes: things the specs do not name. */
+export type SpecMapAgentKind = 'service' | 'table' | 'external' | 'queue' | 'actor' | 'ui' | 'job' | 'concept' | 'other'
+
+export interface SpecMapNode {
+  /** `m:<repo>:<path>` / `c:<repo>:<Name>`; an agent's node `a:<slug>` */
+  id: string
+  /** `module` / `concept` from the specs; an agent node's own kind */
+  kind: 'module' | 'concept' | SpecMapAgentKind
+  /** the repo id (an agent node may have none: null) */
+  repo: string | null
   name: string
   status: SpecMapStatus
-  /** `spec`: built from the files; other layers (agent annotations) bring their own */
+  /** `spec`: built from the files; `agent`: the agent layer */
   source: string
-  at: SpecMapAt
+  /** null for an agent node */
+  at: SpecMapAt | null
   text: string
   oldText?: string
   /** a concept's defining module */
   module?: string
   exported?: boolean | string[]
   stats?: { concepts: number; specs: number }
+  /** agent items: why it is there, and who added it */
+  why?: string
+  author?: string
+  updatedAt?: number
+  /** the agent layer's notes on it */
+  notes?: SpecMapNote[]
 }
 
-export type SpecMapEdgeKind = 'defines' | 'refers' | 'uses' | 'imports' | 'requires'
+export type SpecMapEdgeKind = 'defines' | 'refers' | 'uses' | 'imports' | 'requires' | 'agent'
 
 export interface SpecMapEdge {
   id: string
@@ -2101,9 +2124,61 @@ export interface SpecMapEdge {
   status: SpecMapStatus
   source: string
   crossRepo: boolean
-  at: SpecMapAt
+  /** null for an agent edge */
+  at: SpecMapAt | null
   /** `uses`: the specs (`#n`, `§x`) and sections that mention the concept */
   via?: string[]
+  /** an agent edge: what the link means */
+  label?: string
+  why?: string
+  author?: string
+  updatedAt?: number
+  notes?: SpecMapNote[]
+}
+
+/** A labelled region of the agent layer (a bounded context, a subsystem). */
+export interface SpecMapGroup {
+  /** `g:<slug>` */
+  id: string
+  label: string
+  kind: string | null
+  /** node ids in the map */
+  members: string[]
+  /** member ids the map no longer has */
+  missing: string[]
+  status: SpecMapStatus
+  source: string
+  why?: string
+  author: string
+  updatedAt?: number
+}
+
+/** An agent item pointing at ids the map does not have: kept, not drawn. */
+export interface SpecMapDangling {
+  type: 'edge' | 'note' | 'group'
+  id: string
+  missing: string[]
+  author?: string
+  label?: string
+  text?: string
+}
+
+/** The session the Map's Enrich button started. */
+export interface SpecMapEnrich {
+  host: string
+  session: string | null
+  tmuxSession: string | null
+  startedAt: number
+}
+
+export interface SpecMapAnnotations {
+  version: number
+  rev: number
+  updatedAt: number | null
+  enrich: SpecMapEnrich | null
+  counts: { groups: number; nodes: number; edges: number; notes: number }
+  authors: string[]
+  dangling: SpecMapDangling[]
 }
 
 export interface SpecMapResponse {
@@ -2116,6 +2191,9 @@ export interface SpecMapResponse {
   nodes?: SpecMapNode[]
   edges?: SpecMapEdge[]
   stats?: { modules: number; concepts: number; edges: number; changed: number; crossRepo: number }
+  /** the agent layer's groups (older servers: absent) */
+  groups?: SpecMapGroup[]
+  annotations?: SpecMapAnnotations
 }
 
 /** A PR as the reviewer sees it (GET …/prs/:owner/:repo/:n/diff, /notes). */

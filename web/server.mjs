@@ -27,6 +27,7 @@ import { createCompleter } from './lib/complete.mjs';
 import { createDiffer } from './lib/diff.mjs';
 import { createReviewPrs } from './lib/review-prs.mjs';
 import { createReviews } from './lib/reviews.mjs';
+import { createSpecMapAnnotations } from './lib/spec-map-annotations.mjs';
 import { createAsks } from './lib/asks.mjs';
 import { createPrNotes } from './lib/pr-notes.mjs';
 import { createFiles } from './lib/files.mjs';
@@ -472,6 +473,8 @@ const handleApi = createApi({
     send: (session, text) => backend.send(session, text),
     messages: async (session) => (await transcripts.messages(session, 500))?.messages ?? null,
   }),
+  // The spec map's agent layer (groups, extra nodes / edges, notes), per reviewed session.
+  specMapAnnotations: createSpecMapAnnotations({ dir: path.join(fleetStateDir(process.env), 'spec-maps') }),
   notes: createNotes({ config: config.notes, home: os.homedir(), run }),
   // Beads (bd) issues a session works on: on when this host has `bd`.
   beads: (() => {

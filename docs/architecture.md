@@ -611,7 +611,9 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 | GET | `/api/hosts/:host/sessions/:id/diff[?base=<ref>&since=<fingerprint>]` | the diff reviewer: the session's worktree (tracked edits + untracked files) against the merge-base of HEAD with `base` (default branch by default) → `{ host, id, root, branch, base: { ref, sha }, tree, fingerprint, unchanged, files: [{ path, oldPath, status, additions, deletions, hunks: [{ …, lines: [{ t, o, n, text }] }], plain? }], stats, truncated }` — a `.plain` (PlainLang) file also carries `plain: { old, new }`, its whole text at the base and now (null when absent or over 512 KB), for the reviewer's Spec view; with `since` equal to the current `fingerprint` → `unchanged: true` and no `files` (cheap polling). 409 outside git |
 | GET | `/api/hosts/:host/sessions/:id/diffs[?since=<fingerprint>&root=<checkout>&pr=<owner/repo#n>&lite=1]` | the diff reviewer over **every checkout the session works in**: its cwd's, then the checkouts holding the files it worked on (tool inputs from its transcript, most recent first, at most 12, never `$HOME`) — a session in a meta repo editing several worktrees sees them all → `{ host, id, cwd, fingerprint, unchanged, repos: [{ root, label (relative to the cwd when inside it, else `~/…`), branch, head, base, tree, fingerprint, files, stats, truncated } \| { root, label, error }] }`; `since` = the combined fingerprint → `unchanged: true` without `repos`; `root` = an absolute checkout root (git's toplevel; never `$HOME` or `/`) → only that one, 400 otherwise (the Brief's per-worktree / per-PR Review) — **one entry per repo + branch, joined with its PR** (lib/review-prs.mjs): every checkout gets `source: 'worktree'`, `remote` (the GitHub `owner/name` of its origin, else null), `pr` (`{ owner, repo, number, title, body, url, state: draft\|open\|merged\|closed\|null, headBranch, baseBranch, headOid }`, `body` the description in markdown, cut at 20 000 chars, of the PR on its branch via `gh pr list --head`, never for the default branch; else null) and `local: { uncommitted, unpushed }` (files changed against HEAD, commits not on the upstream; null = unknown). The PRs the session's brief lists join a checkout on their head branch; else a worktree of the repo on that branch is added; else they come as `{ source: 'pr', key: 'pr:<owner/repo#n>' (lower case), root: <the clone>, remote, pr, …diff }` diffed from a clone like `…/prs/:o/:r/:n/diff` (a session checkout of the repo, else one under the repos roots), or `{ source: 'pr', key, pr, error }` without one. The annotations are part of the fingerprint. `pr` = just that PR. A `pr` entry never fetched yet comes as `{ source: 'pr', key, pending: true }` (its fetch runs in the background; a stale one is served while it refreshes). `lite=1`: each file without its lines — `{ path, oldPath, status, binary, additions, deletions, truncated: false, hunks: [], lazy: true, sig: '<old blob>:<new blob>' }` (the same fingerprint) — for the reviewer to fetch lines per file with `…/diffs/files` |
 | GET | `/api/hosts/:host/sessions/:id/diffs/files?root=<entry root>&base=<sha>&tree=<sha>&path=<p>[&path=…]` | some files of a lite list with their lines (and .plain texts), diffed `base`..`tree` (the entry's `base.sha` and `tree`: immutable ids, so the answer is too); paths literal, 1–40 (a rename: its new and old path) → `{ host, id, root, files, truncated }`; 400 a root that is not a checkout, bad ids or paths |
-| GET | `/api/hosts/:host/sessions/:id/spec-map[?since=<fingerprint>&root=<checkout>&pr=<owner/repo#n>]` | the [spec map](#spec-map): every PlainLang module of the same entries as `…/diffs` (same `root` / `pr` scoping, 400 the same way), at their base and at their head, as one graph → `{ host, id, version: 1, fingerprint, unchanged, repos, nodes, edges, stats }`; `since` = the fingerprint → `{ host, id, version, fingerprint, unchanged: true }` (the diffs' combined fingerprint with the map's version folded in). Byte-identical for the same inputs |
+| GET | `/api/hosts/:host/sessions/:id/spec-map[?since=<fingerprint>&root=<checkout>&pr=<owner/repo#n>]` | the [spec map](#spec-map): every PlainLang module of the same entries as `…/diffs` (same `root` / `pr` scoping, 400 the same way), at their base and at their head, as one graph, the agent layer merged in → `{ host, id, version: 1, fingerprint, unchanged, repos, nodes, edges, stats, groups, annotations }`; `since` = the fingerprint → `{ host, id, version, fingerprint, unchanged: true }` (the diffs' combined fingerprint with the map's version, the cwd and the layer's `rev` folded in). Byte-identical for the same inputs |
+| GET / POST | `/api/hosts/:host/sessions/:id/spec-map/annotations[?root=&pr=]` | the map's [agent layer](#agent-layer): GET → the stored layer `{ host, id, version, session, rev, updatedAt, enrich, groups, nodes, edges, notes }`; POST a patch `{ author, upsert?, remove?, replace?, force? }` (≤ 256 KB) → `{ host, id, rev, changed, counts: { groups, nodes, edges, notes }, dangling }` (`dangling`: what the layer points at that the map, scoped by `root` / `pr`, lacks; null when the map could not be built). 400 an invalid patch (the reason in `error`), 409 another author's item without `force`, 413 over a limit, 409 a session with no id yet, 501 a server without the store |
+| PUT | `/api/hosts/:host/sessions/:id/spec-map/enrich` | `{ host, session?, tmuxSession? }` (one of the two) → remember the session the Map's Enrich button started → `{ host, id, rev, enrich: { host, session, tmuxSession, startedAt } }` (bumps `rev`) |
 | GET | `/api/hosts/:host/sessions/:id/review` | the diff reviewer's comment threads → `{ host, id, threads: [{ id: "c-…", path, side: new\|old, start, end, code, status: draft\|sent, resolved, reviewId, entries: [{ body, sentAt, state: draft\|sent\|queued\|working\|done, replies: [{ text, ts, final }] }] }], reviews, drafts }`; every comment / reply was typed into the session with its marker `[review c-…]`, and the replies are read back from the transcript (the assistant messages after the marked prompt, up to the next prompt) and kept in `<state>/fleet/reviews/<session_id>.json` on the session's host |
 | POST | `/api/hosts/:host/sessions/:id/review/threads` | `{ path, side, start, end, code: [lines], body, draft }` (+ `root`: the checkout, absolute — the prompt names the file relative to the session cwd, `display`; + `pr`: `owner/repo#n` for a PR entry with no worktree — the prompt names the file in that PR) → a thread; `draft: false` types the comment (the lines quoted, fenced) into the session now, `draft: true` keeps it for submit → `{ …, thread }`. Types into the agent like `send` |
 | POST | `/api/hosts/:host/sessions/:id/review/threads/:thread/reply` | `{ body }` → a follow-up typed into the session with the thread's marker; 409 on a draft |
@@ -704,14 +706,78 @@ anything else bumps it.
 - `source` is `"spec"` on every item built from the files. Items from other layers (agent
   annotations, later) keep the same shapes with their own `source`, so a view can tell them apart.
 
+### Agent layer
+
+What the specs do not say — bounded contexts, tables, services, external systems, labelled
+relations, notes — an agent adds as a layer over the graph (lib/spec-map-annotations.mjs). It is
+kept per reviewed session in Fleet's state on the session's host, never in the reviewed repos:
+`<state>/fleet/spec-maps/<session_id>.json` (dir 0700, file 0600, atomic writes, one write chain
+per session). Agents write it with `fleet spec-map <session> --annotate` ([cli.md](cli.md#spec-map))
+or `POST …/spec-map/annotations`; the map polls it within seconds (its `rev` is in the fingerprint).
+
+A **patch**: `author` (the writer's session id, required), `upsert: { groups, nodes, edges, notes }`
+(lists of items, each with its own `id`), `remove: { groups, nodes, edges, notes }` (lists of ids;
+the merged form `a:x` is accepted too), `replace: true` (drop all of the author's items first),
+`force: true` (change or remove another author's item). Unknown fields are refused. Items:
+
+- every item: `id` (a slug: 1–64 letters, digits, `.`, `_`, `-`; unique per kind; an upsert with an
+  existing id updates it), `why?` (≤ 400 chars: where the agent saw it).
+- group: `label` (≤ 60), `kind?` (≤ 40, free: `bounded context`, `subsystem` …), `members` (1–200
+  node ids: spec nodes or `a:<node id>`), `status?`.
+- node: `kind` (`service`, `table`, `external`, `queue`, `actor`, `ui`, `job`, `concept`, `other`),
+  `name` (≤ 80), `repo?` (a repo id of the map; none = outside every repo), `text?` (≤ 600), `status?`
+  (`added` / `changed` / `removed` / `same`: what the change does to it; default `same`).
+- edge: `from`, `to` (node ids, not the same), `label` (≤ 60), `status?`.
+- note: `on` (a node id or an edge id, spec or agent), `text` (≤ 600).
+
+At most 100 groups, 300 nodes, 600 edges and 600 notes per session. The store adds `author`,
+`source: "agent"`, `createdAt`, `updatedAt` (ms) to each item; the file is `{ version: 1, session,
+rev, updatedAt, enrich, groups, nodes, edges, notes }`. An item belongs to its author: another
+author's upsert or remove is a 409 unless `force`.
+
+**Merged** into the map (added fields only, contract still v1):
+
+- `nodes` gains the agent's nodes: `{ id: "a:<id>", kind, repo (null when none or not in the map;
+  `repoGiven` keeps what was asked), name, status, source: "agent", at: null, text, why?, author,
+  updatedAt }`.
+- `edges` gains `{ id: "ae:<id>", kind: "agent", from, to, label, status, source: "agent",
+  crossRepo (the ends' repos differ), at: null, why?, author, updatedAt }`.
+- a node or edge with notes carries `notes: [{ id: "n:<id>", text, why?, author, updatedAt }]`.
+- `groups: [{ id: "g:<id>", label, kind, members (those in the map, sorted), missing, status,
+  source: "agent", why?, author, updatedAt }]` (a group with no member left is not listed).
+- `annotations: { version, rev, updatedAt, enrich, counts: { groups, nodes, edges, notes },
+  authors, dangling: [{ type: edge|note|group, id, missing, author, label?|text? }] }`. An edge or
+  note whose ends are not in the map (a typo, a concept the change removed, another scope) is kept
+  in the file and listed here instead of drawn; it comes back when its ends do.
+- `stats` stay the specs' own.
+
+**Enrich.** The Map's Enrich button starts a session on the reviewed session's host, in its cwd,
+in its stack when it has one (a sibling: `…/stack/spawn`, or `…/stacks/:id/spawn` on the stack's
+home), else beside it (`…/spawn`). Its first prompt (web/ui `lib/specMap.ts` `enrichBrief`, marked
+`[spec map enrich]`) gives the goal (fill in what the map misses so the whole solution reads), the
+change (repos, branches, PRs), the read and write commands, and the rule: write only the
+annotations, never edit specs or code, ask nothing, `fleet done` when finished. The session is
+remembered (`…/spec-map/enrich`); while it is live the button opens it instead.
+
+**Polling.** The differ keeps each checkout's last snapshot from `diffAll` (the diff poll, every
+2 s); `plainAll` reuses one younger than 4 s instead of writing the working tree again, and the
+server keeps built graphs by their source fingerprint (16), so a poll with nothing new costs no
+git call while the diff is polled, and a layer write rebuilds nothing.
+
 The reviewer's **Map** view (web/ui `components/review/SpecMap.tsx`) draws it: one band per repo,
 modules as cards in columns by import depth (what a module imports sits to its left), the concepts
 each defines as rows, coloured by status; imports / requires between cards, `refers` between
 concept rows, cross-repo edges always. Pan (drag), zoom (wheel, pinch, buttons), Fit. A filter
 shows what changed (nodes and both ends of changed edges) plus the neighbours of changed concepts
 and of added / removed modules (the default when anything changed), or everything; a click on
-a card or row selects it and opens its text, status, source and neighbours; "Open in diff" jumps
-to the file when it is in the diff.
+a card or row selects it and opens its text, status, source and neighbours (each chip shows the
+other node's status; a link that changed itself says `link added` / … apart); "Open in diff" jumps
+to the file when it is in the diff. The agent layer is drawn in its own tint and dashed: its nodes
+in a column on the right of their repo's band (or a band "Outside the specs"), its edges with their
+label, groups as labelled regions around their members, a dot on nodes with notes; the side panel
+shows an agent item's `why` and author (a link to that session when live) and a node's notes. The
+**Agent** toggle hides the layer; "N not drawn" lists the dangling items; **Enrich** starts or opens
+the enrich session.
 
 ## Embed view
 

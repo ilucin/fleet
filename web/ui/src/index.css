@@ -50,6 +50,8 @@
   --color-host-1: var(--host-1);
   --color-host-2: var(--host-2);
   --color-host-3: var(--host-3);
+  /* the spec map: items an agent added (lib/specMap.ts isAgent) */
+  --color-agent: var(--agent);
 
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
@@ -129,6 +131,15 @@
   --host-1: #ffd28a;
   --host-2: #8fd8e8;
   --host-3: #f2a7c3;
+}
+
+/* The spec map's agent layer (what an agent added, not the specs): one tint across palettes,
+   outside the palette blocks. */
+html {
+  --agent: #7c3aed;
+}
+html.dark {
+  --agent: #b79cff;
 }
 
 /* Palettes (Settings → Theme, lib/palettes.ts): `data-palette` on <html>, orthogonal to light/dark.

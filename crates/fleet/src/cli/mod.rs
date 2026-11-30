@@ -16,6 +16,7 @@ pub mod restore;
 pub mod schedule;
 pub mod skill;
 pub mod slack;
+pub mod spec_map;
 pub mod stack;
 pub mod tasks;
 pub mod tmux;

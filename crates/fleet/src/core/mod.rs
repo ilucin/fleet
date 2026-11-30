@@ -25,6 +25,7 @@ pub mod schedule;
 pub mod sleep;
 pub mod snapshot;
 pub mod snooze;
+pub mod spec_map;
 pub mod stack;
 pub mod tasks;
 pub mod title;

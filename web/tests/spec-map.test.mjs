@@ -14,6 +14,7 @@ import { normalizeConfig } from '../lib/config.mjs';
 import { createDiffer, parseCatFileBatch } from '../lib/diff.mjs';
 import { run } from '../lib/run.mjs';
 import { SPEC_MAP_VERSION, buildSpecMap, mentions, parseModule, repoIds } from '../lib/spec-map.mjs';
+import { AnnotationError, applyPatch, createSpecMapAnnotations, emptyLayer, mergeAnnotations, validatePatch } from '../lib/spec-map-annotations.mjs';
 
 const CATALOG = `---
 description: The products a shop sells.
@@ -330,4 +331,194 @@ test('HTTP: …/spec-map — both checkouts of the session as one graph, cheap p
   assert.ok(!one.edges.some((e) => e.crossRepo));
   assert.equal((await fetch(`${base}?root=%2F`)).status, 400);
   assert.equal((await fetch(base, { method: 'POST' })).status, 405);
+});
+
+// --- the agent layer (lib/spec-map-annotations.mjs) ------------------------------------------
+
+const AGENT = 'bbbbbbbb-0000-0000-0000-000000000009';
+const OTHER = 'cccccccc-0000-0000-0000-000000000003';
+
+test('validatePatch: slugs, kinds, references, unknown fields and sizes are refused with a reason', () => {
+  const ok = validatePatch({ author: AGENT, upsert: { nodes: [{ id: 'orders-table', kind: 'table', name: 'orders', why: '  stored\n here ' }] }, remove: { edges: ['ae:old'] } });
+  assert.equal(ok.upsert.nodes[0].why, 'stored here');
+  assert.deepEqual(ok.remove.edges, ['old']);
+  const bad = (body, re) => assert.throws(() => validatePatch(body), (err) => err instanceof AnnotationError && err.status === 400 && re.test(err.message));
+  bad({ upsert: {} }, /author/);
+  bad({ author: AGENT }, /nothing to do/);
+  bad({ author: AGENT, upsert: { nodes: [{ id: 'x y', kind: 'table', name: 'n' }] } }, /slug/);
+  bad({ author: AGENT, upsert: { nodes: [{ id: 'x', kind: 'database', name: 'n' }] } }, /kind must be one of/);
+  bad({ author: AGENT, upsert: { nodes: [{ id: 'x', kind: 'table', name: 'n', colour: 'red' }] } }, /unknown field "colour"/);
+  bad({ author: AGENT, upsert: { edges: [{ id: 'e', from: 'Order', to: 'a:x', label: 'l' }] } }, /must be an id from the map/);
+  bad({ author: AGENT, upsert: { edges: [{ id: 'e', from: 'a:x', to: 'a:x', label: 'l' }] } }, /same node/);
+  bad({ author: AGENT, upsert: { notes: [{ id: 'n', on: 'c:r:X', text: 'x'.repeat(601) }] } }, /longer than 600/);
+  bad({ author: AGENT, upsert: { groups: [{ id: 'g', label: 'G', members: [] }] } }, /non-empty/);
+  bad({ author: AGENT, upsert: { nodes: [{ id: 'x', kind: 'table', name: 'a' }, { id: 'x', kind: 'table', name: 'b' }] } }, /twice/);
+  bad({ author: AGENT, upsert: { tables: [] } }, /unknown kind "tables"/);
+  bad({ author: AGENT, upsert: { nodes: Array.from({ length: 301 }, (_, i) => ({ id: `n${i}`, kind: 'table', name: 'n' })) } }, /at most 300/);
+  // A note may sit on a spec edge.
+  assert.equal(validatePatch({ author: AGENT, upsert: { notes: [{ id: 'n', on: 'uses:m:r:a>c:r:B', text: 't' }] } }).upsert.notes[0].on, 'uses:m:r:a>c:r:B');
+});
+
+test('applyPatch: upsert keeps createdAt, an item belongs to its author (force takes it over), replace clears own items', () => {
+  const p = (body) => validatePatch({ author: AGENT, ...body });
+  let { layer, changed } = applyPatch(emptyLayer('s'), p({ upsert: { nodes: [{ id: 'b', kind: 'service', name: 'B' }, { id: 'a', kind: 'table', name: 'A' }] } }), 10);
+  assert.equal(changed, 2);
+  assert.deepEqual(layer.nodes.map((n) => [n.id, n.author, n.source, n.createdAt]), [
+    ['a', AGENT, 'agent', 10],
+    ['b', AGENT, 'agent', 10],
+  ]);
+  ({ layer } = applyPatch(layer, p({ upsert: { nodes: [{ id: 'a', kind: 'table', name: 'A2' }] } }), 20));
+  assert.deepEqual([layer.nodes[0].name, layer.nodes[0].createdAt, layer.nodes[0].updatedAt], ['A2', 10, 20]);
+  const theirs = validatePatch({ author: OTHER, remove: { nodes: ['a'] } });
+  assert.throws(() => applyPatch(layer, theirs, 30), (err) => err.status === 409 && /belongs to/.test(err.message));
+  assert.equal(applyPatch(layer, { ...theirs, force: true }, 30).layer.nodes.length, 1);
+  assert.equal(applyPatch(layer, p({ replace: true }), 30).layer.nodes.length, 0);
+});
+
+test('mergeAnnotations: agent items join the map apart, notes attach, dangling items are listed not drawn', () => {
+  const map = buildSpecMap(fixture());
+  let layer = emptyLayer('s');
+  ({ layer } = applyPatch(
+    layer,
+    validatePatch({
+      author: AGENT,
+      upsert: {
+        nodes: [{ id: 'orders-table', kind: 'table', name: 'orders', repo: 'acme/shop-api', status: 'added', why: 'Orders are stored.' }],
+        edges: [
+          { id: 'order-stored', from: 'c:acme/shop-api:Order', to: 'a:orders-table', label: 'stored in' },
+          { id: 'gone', from: 'c:acme/shop-api:Basket', to: 'a:orders-table', label: 'was' },
+        ],
+        notes: [
+          { id: 'n1', on: 'c:acme/shop-api:Discount', text: 'Capped at half.' },
+          { id: 'n2', on: 'c:acme/shop-api:Nope', text: 'x' },
+        ],
+        groups: [{ id: 'ordering', label: 'Ordering', kind: 'bounded-context', members: ['c:acme/shop-api:Order', 'a:orders-table', 'c:acme/shop-api:Basket'] }],
+      },
+    }),
+    5,
+  ));
+  const m = mergeAnnotations(map, { ...layer, rev: 1 });
+  const nodes = byId(m.nodes);
+  assert.equal(nodes['a:orders-table'].source, 'agent');
+  assert.equal(nodes['a:orders-table'].at, null);
+  assert.equal(nodes['a:orders-table'].status, 'added');
+  assert.equal(nodes['a:orders-table'].author, AGENT);
+  assert.deepEqual(nodes['c:acme/shop-api:Discount'].notes.map((n) => n.text), ['Capped at half.']);
+  assert.equal(map.nodes.find((n) => n.id === 'c:acme/shop-api:Discount').notes, undefined, 'the input map is not changed');
+  const e = byId(m.edges)['ae:order-stored'];
+  assert.deepEqual([e.kind, e.label, e.source, e.crossRepo], ['agent', 'stored in', 'agent', false]);
+  assert.ok(!byId(m.edges)['ae:gone']);
+  assert.deepEqual(m.groups.map((g) => [g.id, g.members, g.missing]), [['g:ordering', ['a:orders-table', 'c:acme/shop-api:Order'], ['c:acme/shop-api:Basket']]]);
+  assert.deepEqual(
+    m.annotations.dangling.map((d) => [d.type, d.id, d.missing]),
+    [
+      ['edge', 'ae:gone', ['c:acme/shop-api:Basket']],
+      ['group', 'g:ordering', ['c:acme/shop-api:Basket']],
+      ['note', 'n:n2', ['c:acme/shop-api:Nope']],
+    ],
+  );
+  assert.deepEqual(m.annotations.counts, { groups: 1, nodes: 1, edges: 2, notes: 2 });
+  assert.deepEqual(m.annotations.authors, [AGENT]);
+  assert.deepEqual(m.stats, map.stats, 'stats stay the specs’ own');
+  assert.equal(JSON.stringify(mergeAnnotations(map, { ...layer, rev: 1 })), JSON.stringify(m), 'deterministic');
+  // No layer: the map plus an empty annotations block.
+  const bare = mergeAnnotations(map, null);
+  assert.equal(bare.nodes.length, map.nodes.length);
+  assert.deepEqual(bare.groups, []);
+  assert.equal(bare.annotations.rev, 0);
+});
+
+test('createSpecMapAnnotations: one 0600 file per session, rev counts writes, enrich remembered', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-specmap-ann-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let clock = 100;
+  const store = createSpecMapAnnotations({ dir: path.join(dir, 'spec-maps'), now: () => clock++ });
+  const sid = 'aaaaaaaa-0000-0000-0000-000000000002';
+  assert.deepEqual(await store.read(sid), emptyLayer(sid));
+  const r = await store.patch(sid, { author: AGENT, upsert: { nodes: [{ id: 'q', kind: 'queue', name: 'events' }] } });
+  assert.equal(r.changed, 1);
+  assert.equal(r.layer.rev, 1);
+  // A no-op patch does not bump rev.
+  assert.equal((await store.patch(sid, { author: AGENT, remove: { nodes: ['nothing'] } })).layer.rev, 1);
+  const file = path.join(dir, 'spec-maps', `${sid}.json`);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+  const e = await store.setEnrich(sid, { host: 'workstation', tmuxSession: 'enrich-1' });
+  assert.deepEqual(e.enrich, { host: 'workstation', session: null, tmuxSession: 'enrich-1', startedAt: e.enrich.startedAt });
+  assert.equal(e.rev, 2);
+  await assert.rejects(store.setEnrich(sid, { host: 'workstation' }), /session and\/or tmuxSession/);
+  await assert.rejects(store.read('../x'), /invalid session id/);
+  // Concurrent patches serialize (no lost write).
+  await Promise.all(Array.from({ length: 5 }, (_, i) => store.patch(sid, { author: AGENT, upsert: { notes: [{ id: `n${i}`, on: 'a:q', text: 't' }] } })));
+  assert.equal((await store.read(sid)).notes.length, 5);
+});
+
+test('differ.plainAll reuses the diff poll’s fresh snapshot (no second write-tree)', async (t) => {
+  const { api, web } = twoRepos(t);
+  let writes = 0;
+  let clock = 1000;
+  const counting = (bin, args, opts) => {
+    if (args.includes('write-tree')) writes++;
+    return run(bin, args, opts);
+  };
+  const differ = createDiffer({ run: counting, home: '/nonexistent-home', now: () => clock });
+  await differ.diffAll([api.dir, web.dir]);
+  assert.equal(writes, 2);
+  await differ.plainAll([api.dir, web.dir]);
+  assert.equal(writes, 2, 'reused');
+  clock += 10_000;
+  await differ.plainAll([api.dir, web.dir]);
+  assert.equal(writes, 4, 'too old: a fresh one');
+  await differ.plainAll([api.dir, web.dir]);
+  assert.equal(writes, 6, 'plainAll keeps none of its own');
+});
+
+test('HTTP: …/spec-map/annotations — write, read back merged, fingerprint moves, errors; …/enrich', async (t) => {
+  const { api: apiRepo, web } = twoRepos(t);
+  const id = 'aaaaaaaa-0000-0000-0000-000000000002';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-specmap-ann-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const config = normalizeConfig({ self: 'laptop' }, { env: {}, home: '/home/tester' });
+  const fleet = { localHost: async () => ({ name: 'laptop', ok: true, sessions: [{ session_id: id, cwd: apiRepo.dir, status: 'idle', backend: 'tmux' }] }) };
+  const touched = { get: async () => ({ version: '1', paths: [], worked: [path.join(web.dir, 'checkout.plain')] }) };
+  const api = createApi({ config, fleet, backend: {}, transcripts: {}, spawner: {}, differ: createDiffer({ run, home: '/nonexistent-home' }), touched, specMapAnnotations: createSpecMapAnnotations({ dir }), warmFleet: false });
+  t.after(() => api.stop());
+  const server = createHttpServer({ handleApi: api, uiDir: null });
+  await new Promise((res) => server.listen(0, '127.0.0.1', res));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}/api/hosts/laptop/sessions/aaaaaaaa/spec-map`;
+  const post = (body) => fetch(`${base}/annotations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const first = await (await fetch(base)).json();
+  assert.equal(first.annotations.rev, 0);
+  assert.deepEqual(first.groups, []);
+  const apiId = first.repos[0].id;
+  const r = await post({ author: AGENT, upsert: { nodes: [{ id: 'orders-table', kind: 'table', name: 'orders', repo: apiId }], edges: [{ id: 'stored', from: `c:${apiId}:Order`, to: 'a:orders-table', label: 'stored in' }, { id: 'typo', from: `c:${apiId}:Ordr`, to: 'a:orders-table', label: 'x' }] } });
+  assert.equal(r.status, 200);
+  const rb = await r.json();
+  assert.equal(rb.rev, 1);
+  assert.deepEqual(rb.counts, { groups: 0, nodes: 1, edges: 2, notes: 0 });
+  assert.deepEqual(rb.dangling.map((d) => d.id), ['ae:typo'], 'the write says what does not resolve');
+  // The old fingerprint is no longer current: the poller gets the merged map.
+  const next = await (await fetch(`${base}?since=${first.fingerprint}`)).json();
+  assert.equal(next.unchanged, false);
+  assert.notEqual(next.fingerprint, first.fingerprint);
+  assert.equal(byId(next.nodes)['a:orders-table'].source, 'agent');
+  assert.equal(byId(next.edges)['ae:stored'].label, 'stored in');
+  assert.deepEqual((await (await fetch(`${base}?since=${next.fingerprint}`)).json()).unchanged, true);
+  // The raw layer.
+  const raw = await (await fetch(`${base}/annotations`)).json();
+  assert.deepEqual(raw.nodes.map((n) => n.id), ['orders-table']);
+  // Errors: a bad body (400), another author's item (409), wrong methods (405).
+  const bad = await post({ author: AGENT, upsert: { nodes: [{ id: 'x', kind: 'nope', name: 'n' }] } });
+  assert.equal(bad.status, 400);
+  assert.match((await bad.json()).error, /kind must be one of/);
+  assert.equal((await post({ author: OTHER, remove: { nodes: ['orders-table'] } })).status, 409);
+  assert.equal((await fetch(`${base}/annotations`, { method: 'PUT' })).status, 405);
+  assert.equal((await fetch(`${base}/enrich`, { method: 'GET' })).status, 405);
+  // The enrich session: remembered, shown in the map's annotations.
+  const en = await fetch(`${base}/enrich`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ host: 'laptop', tmuxSession: 'enrich-shop', session: AGENT }) });
+  assert.equal(en.status, 200);
+  const withEnrich = await (await fetch(base)).json();
+  assert.deepEqual([withEnrich.annotations.enrich.session, withEnrich.annotations.enrich.tmuxSession], [AGENT, 'enrich-shop']);
+  assert.equal((await fetch(`${base}/enrich`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"host":"laptop"}' })).status, 400);
 });
