@@ -358,6 +358,19 @@ html.dark {
   animation: fleet-dot 1.2s infinite ease-in-out;
 }
 
+/* The spec map: an item the agent just wrote glows for a few seconds (components/review/SpecMap.tsx). */
+@keyframes fleet-fresh {
+  0%, 100% { opacity: 0; }
+  50% { opacity: 1; }
+}
+@utility animate-fresh {
+  animation: fleet-fresh 1.1s ease-in-out 4;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+    opacity: 0.8;
+  }
+}
+
 /* The outbox's countdown ring (components/session/OutboxBubbles.tsx): full → empty. */
 @keyframes fleet-countdown {
   to { stroke-dashoffset: var(--ring-len); }

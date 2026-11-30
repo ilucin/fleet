@@ -1,20 +1,20 @@
-import { ArrowUpRightIcon, BotIcon, LocateFixedIcon, MinusIcon, PlusIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
+import { ArrowRightIcon, ArrowUpRightIcon, BotIcon, LocateFixedIcon, MinusIcon, PlusIcon, SparklesIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 
-import type { SpecMapGroup, SpecMapNode, SpecMapNote, SpecMapRepo, SpecMapResponse, SpecMapStatus } from '@/api/types'
+import type { SpecMapEdge, SpecMapGroup, SpecMapNode, SpecMapNote, SpecMapRepo, SpecMapResponse, SpecMapStatus } from '@/api/types'
 import { inlineParts } from '@/lib/plain'
-import { CARD_HEAD, ROW_H, clip, isAgent, layoutMap, moduleParts, neighbours, visibleIds, type MapLayout } from '@/lib/specMap'
+import { CARD_HEAD, ROW_H, clip, freshAgentItems, isAgent, layoutMap, moduleParts, neighbours, visibleIds, type MapLayout } from '@/lib/specMap'
 import { cn } from '@/lib/utils'
 
 // The review's Map view: the spec map (GET …/spec-map) drawn as bands of module cards, the
 // concepts each defines as rows, coloured by what the change did. Drag to pan, wheel / pinch /
 // buttons to zoom. A click selects a card or row (`focus`): its text, source and neighbours open
-// beside the map. The agent layer (`source: "agent"`: nodes, labelled edges, groups, notes an
+// beside the map; an edge is selectable too. The agent layer (`source: "agent"`: nodes, labelled edges, groups, notes an
 // agent added) is drawn dashed in its own tint, groups as labelled regions, and can be hidden.
 
 export interface SpecMapViewProps {
   map: SpecMapResponse
-  /** the selected node (controlled when given) */
+  /** the selected node, edge or group (controlled when given) */
   focus?: string | null
   onFocus?: (id: string | null) => void
   /** open an item's file in the diff; false when that file is not in it */
@@ -94,18 +94,35 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
   const byId = useMemo(() => new Map((map.nodes ?? []).map((n) => [n.id, n])), [map])
   const repoById = useMemo(() => new Map((map.repos ?? []).map((r) => [r.id, r])), [map])
   const groupById = useMemo(() => new Map((map.groups ?? []).map((g) => [g.id, g])), [map])
+  const edgeById = useMemo(() => new Map((map.edges ?? []).map((e) => [e.id, e])), [map])
+
+  // What the agent just wrote (a newer updatedAt, a new note) glows for a few seconds.
+  const prevMap = useRef<SpecMapResponse | null>(null)
+  const freshTimer = useRef<number | null>(null)
+  const [fresh, setFresh] = useState<ReadonlySet<string>>(() => new Set())
+  useEffect(() => {
+    const f = freshAgentItems(prevMap.current, map)
+    prevMap.current = map
+    if (!f.size) return
+    setFresh(f)
+    if (freshTimer.current) window.clearTimeout(freshTimer.current)
+    freshTimer.current = window.setTimeout(() => setFresh(new Set()), 5_000)
+  }, [map])
+  useEffect(() => () => void (freshTimer.current && window.clearTimeout(freshTimer.current)), [])
   const filter = useMemo(() => ({ changedOnly: changedOnly && changes, hidden, agent: agentOn }), [changedOnly, changes, hidden, agentOn])
   const visible = useMemo(() => visibleIds(map, filter, selected), [map, filter, selected])
   const layout = useMemo(() => layoutMap(map, visible, selected, { agent: agentOn }), [map, visible, selected, agentOn])
   const linked = useMemo(() => {
     if (!selected) return null
+    const edge = edgeById.get(selected)
+    if (edge) return new Set([edge.from, edge.to])
     const s = new Set([selected])
     for (const e of map.edges ?? []) {
       if (e.from === selected) s.add(e.to)
       if (e.to === selected) s.add(e.from)
     }
     return s
-  }, [map, selected])
+  }, [map, selected, edgeById])
 
   // --- pan / zoom -------------------------------------------------------------
   const boxRef = useRef<HTMLDivElement>(null)
@@ -193,6 +210,9 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
 
   const sel = selected ? (byId.get(selected) ?? null) : null
   const selGroup = selected && !sel ? (groupById.get(selected) ?? null) : null
+  const selEdge = selected && !sel && !selGroup ? (edgeById.get(selected) ?? null) : null
+  const groupDim = (g: SpecMapGroup) => !!selected && selected !== g.id && !g.members.includes(selected) && !(selEdge && (g.members.includes(selEdge.from) || g.members.includes(selEdge.to)))
+  const freshCount = agentOn ? fresh.size : 0
   const dim = (id: string) => linked != null && !linked.has(id)
   const noted = (n: SpecMapNode) => agentOn && !!n.notes?.length
   const repos = map.repos ?? []
@@ -257,6 +277,21 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
           </button>
         ) : null}
         {actions}
+        {freshCount ? (
+          <button
+            type="button"
+            role="status"
+            title="Select what the agent just changed"
+            onClick={() => {
+              const ids = [...fresh]
+              select(ids.find((i) => byId.has(i)) ?? ids[0])
+            }}
+            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-[10px] bg-agent/10 px-2 font-medium text-agent hover:bg-agent/20"
+          >
+            <SparklesIcon className="size-3.5" />
+            {freshCount === 1 ? '1 item just changed' : `${freshCount} items just changed`}
+          </button>
+        ) : null}
         <span className="ml-auto text-muted-foreground tabular-nums">
           {map.stats ? `${map.stats.modules} modules · ${map.stats.concepts} concepts${map.stats.crossRepo ? ` · ${map.stats.crossRepo} across repos` : ''}${hasAgent && agentOn ? ` · ${counts!.nodes + counts!.edges + counts!.groups + counts!.notes} by the agent` : ''}` : null}
         </span>
@@ -314,37 +349,65 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
               ),
             )}
             {layout.groups.map((g) => (
-              <g key={g.group.id} className={cn(selected && selected !== g.group.id && !g.group.members.includes(selected) && 'opacity-40')}>
-                <rect x={g.x} y={g.y} width={g.w} height={g.h} rx={16} className={cn('fill-agent/[0.06] stroke-agent/70', selected === g.group.id && 'fill-agent/[0.12] stroke-agent')} strokeWidth={selected === g.group.id ? 2 : 1.25} strokeDasharray="3 4" />
-              </g>
+              <GroupParts key={g.group.id} g={g} inside={false} selected={selected === g.group.id} dim={groupDim(g.group)} />
             ))}
             {layout.edges.map(({ edge: e, d, mid }) => {
-              const on = selected != null && (e.from === selected || e.to === selected)
+              const picked = selected === e.id
+              const on = selected != null && (picked || e.from === selected || e.to === selected)
+              // A wide invisible stroke under each edge takes the click.
+              const hit = (
+                <path
+                  d={d}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={12}
+                  className="cursor-pointer"
+                  onClick={(ev) => {
+                    ev.stopPropagation()
+                    select(e.id)
+                  }}
+                />
+              )
               if (isAgent(e))
                 return (
                   <g key={e.id} className={cn(selected && !on && 'opacity-20')}>
-                    <path d={d} fill="none" className="stroke-agent" strokeWidth={on ? 2.2 : 1.5} strokeDasharray={AGENT_DASH} markerEnd="url(#sm-arrow-agent)">
+                    {fresh.has(e.id) && agentOn ? <path d={d} fill="none" className="pointer-events-none animate-fresh stroke-agent/50" strokeWidth={8} strokeLinecap="round" /> : null}
+                    {hit}
+                    <path d={d} fill="none" className="pointer-events-none stroke-agent" strokeWidth={picked ? 3 : on ? 2.2 : 1.5} strokeDasharray={AGENT_DASH} markerEnd="url(#sm-arrow-agent)">
                       <title>{`${byId.get(e.from)?.name ?? e.from} ${e.label ?? ''} ${byId.get(e.to)?.name ?? e.to}${e.why ? `\n\n${e.why}` : ''}`}</title>
                     </path>
                     {e.label ? (
-                      <text x={mid.x} y={mid.y - 4} textAnchor="middle" className="fill-agent stroke-background text-[10.5px] font-medium [paint-order:stroke]" strokeWidth={3.5}>
+                      <text
+                        x={mid.x}
+                        y={mid.y - 4}
+                        textAnchor="middle"
+                        className={cn('cursor-pointer fill-agent stroke-background text-[10.5px] [paint-order:stroke]', picked ? 'font-bold' : 'font-medium')}
+                        strokeWidth={3.5}
+                        onClick={(ev) => {
+                          ev.stopPropagation()
+                          select(e.id)
+                        }}
+                      >
                         {clip(e.label, 28)}
                       </text>
                     ) : null}
                   </g>
                 )
               return (
-                <path
-                  key={e.id}
-                  d={d}
-                  fill="none"
-                  className={cn(e.crossRepo ? 'stroke-primary' : EDGE_STROKE[e.status], on && e.status === 'same' && !e.crossRepo && 'stroke-foreground/70', selected && !on && 'opacity-15')}
-                  strokeWidth={(e.crossRepo ? 2 : e.kind === 'refers' ? 1.25 : 1.6) * (on ? 1.6 : 1)}
-                  strokeDasharray={e.source !== 'spec' ? '8 5' : DASH[e.kind]}
-                  markerEnd={`url(#sm-arrow-${e.crossRepo ? 'cross' : e.status})`}
-                >
-                  <title>{`${byId.get(e.from)?.name ?? e.from} ${KIND_LABEL[e.kind] ?? e.kind} ${byId.get(e.to)?.name ?? e.to}${e.crossRepo ? ' (across repos)' : ''}${e.status !== 'same' ? ` — ${e.status}` : ''}`}</title>
-                </path>
+                <g key={e.id}>
+                  {fresh.has(e.id) && agentOn ? <path d={d} fill="none" className="pointer-events-none animate-fresh stroke-agent/50" strokeWidth={8} strokeLinecap="round" /> : null}
+                  {hit}
+                  <path
+                    d={d}
+                    fill="none"
+                    className={cn('pointer-events-none', e.crossRepo ? 'stroke-primary' : EDGE_STROKE[e.status], on && e.status === 'same' && !e.crossRepo && 'stroke-foreground/70', selected && !on && 'opacity-15')}
+                    strokeWidth={(e.crossRepo ? 2 : e.kind === 'refers' ? 1.25 : 1.6) * (picked ? 2 : on ? 1.6 : 1)}
+                    strokeDasharray={e.source !== 'spec' ? '8 5' : DASH[e.kind]}
+                    markerEnd={`url(#sm-arrow-${e.crossRepo ? 'cross' : e.status})`}
+                  >
+                    <title>{`${byId.get(e.from)?.name ?? e.from} ${KIND_LABEL[e.kind] ?? e.kind} ${byId.get(e.to)?.name ?? e.to}${e.crossRepo ? ' (across repos)' : ''}${e.status !== 'same' ? ` — ${e.status}` : ''}`}</title>
+                  </path>
+                </g>
               )
             })}
             {layout.cards.map((c) => {
@@ -440,24 +503,23 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
                 </g>
               )
             })}
-            {/* Group labels on top: a group's region runs under its members' cards. */}
+            {/* A group's runs of rows lie inside cards: over the card's fill. Then every group's labels. */}
             {layout.groups.map((g) => (
-              <g key={`${g.group.id}-label`} className={cn(selected && selected !== g.group.id && !g.group.members.includes(selected) && 'opacity-40')}>
-                <text
-                  x={g.x + 12}
-                  y={g.y + 16}
-                  className="cursor-pointer fill-agent stroke-background text-[12px] font-semibold [paint-order:stroke]"
-                  strokeWidth={4}
-                  onClick={(ev) => {
-                    ev.stopPropagation()
-                    select(g.group.id)
-                  }}
-                >
-                  {clip(g.group.label, Math.max(8, Math.floor(g.w / 7.5)))}
-                  {g.group.kind ? <tspan className="font-normal opacity-75">{`  ${g.group.kind}`}</tspan> : null}
-                </text>
-              </g>
+              <GroupParts key={`${g.group.id}-in`} g={g} inside selected={selected === g.group.id} dim={groupDim(g.group)} />
             ))}
+            {layout.groups.map((g) => (
+              <GroupLabels key={`${g.group.id}-label`} g={g} dim={groupDim(g.group)} onSelect={select} />
+            ))}
+            {agentOn && fresh.size
+              ? [...fresh].map((id) => {
+                  const card = layout.cards.find((c) => c.node.id === id)
+                  const b = card ?? layout.boxes.get(id)
+                  const group = layout.groups.find((g) => g.group.id === id)
+                  if (group) return group.parts.map((p, i) => <rect key={`${id}-${i}`} x={p.x - 3} y={p.y - 3} width={p.w + 6} height={p.h + 6} rx={12} fill="none" className="pointer-events-none animate-fresh stroke-agent" strokeWidth={3} />)
+                  if (!b) return null
+                  return <rect key={id} x={b.x - 4} y={b.y - 3} width={b.w + 8} height={b.h + 6} rx={10} className="pointer-events-none animate-fresh fill-agent/10 stroke-agent" strokeWidth={3} />
+                })
+              : null}
           </g>
         </svg>
         <div className="absolute bottom-3 left-3 flex flex-col gap-1" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
@@ -493,17 +555,69 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
             </ul>
           </div>
         ) : null}
-        {sel || selGroup ? (
+        {sel || selGroup || selEdge ? (
           <div onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} className="absolute inset-x-2 bottom-2 max-h-[48%] cursor-auto overflow-y-auto rounded-xl border bg-background/95 shadow-lg backdrop-blur select-text md:inset-x-auto md:top-2 md:right-2 md:bottom-2 md:max-h-none md:w-96">
             {sel ? (
               <NodePanel node={sel} map={map} repo={sel.repo ? (repoById.get(sel.repo) ?? null) : null} agent={agentOn} onSelect={select} onOpenFile={onOpenFile} authorName={authorName} onOpenAuthor={onOpenAuthor} />
             ) : selGroup ? (
               <GroupPanel group={selGroup} map={map} onSelect={select} authorName={authorName} onOpenAuthor={onOpenAuthor} />
+            ) : selEdge ? (
+              <EdgePanel edge={selEdge} map={map} onSelect={select} onOpenFile={onOpenFile} authorName={authorName} onOpenAuthor={onOpenAuthor} />
             ) : null}
           </div>
         ) : null}
       </div>
     </div>
+  )
+}
+
+/** A group's parts: the runs of its members laid out together (behind the cards, or inside one for rows). */
+function GroupParts({ g, inside, selected, dim }: { g: MapLayout['groups'][number]; inside: boolean; selected: boolean; dim: boolean }) {
+  const parts = g.parts.filter((p) => p.inside === inside)
+  if (!parts.length) return null
+  return (
+    <g className={cn(dim && 'opacity-40')}>
+      {parts.map((p, i) => (
+        <rect
+          key={i}
+          x={p.x}
+          y={p.y}
+          width={p.w}
+          height={p.h}
+          rx={inside ? 7 : 14}
+          className={cn('pointer-events-none', inside ? 'fill-agent/[0.08] stroke-agent/60' : 'fill-agent/[0.06] stroke-agent/70', selected && 'fill-agent/[0.14] stroke-agent', !p.label && 'fill-transparent')}
+          strokeWidth={selected ? 2 : 1.25}
+          strokeDasharray="3 4"
+        >
+          <title>{g.group.label}</title>
+        </rect>
+      ))}
+    </g>
+  )
+}
+
+/** A group's label in the head of each of its parts (space the layout keeps free for it). */
+function GroupLabels({ g, dim, onSelect }: { g: MapLayout['groups'][number]; dim: boolean; onSelect: (id: string) => void }) {
+  return (
+    <g className={cn(dim && 'opacity-40')}>
+      {g.parts
+        .filter((p) => p.label)
+        .map((p, i) => (
+          <text
+            key={i}
+            x={p.x + (p.inside ? 9 : 10)}
+            y={p.y + (p.inside ? 13 : 15)}
+            className={cn('cursor-pointer fill-agent font-semibold', p.inside ? 'text-[10.5px]' : 'text-[12px]')}
+            onClick={(ev) => {
+              ev.stopPropagation()
+              onSelect(g.group.id)
+            }}
+          >
+            {clip(g.group.label, Math.max(6, Math.floor((p.w - 16) / (p.inside ? 6.5 : 7.5))))}
+            {g.group.kind && !p.inside && g.group.label.length + g.group.kind.length < (p.w - 16) / 7 ? <tspan className="font-normal opacity-75">{`  ${g.group.kind}`}</tspan> : null}
+          </text>
+        ))}
+    </g>
   )
 }
 
@@ -774,6 +888,67 @@ function GroupPanel({ group, map, onSelect, ...author }: { group: SpecMapGroup; 
         </ul>
         {group.missing.length ? <p className="mt-2 text-xs text-status-waiting">No longer in the map: <span className="font-mono">{group.missing.join(', ')}</span></p> : null}
       </div>
+    </div>
+  )
+}
+
+function EdgePanel({ edge, map, onSelect, onOpenFile, ...author }: { edge: SpecMapEdge; map: SpecMapResponse; onSelect: (id: string | null) => void; onOpenFile?: (repo: SpecMapRepo, path: string) => boolean } & AuthorProps) {
+  const byId = new Map((map.nodes ?? []).map((n) => [n.id, n]))
+  const agentEdge = isAgent(edge)
+  const end = (id: string) => {
+    const n = byId.get(id)
+    return (
+      <button type="button" onClick={() => onSelect(id)} className={cn('inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs hover:bg-muted', n && isAgent(n) && 'border-dashed border-agent/60')}>
+        {n ? (
+          <svg className="size-2 shrink-0" viewBox="0 0 8 8" aria-hidden>
+            <circle cx="4" cy="4" r="4" className={isAgent(n) && n.status === 'same' ? 'fill-agent' : STATUS_FILL[n.status]} />
+          </svg>
+        ) : null}
+        <span className="truncate">{n ? (n.kind === 'module' && !isAgent(n) ? moduleParts(n.name).base : n.name) : id}</span>
+        {n?.repo ? <span className="truncate font-mono text-[0.625rem] text-muted-foreground">{repoOf(map, n.repo)}</span> : null}
+      </button>
+    )
+  }
+  const repo = edge.at ? (map.repos ?? []).find((r) => r.id === byId.get(edge.from)?.repo) : undefined
+  const [missing, setMissing] = useState(false)
+  return (
+    <div className="p-3 text-sm">
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="text-[0.6875rem] font-semibold tracking-wider text-muted-foreground uppercase">
+            <span className={cn(agentEdge && 'text-agent')}>{agentEdge ? 'link' : `${edge.kind} link`}</span>
+            {edge.status !== 'same' ? <span className={cn('ml-2', STATUS_TEXT[edge.status])}>{edge.status}</span> : null}
+            {edge.crossRepo ? <span className="ml-2 text-primary">across repos</span> : null}
+            {agentEdge ? <span className="ml-2 text-agent">added by the agent</span> : null}
+          </div>
+          <div className="mt-0.5 font-semibold [overflow-wrap:anywhere]">{agentEdge ? (edge.label ?? 'linked') : KIND_LABEL[edge.kind]}</div>
+        </div>
+        <button type="button" aria-label="Close" onClick={() => onSelect(null)} className="-mt-1 -mr-1 cursor-pointer rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground">
+          <XIcon className="size-4" />
+        </button>
+      </div>
+      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+        {end(edge.from)}
+        <ArrowRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        {end(edge.to)}
+      </div>
+      {edge.via?.length ? <p className="mt-2 text-xs text-muted-foreground">via {edge.via.join(', ')}</p> : null}
+      {agentEdge ? <AgentBy author={edge.author} why={edge.why} {...author} /> : null}
+      {edge.at ? (
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <span className="font-mono [overflow-wrap:anywhere]">
+            {edge.at.path}:{edge.at.line}
+            {edge.at.side === 'base' ? ' (base)' : ''}
+          </span>
+          {onOpenFile && repo ? (
+            <button type="button" className="inline-flex cursor-pointer items-center gap-0.5 text-primary hover:underline" onClick={() => setMissing(!onOpenFile(repo, edge.at!.path))}>
+              Open in diff <ArrowUpRightIcon className="size-3" />
+            </button>
+          ) : null}
+          {missing ? <span className="text-dimmer">not changed, so not in the diff</span> : null}
+        </div>
+      ) : null}
+      {edge.notes?.length ? <Notes notes={edge.notes} {...author} /> : null}
     </div>
   )
 }

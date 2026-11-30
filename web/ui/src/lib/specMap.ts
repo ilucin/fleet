@@ -35,8 +35,11 @@ export const AGENT_H = 46
 const AGENT_GAP = 14
 /** Agent nodes outside every repo: columns of at most this many. */
 const AGENT_COL = 6
-const GROUP_PAD = 12
-const GROUP_HEAD = 22
+const GROUP_PAD = 8
+/** The head above a run of a group's cards / agent nodes: the group's label. */
+const GROUP_HEAD = 18
+/** The head above a run of a group's rows in a card. */
+const GROUP_HEAD_IN = 18
 
 export interface Box {
   x: number
@@ -65,8 +68,18 @@ export interface AgentLayout extends Box {
   node: SpecMapNode
 }
 
+/** A run of a group's members that sit together (cards of a column, rows of a card), with the head its label goes in. */
+export interface GroupPart extends Box {
+  /** the part has a head for the group's label */
+  label: boolean
+  /** drawn inside a card (rows), so over the card's fill */
+  inside: boolean
+}
+
 export interface GroupLayout extends Box {
   group: SpecMapGroup
+  /** where it is drawn: the box above is only their bounds */
+  parts: GroupPart[]
 }
 
 export interface EdgeLayout {
@@ -211,6 +224,32 @@ function midOf(d: string): { x: number; y: number } {
   return { x: r((x0 + 3 * x1 + 3 * x2 + x3) / 8), y: r((y0 + 3 * y1 + 3 * y2 + y3) / 8) }
 }
 
+/**
+ * The group each node is laid out with: the first group (in the map's order) that lists it. A
+ * group's members are kept together in their column / card, behind a head that holds its label.
+ */
+function primaryGroups(map: SpecMapResponse, agent: boolean): Map<string, string> {
+  const out = new Map<string, string>()
+  if (!agent) return out
+  for (const g of map.groups ?? []) for (const m of g.members) if (!out.has(m)) out.set(m, g.id)
+  return out
+}
+
+/** Stable reorder: items of one group follow each other, at the place of the group's first item. */
+function clusterBy<T>(items: T[], key: (t: T) => string | null | undefined): T[] {
+  const first = new Map<string, number>()
+  const at = items.map((t, i) => {
+    const k = key(t)
+    if (!k) return i
+    if (!first.has(k)) first.set(k, i)
+    return first.get(k)!
+  })
+  return items
+    .map((t, i) => ({ t, i, at: at[i] }))
+    .sort((a, b) => a.at - b.at || a.i - b.i)
+    .map((x) => x.t)
+}
+
 /** Lay the visible part of the map out. `selected` is always listed on its card. `agent`: draw the agent layer's groups. */
 export function layoutMap(map: SpecMapResponse, visible: Set<string>, selected: string | null = null, { agent = true }: { agent?: boolean } = {}): MapLayout {
   const nodes = (map.nodes ?? []).filter((n) => visible.has(n.id))
@@ -219,18 +258,57 @@ export function layoutMap(map: SpecMapResponse, visible: Set<string>, selected: 
   const cards: CardLayout[] = []
   const agents: AgentLayout[] = []
   const repoIds = new Set((map.repos ?? []).map((r) => r.id))
+  const primary = primaryGroups(map, agent)
+  const groupOf = (id: string) => primary.get(id) ?? null
   const agentNodes = nodes.filter((n) => isAgent(n)).sort((a, b) => cmp(a.name, b.name) || cmp(a.id, b.id))
   const boxes = new Map<string, Box>()
   const conceptsOf = new Map<string, SpecMapNode[]>()
   for (const n of nodes) if (n.kind === 'concept' && n.module) conceptsOf.set(n.module, [...(conceptsOf.get(n.module) ?? []), n])
   const allConcepts = new Map<string, number>()
   for (const n of map.nodes ?? []) if (n.kind === 'concept' && n.module) allConcepts.set(n.module, (allConcepts.get(n.module) ?? 0) + 1)
+  // Each run of a group's members (in a column, or rows of a card) becomes a labelled part.
+  const parts = new Map<string, GroupPart[]>()
+  const addPart = (g: string, p: GroupPart) => parts.set(g, [...(parts.get(g) ?? []), p])
+
+  /** Stack items from `top`, with a group head before each run of one group's items: their y, where the stack ends, the runs' parts. */
+  const stack = <T,>(items: T[], top: number, x: number, w: number, heightOf: (t: T, i: number) => number, gap: number, groupOfItem: (t: T) => string | null, inside: boolean) => {
+    const pad = inside ? 3 : GROUP_PAD
+    const out: { g: string; part: GroupPart }[] = []
+    const ys: number[] = []
+    let cy = top
+    let run: { g: string; y: number } | null = null
+    const close = () => {
+      if (!run) return
+      const end = cy - gap + pad // the run's last item, padded
+      out.push({ g: run.g, part: { x: inside ? x + 3 : x - pad, y: run.y, w: inside ? w - 6 : w + pad * 2, h: end - run.y, label: true, inside } })
+      cy = end + gap
+      run = null
+    }
+    items.forEach((t, i) => {
+      const g = groupOfItem(t)
+      if (run && run.g !== g) close()
+      if (g && !run) {
+        run = { g, y: cy }
+        cy += inside ? GROUP_HEAD_IN : GROUP_HEAD + pad
+      }
+      ys.push(cy)
+      cy += heightOf(t, i) + gap
+    })
+    close()
+    return { ys, end: items.length ? cy - gap : top, parts: out }
+  }
+  const keep = (r: { parts: { g: string; part: GroupPart }[] }) => {
+    for (const { g, part } of r.parts) addPart(g, part)
+  }
 
   let y = 0
   let width = 0
   for (const repo of map.repos ?? []) {
     const mods = nodes.filter((n) => n.repo === repo.id && n.kind === 'module' && !isAgent(n)).sort((a, b) => cmp(a.id, b.id))
-    const extra = agentNodes.filter((n) => n.repo === repo.id)
+    const extra = clusterBy(
+      agentNodes.filter((n) => n.repo === repo.id),
+      (n) => groupOf(n.id),
+    )
     if (!mods.length && !extra.length) continue
     const ids = new Set(mods.map((m) => m.id))
     const deps = new Map<string, string[]>()
@@ -241,7 +319,7 @@ export function layoutMap(map: SpecMapResponse, visible: Set<string>, selected: 
     )
     const columns: SpecMapNode[][] = []
     for (const m of mods) (columns[depth.get(m.id) ?? 0] ??= []).push(m)
-    // Order within a column: by the mean position of what it depends on, then by name.
+    // Order within a column: by the mean position of what it depends on, then by name; a group's cards together.
     const pos = new Map<string, number>()
     columns.forEach((col, ci) => {
       if (ci > 0) {
@@ -251,14 +329,15 @@ export function layoutMap(map: SpecMapResponse, visible: Set<string>, selected: 
         }
         col.sort((a, b) => bary(a) - bary(b) || cmp(a.name, b.name))
       }
-      col.forEach((m, i) => pos.set(m.id, i))
+      columns[ci] = clusterBy(col, (m) => groupOf(m.id))
+      columns[ci].forEach((m, i) => pos.set(m.id, i))
     })
     const top = y + BAND_HEAD
     let bottom = top
     columns.forEach((col, ci) => {
-      let cy = top
       const x = BAND_PAD + ci * (CARD_W + COL_GAP)
-      for (const m of col ?? []) {
+      // Each card's rows first (their height depends on the group heads among them).
+      const planned = (col ?? []).map((m) => {
         let concepts = (conceptsOf.get(m.id) ?? []).slice().sort((a, b) => (a.at?.line ?? 0) - (b.at?.line ?? 0) || cmp(a.name, b.name))
         if (concepts.length > MAX_ROWS) {
           const keep = new Set(
@@ -270,64 +349,93 @@ export function layoutMap(map: SpecMapResponse, visible: Set<string>, selected: 
           )
           concepts = concepts.filter((c) => keep.has(c.id))
         }
+        const cardGroup = groupOf(m.id)
+        // A row in its card's own group needs no region of its own.
+        const rowGroup = (c: SpecMapNode) => {
+          const g = groupOf(c.id)
+          return g && g !== cardGroup ? g : null
+        }
+        concepts = clusterBy(concepts, rowGroup)
         const more = (allConcepts.get(m.id) ?? 0) - concepts.length
-        const rows: RowLayout[] = concepts.map((c, i) => ({ node: c, x, y: cy + CARD_HEAD + i * ROW_H, w: CARD_W, h: ROW_H }))
-        const h = CARD_HEAD + rows.length * ROW_H + (more > 0 ? ROW_H : 0) + CARD_PAD
-        const card: CardLayout = { node: m, x, y: cy, w: CARD_W, h, rows, more }
+        return { m, concepts, more, rowGroup }
+      })
+      // A card's height counts the group heads among its rows.
+      const heights = planned.map((p) => CARD_HEAD + (stack(p.concepts, 0, 0, CARD_W, () => ROW_H, 0, p.rowGroup, true).end) + (p.more > 0 ? ROW_H : 0) + CARD_PAD)
+      const placed = stack(planned, top, x, CARD_W, (_p, i) => heights[i], CARD_GAP, (p) => groupOf(p.m.id), false)
+      keep(placed)
+      planned.forEach((p, i) => {
+        const cy = placed.ys[i]
+        const rowsAt = stack(p.concepts, cy + CARD_HEAD, x, CARD_W, () => ROW_H, 0, p.rowGroup, true)
+        keep(rowsAt)
+        const rows: RowLayout[] = p.concepts.map((c, ri) => ({ node: c, x, y: rowsAt.ys[ri], w: CARD_W, h: ROW_H }))
+        const card: CardLayout = { node: p.m, x, y: cy, w: CARD_W, h: heights[i], rows, more: p.more }
         cards.push(card)
-        boxes.set(m.id, { x, y: cy, w: CARD_W, h: CARD_HEAD })
+        boxes.set(p.m.id, { x, y: cy, w: CARD_W, h: CARD_HEAD })
         for (const r of rows) boxes.set(r.node.id, r)
-        for (const c of conceptsOf.get(m.id) ?? []) if (!boxes.has(c.id)) boxes.set(c.id, { x, y: cy, w: CARD_W, h: CARD_HEAD })
-        cy += h + CARD_GAP
-      }
-      bottom = Math.max(bottom, cy - CARD_GAP)
+        for (const c of conceptsOf.get(p.m.id) ?? []) if (!boxes.has(c.id)) boxes.set(c.id, { x, y: cy, w: CARD_W, h: CARD_HEAD })
+      })
+      bottom = Math.max(bottom, placed.end)
     })
     // The agent's nodes of this repo: one more column on the right.
     let w = BAND_PAD * 2 + columns.length * (CARD_W + COL_GAP) - COL_GAP
     if (extra.length) {
       const x = columns.length ? w - BAND_PAD + COL_GAP : BAND_PAD
-      let ay = top
-      for (const n of extra) {
-        const box = { node: n, x, y: ay, w: AGENT_W, h: AGENT_H }
+      const placed = stack(extra, top, x, AGENT_W, () => AGENT_H, AGENT_GAP, (n) => groupOf(n.id), false)
+      keep(placed)
+      extra.forEach((n, i) => {
+        const box = { node: n, x, y: placed.ys[i], w: AGENT_W, h: AGENT_H }
         agents.push(box)
         boxes.set(n.id, box)
-        ay += AGENT_H + AGENT_GAP
-      }
-      bottom = Math.max(bottom, ay - AGENT_GAP)
+      })
+      bottom = Math.max(bottom, placed.end)
       w = x + AGENT_W + BAND_PAD
     }
     bands.push({ repo, x: 0, y, w, h: bottom - y + BAND_PAD })
     width = Math.max(width, w)
     y = bottom + BAND_PAD + BAND_GAP
   }
-  // The agent's nodes of no (shown) repo: a band of their own, in columns.
-  const loose = agentNodes.filter((n) => n.repo == null || !repoIds.has(n.repo))
+  // The agent's nodes of no (shown) repo: a band of their own, in columns of at most AGENT_COL.
+  const loose = clusterBy(
+    agentNodes.filter((n) => n.repo == null || !repoIds.has(n.repo)),
+    (n) => groupOf(n.id),
+  )
   if (loose.length) {
     const top = y + BAND_HEAD
-    const cols = Math.ceil(loose.length / AGENT_COL)
-    loose.forEach((n, i) => {
-      const box = { node: n, x: BAND_PAD + Math.floor(i / AGENT_COL) * (AGENT_W + COL_GAP / 2), y: top + (i % AGENT_COL) * (AGENT_H + AGENT_GAP), w: AGENT_W, h: AGENT_H }
-      agents.push(box)
-      boxes.set(n.id, box)
+    let bottom = top
+    const cols: SpecMapNode[][] = []
+    loose.forEach((n, i) => (cols[Math.floor(i / AGENT_COL)] ??= []).push(n))
+    cols.forEach((col, ci) => {
+      const x = BAND_PAD + ci * (AGENT_W + COL_GAP / 2)
+      const placed = stack(col, top, x, AGENT_W, () => AGENT_H, AGENT_GAP, (n) => groupOf(n.id), false)
+      keep(placed)
+      col.forEach((n, i) => {
+        const box = { node: n, x, y: placed.ys[i], w: AGENT_W, h: AGENT_H }
+        agents.push(box)
+        boxes.set(n.id, box)
+      })
+      bottom = Math.max(bottom, placed.end)
     })
-    const rows = Math.min(AGENT_COL, loose.length)
-    const w = BAND_PAD * 2 + cols * (AGENT_W + COL_GAP / 2) - COL_GAP / 2
-    const bottom = top + rows * (AGENT_H + AGENT_GAP) - AGENT_GAP
+    const w = BAND_PAD * 2 + cols.length * (AGENT_W + COL_GAP / 2) - COL_GAP / 2
     bands.push({ repo: null, x: 0, y, w, h: bottom - y + BAND_PAD })
     width = Math.max(width, w)
     y = bottom + BAND_PAD + BAND_GAP
   }
-  // Groups: a region around the boxes of their drawn members.
+  // Groups: their parts (laid out above), plus an outline around each member laid out with another group.
   const groups: GroupLayout[] = []
   if (agent)
     for (const g of map.groups ?? []) {
-      const bs = g.members.map((m) => boxes.get(m)).filter((b): b is Box => !!b)
-      if (!bs.length) continue
-      const x0 = Math.min(...bs.map((b) => b.x)) - GROUP_PAD
-      const y0 = Math.min(...bs.map((b) => b.y)) - GROUP_PAD - GROUP_HEAD
-      const x1 = Math.max(...bs.map((b) => b.x + b.w)) + GROUP_PAD
-      const y1 = Math.max(...bs.map((b) => b.y + b.h)) + GROUP_PAD
-      groups.push({ group: g, x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+      const ps = [...(parts.get(g.id) ?? [])]
+      for (const m of g.members) {
+        if (groupOf(m) === g.id) continue
+        const b = boxes.get(m)
+        if (b) ps.push({ x: b.x - 2, y: b.y - 2, w: b.w + 4, h: b.h + 4, label: false, inside: true })
+      }
+      if (!ps.length) continue
+      const x0 = Math.min(...ps.map((b) => b.x))
+      const y0 = Math.min(...ps.map((b) => b.y))
+      const x1 = Math.max(...ps.map((b) => b.x + b.w))
+      const y1 = Math.max(...ps.map((b) => b.y + b.h))
+      groups.push({ group: g, x: x0, y: y0, w: x1 - x0, h: y1 - y0, parts: ps })
     }
   const drawn: EdgeLayout[] = []
   for (const e of edges) {
@@ -394,5 +502,161 @@ JSON
 - "why": where you saw it (a file, a spec, the PR), one sentence.
 - The command lists items that point at ids the map does not have: fix them.
 
-Rules: write only through \`fleet spec-map … --annotate\`. Never edit specs, code or any other file, never commit, push or comment on a PR. Do not ask the user anything: decide and enrich. When you are done, run \`fleet done --note "<what you added>"\` and end with a short summary.`
+Rules: write only through \`fleet spec-map … --annotate\`. Never edit specs, code or any other file, never commit, push or comment on a PR. Do not ask the user anything: decide and enrich. When you are done, run \`fleet done --note "<what you added>"\` and end with a short summary.
+
+After that the user may talk to you about the map from its chat ("do not ask" was for the enrich job only; then answer and ask freely):
+${mapTalkBrief({ id, root, pr })}`
+}
+
+// --- talking through the map -----------------------------------------------------------------
+
+/** What is selected on the map, as the chat shows it and as each message carries it. */
+export interface MapFocus {
+  id: string
+  type: 'node' | 'edge' | 'group'
+  /** short, for the chip: "concept Discount · acme/api" */
+  label: string
+  /** the line a message starts with: `[map focus: …]` */
+  line: string
+}
+
+/** The line every message about the map starts with while something is selected. */
+export const FOCUS_MARK = '[map focus:'
+
+const short = (s: string, max = 160) => clip(s.replace(/\s+/g, ' ').trim(), max)
+const where = (at: SpecMapNode['at']) => (at ? ` · ${at.path}:${at.line}${at.side === 'base' ? ' (base, removed)' : ''}` : '')
+
+/**
+ * The selection `id` (a node, an edge or a group) as a focus: enough for an agent to look it up with
+ * `fleet spec-map` (ids, repo, file and line) and to know what it is without looking (kind, name,
+ * status, label). null when the map has no such item.
+ */
+export function mapFocus(map: SpecMapResponse, id: string | null): MapFocus | null {
+  if (!id) return null
+  const byId = new Map((map.nodes ?? []).map((n) => [n.id, n]))
+  const nodeName = (n: SpecMapNode | undefined, fallback: string) => (n ? (n.kind === 'module' && !isAgent(n) ? `${n.name}.plain` : n.name) : fallback)
+  const node = byId.get(id)
+  if (node) {
+    const agentNode = isAgent(node)
+    const module = node.module ? byId.get(node.module) : undefined
+    const bits = [
+      `${agentNode ? `agent ${node.kind}` : node.kind} "${nodeName(node, id)}"`,
+      `id ${id}`,
+      node.repo ? `repo ${node.repo}` : agentNode ? 'outside the repos' : '',
+      module ? `defined in ${module.id}` : '',
+      node.status !== 'same' ? `status ${node.status}` : '',
+    ].filter(Boolean)
+    return {
+      id,
+      type: 'node',
+      label: `${agentNode ? node.kind : node.kind === 'module' ? 'module' : 'concept'} ${node.kind === 'module' && !agentNode ? moduleParts(node.name).base : node.name}${node.repo ? ` · ${node.repo}` : ''}`,
+      line: `${FOCUS_MARK} ${bits.join(' · ')}${where(node.at)}]`,
+    }
+  }
+  const edge = (map.edges ?? []).find((e) => e.id === id)
+  if (edge) {
+    const from = nodeName(byId.get(edge.from), edge.from)
+    const to = nodeName(byId.get(edge.to), edge.to)
+    const rel = edge.kind === 'agent' ? (edge.label ?? 'linked to') : edge.kind
+    const bits = [
+      `${edge.kind === 'agent' ? 'agent edge' : 'edge'} "${from} ${rel} ${to}"`,
+      `id ${id}`,
+      `from ${edge.from} to ${edge.to}`,
+      edge.crossRepo ? 'across repos' : '',
+      edge.via?.length ? `via ${edge.via.join(', ')}` : '',
+      edge.status !== 'same' ? `status ${edge.status}` : '',
+    ].filter(Boolean)
+    return { id, type: 'edge', label: `${from} ${rel} ${to}`, line: `${FOCUS_MARK} ${bits.join(' · ')}${where(edge.at)}]` }
+  }
+  const group = (map.groups ?? []).find((g) => g.id === id)
+  if (group) {
+    const members = group.members.map((m) => nodeName(byId.get(m), m))
+    const bits = [`agent group "${group.label}"${group.kind ? ` (${group.kind})` : ''}`, `id ${id}`, `members ${short(members.join(', '), 200)}`]
+    return { id, type: 'group', label: `${group.kind ?? 'group'} ${group.label}`, line: `${FOCUS_MARK} ${bits.join(' · ')}]` }
+  }
+  return null
+}
+
+/** The marker of the brief a session gets before the first message about the map. */
+export const TALK_MARK = '[spec map talk]'
+
+/**
+ * How to read `[map focus: …]` and how to change the map: sent once (per session, on this device)
+ * ahead of the first message from the Map view's chat; an enrich session has it in its first prompt.
+ */
+export function mapTalkBrief({ id, root = null, pr = null }: { id: string; root?: string | null; pr?: string | null }): string {
+  const scope = root ? ` --root '${root.replace(/'/g, `'\\''`)}'` : pr ? ` --pr ${pr}` : ''
+  return `${TALK_MARK} I'm looking at the spec map of session ${id} in Fleet's review (the PlainLang specs of the change as a graph, plus the agent layer) and talk to you about it. A message may start with ${FOCUS_MARK} …] — the item I selected on the map (its id, kind, repo, file:line); "this", "here", "it" mean that item. Look it up with \`fleet spec-map ${id}${scope}\` (add --json for every field) and the files it points at. Answer briefly, as in a conversation. When I ask to add, change or remove something on the map (a node, a labelled edge, a group, a note), do it yourself right away with \`fleet spec-map ${id}${scope} --annotate -\` and a JSON patch on stdin ({"upsert": {"nodes"|"edges"|"groups"|"notes": [...]}, "remove": {...}}; run \`fleet spec-map --help\` for the shape; add "force": true to change an item another session wrote); the map shows it within seconds. Never edit specs or code for a map request unless I say so.`
+}
+
+/** `text` as sent from the Map view: the focus line first (not on slash commands), the brief before it when still owed. */
+export function withMapTalk(text: string, { focus, brief }: { focus: string | null; brief: string | null }): string {
+  const t = text.trim()
+  if (!t || t.startsWith('/')) return t
+  const body = focus ? `${focus}\n${t}` : t
+  return brief ? `${brief}\n\n${body}` : body
+}
+
+/** What withMapTalk added, taken off again (a message brought back to the composer). */
+export function stripMapTalk(text: string): string {
+  let t = text
+  if (t.startsWith(TALK_MARK)) {
+    const i = t.indexOf('\n\n')
+    t = i < 0 ? '' : t.slice(i + 2)
+  }
+  if (t.startsWith(FOCUS_MARK)) {
+    const i = t.indexOf('\n')
+    t = i < 0 ? '' : t.slice(i + 1)
+  }
+  return t
+}
+
+/**
+ * The agent items a new map has that the previous one did not, or changed since (their
+ * `updatedAt`, or a note on them): what the agent just wrote, to light up for a moment.
+ * Nothing on the first map (`prev` null), so a page load does not flash everything.
+ */
+export function freshAgentItems(prev: SpecMapResponse | null, next: SpecMapResponse): Set<string> {
+  const out = new Set<string>()
+  if (!prev) return out
+  const stamp = (x: { updatedAt?: number; notes?: { updatedAt?: number }[] }) => Math.max(x.updatedAt ?? 0, ...(x.notes ?? []).map((n) => n.updatedAt ?? 0))
+  const seen = new Map<string, number>()
+  for (const x of [...(prev.nodes ?? []), ...(prev.edges ?? []), ...(prev.groups ?? [])]) seen.set(x.id, stamp(x))
+  for (const x of [...(next.nodes ?? []), ...(next.edges ?? []), ...(next.groups ?? [])]) {
+    const s = stamp(x)
+    if (!s) continue // spec items carry no stamp (unless noted)
+    const before = seen.get(x.id)
+    if (before == null || before !== s) out.add(x.id)
+  }
+  return out
+}
+
+/** localStorage: this session already has the map talk brief (sent from the Map's chat, or in its enrich prompt). */
+export const mapTalkKey = (host: string, id: string) => `fleet.mapTalk.${host}/${id}`
+
+/**
+ * A sent message's map parts, for the chat to show compactly: the brief (if it went with it), the
+ * focus line and its quoted name, the text itself. null for a message without either. A leading
+ * `[voice mode] ` tag is kept on `tag`.
+ */
+export function splitMapTalk(text: string): { tag: string; brief: string | null; focus: string | null; name: string | null; body: string } | null {
+  const m = text.match(/^(\[voice mode\] )?/)
+  const tag = m?.[1] ?? ''
+  const rest = text.slice(tag.length)
+  if (!rest.startsWith(TALK_MARK) && !rest.startsWith(FOCUS_MARK)) return null
+  let brief: string | null = null
+  let t = rest
+  if (t.startsWith(TALK_MARK)) {
+    const i = t.indexOf('\n\n')
+    brief = i < 0 ? t : t.slice(0, i)
+    t = i < 0 ? '' : t.slice(i + 2)
+  }
+  let focus: string | null = null
+  if (t.startsWith(FOCUS_MARK)) {
+    const i = t.indexOf('\n')
+    focus = i < 0 ? t : t.slice(0, i)
+    t = i < 0 ? '' : t.slice(i + 1)
+  }
+  const name = focus?.match(/"([^"]*)"/)?.[1] ?? null
+  return { tag, brief, focus, name, body: t }
 }

@@ -102,6 +102,20 @@ export interface SessionScreenProps {
   onBack?: () => void
   /** Pane only: a close button in the header (the Board view's flyout). */
   onClose?: () => void
+  /** Embedded: offer voice mode all the same (the review Map's chat). */
+  voice?: boolean
+  /** Context every message carries (the review Map's focus), and a banner above the composer. */
+  talk?: SessionTalk
+}
+
+/** What a host view adds to the messages sent from this chat (lib/specMap.ts withMapTalk for the Map). */
+export interface SessionTalk {
+  /** `text` as it goes out; `focus: false` for a brief (voice mode's), which carries no selection. */
+  decorate: (text: string, opts: { focus: boolean }) => string
+  /** what decorate added, removed: a message brought back to the composer */
+  undecorate: (text: string) => string
+  /** shown above the composer / the voice dock (the focus chip) */
+  banner?: React.ReactNode
 }
 
 /**
@@ -117,6 +131,8 @@ export function SessionScreen({
   onClose,
   embedded = false,
   onBack,
+  voice: voiceAllowed = false,
+  talk,
 }: SessionScreenProps) {
   const pane = layout === 'pane'
   const { fleet, refresh: refreshFleet, dropSession } = useFleet()
@@ -315,26 +331,28 @@ export function SessionScreen({
   }, [chat, box])
   const hasPending = outbox.some((it) => it.state === 'pending')
 
+  const outText = (text: string) => (talk ? talk.decorate(text, { focus: true }) : text)
+  const inText = (text: string) => (talk ? talk.undecorate(text) : text)
   const send = (text: string): boolean => {
     if (lockedReason || !text.trim()) return false
-    box.add(text, sendDelay, tailAnchor(chatRef.current?.messages))
+    box.add(outText(text), sendDelay, tailAnchor(chatRef.current?.messages))
     setJumpSignal((n) => n + 1)
     return true
   }
   const undo = () => {
     const it = box.cancel()
-    if (it) composerApi.current?.restore(it.text)
+    if (it) composerApi.current?.restore(inText(it.text))
   }
   const editFailed = (itemId: number) => {
     const text = box.discard(itemId)
-    if (text != null) composerApi.current?.restore(text)
+    if (text != null) composerApi.current?.restore(inText(text))
   }
   // Typed while the agent works: queued on the server, it goes in when the run ends (⌘Enter: now).
   const queueing = status === 'busy' && !lockedReason
-  const enqueue = (text: string): boolean => {
+  const enqueue = (text: string, ready = false): boolean => {
     if (lockedReason || !text.trim()) return false
     api
-      .queueAdd(host, id, text)
+      .queueAdd(host, id, ready ? text : outText(text))
       .then(({ items, paused, held }) => setQueue({ items, paused, held }))
       .catch((err) => {
         steerError(err)
@@ -352,7 +370,7 @@ export function SessionScreen({
   const queueEdit = (itemId: string) => {
     const it = queue?.items.find((x) => x.id === itemId)
     if (!it) return
-    void queueAction(api.queueDelete(host, id, itemId), () => composerApi.current?.restore(it.text))
+    void queueAction(api.queueDelete(host, id, itemId), () => composerApi.current?.restore(inText(it.text)))
   }
   const retryFailed = (itemId: number) => box.retry(itemId, tailAnchor(chatRef.current?.messages))
 
@@ -391,10 +409,11 @@ export function SessionScreen({
   const { speak } = speech
   useWakeLock(voiceMode && !gone)
 
-  const voiceSend = (text: string): boolean => {
-    const t = tagVoice(text)
+  const voiceSend = (text: string, brief = false): boolean => {
+    if (!text.trim()) return false
+    const t = tagVoice(talk ? talk.decorate(text, { focus: !brief }) : text)
     if (!t || lockedReason) return false
-    if (queueing) return enqueue(t)
+    if (queueing) return enqueue(t, true)
     box.add(t, 0, tailAnchor(chatRef.current?.messages))
     setJumpSignal((n) => n + 1)
     return true
@@ -418,7 +437,7 @@ export function SessionScreen({
     setVmTick((n) => n + 1)
     if (on) {
       speech.unlock()
-      voiceSend(VOICE_BRIEF)
+      voiceSend(VOICE_BRIEF, true)
     } else {
       speech.stop()
       if (voiceRec.state !== 'idle') voiceRec.cancel()
@@ -642,7 +661,7 @@ export function SessionScreen({
               </span>
             </div>
           </div>
-          {!embedded && !lockedReason ? (
+          {(!embedded || voiceAllowed) && !lockedReason ? (
             <Button
               variant="ghost"
               size="icon"
@@ -746,6 +765,7 @@ export function SessionScreen({
         }}
         onPause={(paused) => void queueAction(api.queuePause(host, id, paused))}
       />
+      {talk?.banner}
       {voiceMode ? (
         <VoiceDock
           voice={voiceRec}
@@ -765,7 +785,7 @@ export function SessionScreen({
         quickReplies={settings.quickReplies}
         lockedReason={lockedReason}
         onSend={send}
-        onQueue={queueing ? enqueue : null}
+        onQueue={queueing ? (t: string) => enqueue(t) : null}
         onSendQueued={queue?.items.length ? () => void queueAction(api.queueSend(host, id, queue.items[0].id), afterSteer) : null}
         onKey={sendKey}
         desktop={pane}

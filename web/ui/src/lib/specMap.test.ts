@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { SpecMapEdge, SpecMapNode, SpecMapResponse } from '@/api/types'
 
-import { CARD_HEAD, CARD_W, ENRICH_MARK, MAX_ROWS, ROW_H, edgePath, edgeShown, enrichBrief, layoutMap, neighbours, visibleIds } from './specMap'
+import { CARD_HEAD, CARD_W, ENRICH_MARK, FOCUS_MARK, MAX_ROWS, ROW_H, TALK_MARK, edgePath, edgeShown, enrichBrief, freshAgentItems, layoutMap, mapFocus, mapTalkBrief, neighbours, splitMapTalk, stripMapTalk, visibleIds, withMapTalk } from './specMap'
 
 const at = { path: 'x.plain', line: 1, side: 'head' as const }
 const mod = (repo: string, name: string, status: SpecMapNode['status'] = 'same'): SpecMapNode => ({ id: `m:${repo}:${name}`, kind: 'module', repo, name, status, source: 'spec', at, text: '', stats: { concepts: 0, specs: 0 } })
@@ -141,7 +141,7 @@ describe('spec map: the agent layer', () => {
     expect(mailer.y).toBeGreaterThan(loose.y)
     const g = l.groups[0]
     const order = l.boxes.get('c:api:Order')!
-    expect(g.x).toBeLessThan(order.x)
+    expect(g.x).toBeLessThanOrEqual(order.x + 3) // a run of rows is drawn inside its card
     expect(g.x + g.w).toBeGreaterThan(table.x + table.w)
     const stored = l.edges.find((e) => e.edge.id === 'ae:stored')!
     expect(stored.mid.x).toBeGreaterThan(order.x)
@@ -168,7 +168,122 @@ describe('spec map: the enrich brief', () => {
     expect(b).toContain('"members": ["c:acme/api:Order"')
     expect(b).toContain('Never edit specs, code')
     expect(b).toContain('Do not ask the user anything')
+    expect(b).toContain(TALK_MARK) // and how to talk about the map afterwards
     expect(b.length).toBeLessThan(8000)
     expect(enrichBrief({ id: 'x', map: null, pr: 'acme/api#12' })).toContain('fleet spec-map x --pr acme/api#12 --annotate -')
+  })
+})
+
+describe('spec map: groups keep their members together, labels in their own space', () => {
+  // api: catalog, orders, payments in one column (none imports another); the group holds catalog
+  // and payments but not orders, which sorts between them by name.
+  function grouped(): SpecMapResponse {
+    const m = shop()
+    const nodes = [...(m.nodes ?? []).filter((n) => n.repo !== 'api' || n.id === 'c:api:Product' || n.id === 'c:api:Price' || n.id === 'm:api:catalog' || n.id === 'm:api:orders' || n.id === 'c:api:Order'), mod('api', 'payments'), concept('api', 'Payment', 'payments')]
+    return {
+      ...m,
+      nodes,
+      edges: [],
+      groups: [
+        { id: 'g:money', label: 'Money', kind: 'bounded context', members: ['m:api:catalog', 'm:api:payments'], missing: [], status: 'same', source: 'agent', author: 's' },
+        // rows of a card: Price only (Product, line 1, is not a member)
+        { id: 'g:pricing', label: 'Pricing', kind: null, members: ['c:api:Price'], missing: [], status: 'same', source: 'agent', author: 's' },
+      ],
+    }
+  }
+  it('orders a group’s cards next to each other, and no part covers a non-member', () => {
+    const map = grouped()
+    const l = layoutMap(map, visibleIds(map, { changedOnly: false, hidden: new Set() }))
+    const ys = Object.fromEntries(l.cards.map((c) => [c.node.name, c.y]))
+    expect(ys.catalog).toBeLessThan(ys.payments)
+    expect(ys.payments).toBeLessThan(ys.orders) // pulled up next to catalog
+    const money = l.groups.find((g) => g.group.id === 'g:money')!
+    expect(money.parts).toHaveLength(1)
+    const part = money.parts[0]
+    const orders = l.cards.find((c) => c.node.name === 'orders')!
+    expect(part.y + part.h).toBeLessThanOrEqual(orders.y) // ends above orders
+    // The label's head is free: the first card starts below it.
+    const catalog = l.cards.find((c) => c.node.name === 'catalog')!
+    expect(catalog.y - part.y).toBeGreaterThanOrEqual(18)
+  })
+  it('gives a run of rows its own head inside the card, the card grows by it', () => {
+    const map = grouped()
+    const l = layoutMap(map, visibleIds(map, { changedOnly: false, hidden: new Set() }))
+    const pricing = l.groups.find((g) => g.group.id === 'g:pricing')!
+    const part = pricing.parts[0]
+    expect(part.inside).toBe(true)
+    const price = l.boxes.get('c:api:Price')!
+    const product = l.boxes.get('c:api:Product')!
+    expect(part.y).toBeGreaterThanOrEqual(product.y + product.h) // below Product, not over it
+    expect(price.y - part.y).toBeGreaterThanOrEqual(18)
+    const catalog = l.cards.find((c) => c.node.name === 'catalog')!
+    expect(catalog.h).toBeGreaterThan(CARD_HEAD + 2 * ROW_H + 18)
+  })
+  it('without groups the layout is what it was (no heads)', () => {
+    const map = { ...grouped(), groups: [] }
+    const l = layoutMap(map, visibleIds(map, { changedOnly: false, hidden: new Set() }))
+    const col = l.cards.filter((c) => c.node.repo === 'api').map((c) => c.node.name)
+    expect(col).toEqual(['catalog', 'orders', 'payments'])
+    expect(l.groups).toEqual([])
+  })
+})
+
+describe('spec map: talking through it', () => {
+  it('describes a selected concept, edge and group with ids, repo and file:line', () => {
+    const map = withAgent()
+    const c = mapFocus(map, 'c:api:Order')!
+    expect(c.type).toBe('node')
+    expect(c.line.startsWith(FOCUS_MARK)).toBe(true)
+    expect(c.line).toContain('concept "Order"')
+    expect(c.line).toContain('id c:api:Order')
+    expect(c.line).toContain('repo api')
+    expect(c.line).toContain('defined in m:api:orders')
+    expect(c.line).toContain('status changed')
+    expect(c.line).toContain('x.plain:1')
+    expect(c.label).toBe('concept Order · api')
+    const e = mapFocus(map, 'ae:stored')!
+    expect(e.line).toContain('agent edge "Order stored in orders-table"')
+    expect(e.line).toContain('from c:api:Order to a:orders-table')
+    expect(mapFocus(map, 'uses:m:web:checkout>c:api:Order')!.line).toContain('across repos')
+    const g = mapFocus(map, 'g:ordering')!
+    expect(g.line).toContain('agent group "Ordering" (bounded-context)')
+    expect(g.line).toContain('members Order, orders-table')
+    expect(mapFocus(map, 'nope')).toBeNull()
+    expect(mapFocus(map, null)).toBeNull()
+  })
+  it('puts the focus (and the owed brief) in front of a message, and takes them off again', () => {
+    const brief = mapTalkBrief({ id: 'sess', root: '/r' })
+    expect(brief.startsWith(TALK_MARK)).toBe(true)
+    expect(brief).toContain("fleet spec-map sess --root '/r' --annotate -")
+    const out = withMapTalk(' why? ', { focus: '[map focus: x]', brief })
+    expect(out).toBe(`${brief}\n\n[map focus: x]\nwhy?`)
+    expect(stripMapTalk(out)).toBe('why?')
+    expect(withMapTalk('why?', { focus: null, brief: null })).toBe('why?')
+    expect(withMapTalk('/compact', { focus: '[map focus: x]', brief })).toBe('/compact')
+  })
+  it('lists what the agent just wrote: new or re-stamped items, a new note; nothing on the first map', () => {
+    const a = withAgent()
+    const stamped: SpecMapResponse = { ...a, nodes: a.nodes!.map((n) => (n.source === 'agent' ? { ...n, updatedAt: 1 } : n)), edges: a.edges!.map((e) => (e.source === 'agent' ? { ...e, updatedAt: 1 } : e)), groups: a.groups!.map((g) => ({ ...g, updatedAt: 1 })) }
+    expect(freshAgentItems(null, stamped).size).toBe(0)
+    expect(freshAgentItems(stamped, stamped).size).toBe(0)
+    const next: SpecMapResponse = {
+      ...stamped,
+      nodes: stamped.nodes!.map((n) => (n.id === 'a:mailer' ? { ...n, updatedAt: 2 } : n.id === 'c:api:Product' ? { ...n, notes: [{ id: 'n:x', text: 't', author: 's', updatedAt: 3 }] } : n)),
+      edges: [...stamped.edges!, { id: 'ae:new', kind: 'agent', from: 'c:api:Order', to: 'a:mailer', status: 'same', source: 'agent', crossRepo: false, at: null, label: 'mails', author: 's', updatedAt: 4 }],
+    }
+    expect([...freshAgentItems(stamped, next)].sort()).toEqual(['a:mailer', 'ae:new', 'c:api:Product'])
+  })
+})
+
+describe('spec map: a sent message in the chat', () => {
+  it('splits off the brief, the focus (with its name) and a voice tag', () => {
+    const brief = mapTalkBrief({ id: 's' })
+    const m = splitMapTalk(`[voice mode] ${brief}\n\n[map focus: concept "Discount" · id c:a:Discount]\nwhy?`)!
+    expect(m.tag).toBe('[voice mode] ')
+    expect(m.brief).toBe(brief)
+    expect(m.name).toBe('Discount')
+    expect(m.body).toBe('why?')
+    expect(splitMapTalk('[map focus: edge "A uses B"]\nhm')!.brief).toBeNull()
+    expect(splitMapTalk('plain text')).toBeNull()
   })
 })

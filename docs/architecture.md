@@ -756,7 +756,7 @@ in its stack when it has one (a sibling: `…/stack/spawn`, or `…/stacks/:id/s
 home), else beside it (`…/spawn`). Its first prompt (web/ui `lib/specMap.ts` `enrichBrief`, marked
 `[spec map enrich]`) gives the goal (fill in what the map misses so the whole solution reads), the
 change (repos, branches, PRs), the read and write commands, and the rule: write only the
-annotations, never edit specs or code, ask nothing, `fleet done` when finished. The session is
+annotations, never edit specs or code, ask nothing, `fleet done` when finished. It ends with the map talk brief (below), for the conversation that may follow. The session is
 remembered (`…/spec-map/enrich`); while it is live the button opens it instead.
 
 **Polling.** The differ keeps each checkout's last snapshot from `diffAll` (the diff poll, every
@@ -778,6 +778,41 @@ label, groups as labelled regions around their members, a dot on nodes with note
 shows an agent item's `why` and author (a link to that session when live) and a node's notes. The
 **Agent** toggle hides the layer; "N not drawn" lists the dangling items; **Enrich** starts or opens
 the enrich session.
+
+Groups are drawn where their members are, not as one box over everything between them: the layout
+keeps a group's members together (its cards next to each other in a column, its concept rows next
+to each other in a card, its agent nodes next to each other) and gives each such run a region with a
+head of its own for the label, so a label never sits on a card and a region never covers a
+non-member. A node is laid out with the first group that lists it; its other groups outline it
+without a label. Every edge is selectable (a wide invisible stroke); an edge's panel shows its
+relation, its two ends, `via`, an agent edge's label, `why`, author and notes.
+
+### Talking through the map
+
+On the Map view the review's chat panel (desktop; **Talk** under the map on a phone) is the chat of
+the session to talk to about the map: the enrich session while it is live, else the reviewed one
+(a switch above the composer picks). It is the session chat as everywhere — composer, voice mode
+(the wave button: `[voice mode]` tag, `VOICE_BRIEF`, the shared recorder, replies read aloud) — with
+two additions (web/ui `hooks/useMapTalk.tsx`, `lib/specMap.ts`):
+
+- **Focus.** The selected node, edge or group is shown above the composer ("About concept Discount ·
+  acme/api", clearable) and every message sent from there (typed or spoken; not slash commands)
+  starts with one line naming it, which an agent can look up with `fleet spec-map`:
+  `[map focus: concept "Discount" · id c:acme/api:Discount · repo acme/api · defined in m:acme/api:plain/orders · status added · plain/orders.plain:14]`
+  (an edge: `agent edge "A stored in B" · id ae:x · from … to … [· across repos] [· via …]`; a group:
+  `agent group "Ordering" (bounded context) · id g:x · members …`). The chat shows that line, and the
+  brief, as small chips on the message.
+- **Brief.** Ahead of the first message to a session from the Map (once per session, on this
+  device: localStorage `fleet.mapTalk.<host>/<id>`), the message carries `mapTalkBrief`, marked
+  `[spec map talk]`: how to read the focus line, the map's read / write commands with the review's
+  scope, answer briefly, write map changes asked for at once with `--annotate` (`force` for another
+  session's item), never edit specs or code for a map request. An enrich session has it in its first
+  prompt already (and is marked when it shows up).
+
+The map polls every 3 s and the layer's `rev` is part of its fingerprint, so a write shows within a
+few seconds. What changed since the previous poll (an agent item new or with a newer `updatedAt`,
+an item with a new note) glows for ~5 s and the toolbar says "N items just changed" (a click selects
+the first); nothing glows on the first load.
 
 ## Embed view
 
@@ -868,6 +903,8 @@ reading speed. The screen is kept on (Wake Lock), since a locked phone stops pol
 - Each new final reply is read aloud like the operator's (`replyToSpeak`, `speechChunks`), never
   the replies already there when voice mode came on, never over a recording. While the session
   is busy, a message goes to the prompt queue, as from the composer.
+- The session chat beside the review's Map offers voice mode too; there each message also carries
+  the map's selection ([Talking through the map](#talking-through-the-map)).
 
 ## Voice prompts
 

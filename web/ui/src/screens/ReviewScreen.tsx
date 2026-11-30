@@ -14,6 +14,8 @@ import { CommentComposer, ReviewThreadCard, type CommentTarget, type ThreadActio
 import { EntryHeader, EntryRow } from '@/components/review/ReviewEntry'
 import { SideAsks } from '@/components/review/SideAsks'
 import { SpecMapView } from '@/components/review/SpecMap'
+import type { TalkTarget } from '@/components/review/MapTalk'
+import { useMapTalk } from '@/hooks/useMapTalk'
 import { api, type PrKey } from '@/api/client'
 import { watchForSpawned } from '@/api/spawnWatch'
 import { toast } from 'sonner'
@@ -36,7 +38,7 @@ import { reviewHref, descriptionAnchor, DEFAULT_KINDS, FILE_KINDS, entryAnchor, 
 import type { DiffFile, DiffRepo, PrNote, ReviewAnchor, ReviewPr, ReviewThread, Session, SideAsk, SpecMapRepo } from '@/api/types'
 import { prHref } from '@/lib/prs'
 import { canSpawnOn, findSession, findSpawned, sessionHref } from '@/lib/sessions'
-import { enrichBrief } from '@/lib/specMap'
+import { enrichBrief, mapFocus, mapTalkKey } from '@/lib/specMap'
 import { sessionTitle } from '@/lib/title'
 import { storage } from '@/lib/storage'
 import { cn } from '@/lib/utils'
@@ -928,7 +930,7 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
     </div>
   )
 
-  const main = mode === 'map' && source.specMap ? <MapPane {...source.specMap} onOpenFile={openFromMap} /> : body
+  const main = mode === 'map' && source.specMap ? <MapPane {...source.specMap} onOpenFile={openFromMap} pane={pane} chatOpen={showChat} onChatOpen={setShowChat} /> : body
 
   const fullDialog = <FullFileDialog target={fullTarget} view={view} load={loadFull} onClose={() => setFullTarget(null)} />
 
@@ -1031,7 +1033,7 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
           {main}
         </div>
       </div>
-      {showChat && source.chat ? (
+      {showChat && source.chat && mode !== 'map' ? (
         <ResizablePanel side="right" label="Session" storageKey="fleet.reviewChatWidth" min={CHAT_MIN_W} defaultWidth={defaultChatWidth}>
           {source.chat}
         </ResizablePanel>
@@ -1042,8 +1044,17 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
   )
 }
 
-/** The Map view's data: the session's spec map, polled while shown; Enrich starts (or opens) the session that fills its agent layer. */
-function MapPane({ host, id, root, onOpenFile }: { host: string; id: string; root: string | null; onOpenFile: (repo: SpecMapRepo, path: string) => boolean }) {
+/**
+ * The Map view's data: the session's spec map, polled while shown; Enrich starts (or opens) the
+ * session that fills its agent layer. Beside it (desktop) or under it (phone, on demand) the chat
+ * of the session to talk to about it: the enrich session while live, else the reviewed one; the
+ * selection on the map goes with every message (components/review/MapTalk.tsx).
+ */
+function MapPane({ host, id, root, onOpenFile, pane, chatOpen: paneChat, onChatOpen: setPaneChat }: { host: string; id: string; root: string | null; onOpenFile: (repo: SpecMapRepo, path: string) => boolean; pane: boolean; chatOpen: boolean; onChatOpen: (open: boolean) => void }) {
+  // Desktop: the review's Session toggle. Phone: the Talk button, closed on arrival.
+  const [phoneChat, setPhoneChat] = useState(false)
+  const chatOpen = pane ? paneChat : phoneChat
+  const onChatOpen = pane ? setPaneChat : setPhoneChat
   const { data, error, refresh } = useSpecMap(host, id, root)
   const { fleet, applyFleet } = useFleet()
   const [, navigate] = useLocation()
@@ -1093,6 +1104,7 @@ function MapPane({ host, id, root, onOpenFile }: { host: string; id: string; roo
           onFleet: applyFleet,
           onFound: (s) => {
             void api.setSpecMapEnrich(host, id, { host: spawnHost, session: s.session_id, tmuxSession }).then(() => refresh(), () => null)
+            storage.set(mapTalkKey(s.host, s.session_id), '1') // its first prompt has the map talk brief
             toast.success('Enrich session started', { id: tid, description: 'The map updates as it adds items.', action: { label: 'Open', onClick: () => navigate(sessionHref(s)) } })
             setBusy(false)
           },
@@ -1120,11 +1132,65 @@ function MapPane({ host, id, root, onOpenFile }: { host: string; id: string; roo
       {busy ? 'Starting…' : live ? 'Enriching · open' : 'Enrich'}
     </button>
   ) : null
-  return (
+  // Talking through the map: the selection is the focus every message carries.
+  const [focusId, setFocusId] = useState<string | null>(null)
+  const focus = useMemo(() => (data ? mapFocus(data, focusId) : null), [data, focusId])
+  const [targetPref, setTargetPref] = useState<TalkTarget>('enrich')
+  const target: TalkTarget | null = live ? targetPref : null
+  const to = live && target === 'enrich' ? { host: live.host, id: live.session_id } : { host, id }
+  const clearFocus = useCallback(() => setFocusId(null), [])
+  const talk = useMapTalk({ map: { host, id, root }, to, focus, onClearFocus: clearFocus, target, onTarget: setTargetPref })
+  const chat = <SessionScreen key={`${to.host}/${to.id}`} host={to.host} id={to.id} layout="pane" embedded voice talk={talk} />
+  const talkButton = data && !pane ? (
+    <button
+      type="button"
+      aria-pressed={chatOpen}
+      onClick={() => onChatOpen(!chatOpen)}
+      title={chatOpen ? 'Hide the chat' : 'Talk about the map with the session'}
+      className={cn('inline-flex h-8 items-center gap-1 rounded-[10px] border px-2.5 font-medium text-muted-foreground', chatOpen && 'border-primary/40 bg-primary/10 text-foreground')}
+    >
+      <MessageSquareTextIcon className="size-3.5" />
+      Talk
+    </button>
+  ) : null
+  const view = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {error ? <p className="m-3 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">{error}</p> : null}
       {!data && !error ? <p className="px-1 py-6 text-center text-sm text-muted-foreground">Reading the specs…</p> : null}
-      {data ? <SpecMapView map={data} onOpenFile={onOpenFile} authorName={authorName} onOpenAuthor={onOpenAuthor} actions={action} /> : null}
+      {data ? (
+        <SpecMapView
+          map={data}
+          focus={focusId}
+          onFocus={setFocusId}
+          onOpenFile={onOpenFile}
+          authorName={authorName}
+          onOpenAuthor={onOpenAuthor}
+          actions={
+            <>
+              {action}
+              {talkButton}
+            </>
+          }
+        />
+      ) : null}
+    </div>
+  )
+  if (pane)
+    return (
+      <>
+        {view}
+        {chatOpen ? (
+          <ResizablePanel side="right" label="Session" storageKey="fleet.reviewChatWidth" min={CHAT_MIN_W} defaultWidth={defaultChatWidth}>
+            {chat}
+          </ResizablePanel>
+        ) : null}
+      </>
+    )
+  // Phone: the chat under the map, the map keeps the top.
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {view}
+      {chatOpen && data ? <div className="flex h-[50dvh] shrink-0 flex-col border-t">{chat}</div> : null}
     </div>
   )
 }
