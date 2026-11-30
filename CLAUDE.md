@@ -16,6 +16,7 @@ crates/fleet/          the `fleet` binary + library
 crates/fleet-desktop/  Fleet.app: Tauri 2 shell around the web UI (not a default member — use -p fleet-desktop)
 web/                   web server (server.mjs, lib/), Node >= 22, no npm deps
   ui/                  React + shadcn/ui PWA (npm, Vite build → ui/dist, gitignored) — see web/ui/README.md
+  arch-viewer/         the architecture map viewer (model JSON → page), dependency-free; docs/architecture-model.md
 docs/                  setup, architecture, CLI reference, migration
 scripts/guide/         feature guide: demo API + headless-Chrome screenshots → one HTML page
 ```

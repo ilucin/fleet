@@ -81,6 +81,9 @@ import type {
   SnoozeResponse,
   SpawnDirEntry,
   SpawnDirsResponse,
+  ArchitectureBuild,
+  ArchitectureEntry,
+  ArchitecturesResponse,
   SpawnRequest,
   SpawnResponse,
   StackLinkRequest,
@@ -186,6 +189,20 @@ const sessionPath = (host: string, id: string, suffix: string) => `${hostPath(ho
 
 type Opts = { signal?: AbortSignal }
 
+/** Which build of an architecture: its map, or the diff of PRs (`owner/repo#n`); `rev` the PRs' heads. */
+export interface ArchTarget {
+  kind: 'map' | 'diff'
+  prs?: string[]
+  rev?: string | null
+}
+function archQuery(at: ArchTarget, extra: Record<string, string> = {}): string {
+  const q = new URLSearchParams({ kind: at.kind })
+  for (const p of at.prs ?? []) q.append('pr', p)
+  if (at.rev) q.set('rev', at.rev)
+  for (const [k, v] of Object.entries(extra)) q.set(k, v)
+  return q.toString()
+}
+
 /** POST /api/github/link, /api/productive/link: `url` the PR or task, `task` instructions, `keep` like 1d (null: never sleeps). */
 export interface LinkFollowBody {
   host: string
@@ -287,6 +304,20 @@ export const api = {
 
   spawn: (host: string, body: SpawnRequest, o: Opts = {}) =>
     request<SpawnResponse>(`${hostPath(host)}/spawn`, { ...o, method: 'POST', body }),
+  /** The host's architectures (config `architectures`), each repo's path, whether it exists and its remote. */
+  architectures: (host: string, o: Opts = {}) => request<ArchitecturesResponse>(`${hostPath(host)}/architectures`, o),
+  /** Replace the host's list (400 with `errors` when invalid). */
+  saveArchitectures: (host: string, architectures: ArchitectureEntry[], o: Opts = {}) =>
+    request<ArchitecturesResponse>(`${hostPath(host)}/architectures`, { ...o, method: 'PUT', body: { architectures } }),
+  /** A build's status; `ensure` starts one when there is none (or it is stale). */
+  archBuild: (host: string, id: string, at: ArchTarget & { ensure?: boolean }, o: Opts = {}) =>
+    request<ArchitectureBuild>(`${hostPath(host)}/architectures/${enc(id)}/build?${archQuery(at, at.ensure ? { ensure: '1' } : {})}`, o),
+  /** Build now (Rebuild). */
+  archRebuild: (host: string, id: string, at: ArchTarget, o: Opts = {}) =>
+    request<ArchitectureBuild>(`${hostPath(host)}/architectures/${enc(id)}/build`, { ...o, method: 'POST', body: { kind: at.kind, prs: at.prs ?? [], rev: at.rev ?? null } }),
+  /** The viewer page's URL (for an iframe): the last built model drawn. `v` busts the frame when a build lands. */
+  archViewUrl: (host: string, id: string, at: ArchTarget & { theme?: string; v?: number | null }) =>
+    `${hostPath(host)}/architectures/${enc(id)}/view?${archQuery(at, { ...(at.theme ? { theme: at.theme } : {}), ...(at.v ? { v: String(at.v) } : {}) })}`,
   /** The host's Start directories (config `spawnDirs`) and whether its own paths exist. */
   harnesses: (host: string, o: Opts = {}) => request<HarnessesResponse>(`${hostPath(host)}/harnesses`, o),
   spawnDirs: (host: string, o: Opts = {}) => request<SpawnDirsResponse>(`${hostPath(host)}/spawn-dirs`, o),

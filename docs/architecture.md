@@ -198,6 +198,7 @@ server. Path: `$FLEET_CONFIG`, else `${XDG_CONFIG_HOME:-~/.config}/fleet/config.
 | `claude` | command that launches Claude Code in spawned sessions (default `claude`) |
 | `harnesses` | `{ codex: { command }, pi: { command } }`: how the [other harnesses](#other-harnesses) launch (default the bare name); plus, for `claude` / `codex` / `pi`, `model` and `effort`: the defaults a spawn uses when it picks none ([cli.md](cli.md#harnesses)). Read leniently |
 | `spawnDirs` | directories offered for new sessions, per host (`paths.<host>`); also edited from the web UI (Settings → Start directories, which writes it through `fleet config set`). They are also the spawn allow-list. An entry with `"hidden": true` stays on the allow-list (e.g. a dir only an app's [embedded panel](#embed-view) spawns in) but is not offered in the New session menu up front (its **+N hidden** button shows them); when a host has only hidden entries it offers Home, and the hidden dirs stay allowed. `fleet config show --resolved` lists them with `"hidden": true` |
+| `architectures` | [architecture maps](#architecture-maps) this host builds: `[{ id, name, repos: [path \| { path, remote }], central?, map?, diff?, timeoutMinutes? }]` — the checkouts it spans (their GitHub remotes match PRs to it), the folder its commands run in, and the commands that write its [model JSON](architecture-model.md) (`{out}`, `{prs}`). Read from the file on every request; edited in Settings → Architectures (`fleet config set architectures`) |
 | `resources` | `{ enabled, load: { hot, critical }, memory: { hot, critical }, psi: { hot, critical }, enterSeconds, criticalEnterSeconds, exitSeconds, alerts, maxBusy, relief, reliefBusySeconds }` (default off; 3 / 5 × cores (5-minute average), 10 / 5 % memory free (macOS), 10 / 10 % (PSI), 300 / 60 / 300 s, alerts on, cap 10 working sessions (0: none), relief on, busy sessions after 180 s (0: never)): the web server watches this machine's load and holds new sessions while it is under heavy load — see [Host load](#host-load). Settings → Host load stores only what differs from the defaults. Read at start |
 | `usage` | `{ enabled, fallback: { claude, codex, pi }, limits: { session, weekly, paceMargin } }` (default off; `claude→codex`, `codex→claude`, `pi→claude`; 90 / 95 %, 15 points): a spawn whose subscription is at its limit starts on the fallback harness — see [Subscription fallback](#subscription-fallback). Read on every CLI run; the web server applies a Settings save at once |
 | `spawn` | `false`: this machine never runs agent sessions — an always-on server that only serves the web app and its single-home services (Slack and GitHub bridges, inbox, grouping). Read by the machine it is set on (its own config; CLI and web server, the server at start). It offers no spawn dirs (`/api/fleet`: `spawn: false`, `spawnDirs` and `hiddenSpawnDirs` both `[]`), every web route that would start an agent on it answers **403** `{ error: "<host> does not run agent sessions (config spawn: false)", noSpawn: true }` (`/spawn` — so the embed view, the Slack and GitHub bridges' spawns on it — `prs/spawn`, the PR notes handoff, `tasks/spawn`, `schedule`, `jobs/:name/run`, `dormant/restore` (a dry run still answers), a stack sibling here, `POST /api/operator`, which then moves on to the next of `web.operator.hosts`); `restore.onBoot` is skipped; the web UI does not offer it in New session or the other spawn entry points; the CLI's `spawn`, `handoff`, `stack spawn` (here; `--on` another host is fine), `pr spawn`, `task spawn`, `schedule add`, `bots run` and `restore <target> \| --all` refuse with that message, locally or via `-H` (the remote CLI reads its own config). tmux-only commands (`new`, `tmux …`) and the bridges themselves keep working. Default (absent, or any other value): `true`, spawning as usual |
@@ -614,6 +615,10 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 | GET | `/api/hosts/:host/sessions/:id/spec-map[?since=<fingerprint>&root=<checkout>&pr=<owner/repo#n>]` | the [spec map](#spec-map): every PlainLang module of the same entries as `…/diffs` (same `root` / `pr` scoping, 400 the same way), at their base and at their head, as one graph, the agent layer merged in → `{ host, id, version: 1, fingerprint, unchanged, repos, nodes, edges, stats, groups, annotations }`; `since` = the fingerprint → `{ host, id, version, fingerprint, unchanged: true }` (the diffs' combined fingerprint with the map's version, the cwd and the layer's `rev` folded in). Byte-identical for the same inputs |
 | GET / POST | `/api/hosts/:host/sessions/:id/spec-map/annotations[?root=&pr=]` | the map's [agent layer](#agent-layer): GET → the stored layer `{ host, id, version, session, rev, updatedAt, enrich, groups, nodes, edges, notes }`; POST a patch `{ author, upsert?, remove?, replace?, force? }` (≤ 256 KB) → `{ host, id, rev, changed, counts: { groups, nodes, edges, notes }, dangling }` (`dangling`: what the layer points at that the map, scoped by `root` / `pr`, lacks; null when the map could not be built). 400 an invalid patch (the reason in `error`), 409 another author's item without `force`, 413 over a limit, 409 a session with no id yet, 501 a server without the store |
 | PUT | `/api/hosts/:host/sessions/:id/spec-map/enrich` | `{ host, session?, tmuxSession? }` (one of the two) → remember the session the Map's Enrich button started → `{ host, id, rev, enrich: { host, session, tmuxSession, startedAt } }` (bumps `rev`) |
+| GET / PUT | `/api/hosts/:host/architectures` | Settings → Architectures: `{ host, architectures: [{ id, name, repos: [{ path, resolved, exists, remote, remoteOverride? }], central, map, diff, timeoutMinutes, lastMap }], limits }`; PUT `{ architectures }` → validated (400 `{ error, errors }`), written with `fleet config set architectures` → the same + `saved: true` |
+| GET / POST | `/api/hosts/:host/architectures/:id/build[?kind=map\|diff&pr=<owner/repo#n>…&rev=&ensure=1]` | a [build](#architecture-maps)'s status `{ host, id, name, kind, key, prs, rev, state: none\|queued\|building\|ready\|error, queuedAt, startedAt, builtAt, durationMs, builtRev, error, log, stats: { boxes, relations, changes?, counts?, notice? }, hasModel }`; `ensure=1` starts one when there is none, a map is older than an hour, or a diff was built from another `rev`; POST `{ kind, prs, rev }` builds now. 400 bad PRs (≤ 12), 404 unknown id, 409 no such command |
+| GET | `/api/hosts/:host/architectures/:id/model?kind=&pr=…` | the last built [model JSON](architecture-model.md), as the command wrote it; 404 before the first build |
+| GET | `/api/hosts/:host/architectures/:id/view?kind=&pr=…&theme=light\|dark` | the viewer page (`web/arch-viewer`) with that model inlined (`text/html`, proxied unbuffered from a peer); a short "not built yet" page before the first build |
 | GET | `/api/hosts/:host/sessions/:id/review` | the diff reviewer's comment threads → `{ host, id, threads: [{ id: "c-…", path, side: new\|old, start, end, code, status: draft\|sent, resolved, reviewId, entries: [{ body, sentAt, state: draft\|sent\|queued\|working\|done, replies: [{ text, ts, final }] }] }], reviews, drafts }`; every comment / reply was typed into the session with its marker `[review c-…]`, and the replies are read back from the transcript (the assistant messages after the marked prompt, up to the next prompt) and kept in `<state>/fleet/reviews/<session_id>.json` on the session's host |
 | POST | `/api/hosts/:host/sessions/:id/review/threads` | `{ path, side, start, end, code: [lines], body, draft }` (+ `root`: the checkout, absolute — the prompt names the file relative to the session cwd, `display`; + `pr`: `owner/repo#n` for a PR entry with no worktree — the prompt names the file in that PR) → a thread; `draft: false` types the comment (the lines quoted, fenced) into the session now, `draft: true` keeps it for submit → `{ …, thread }`. Types into the agent like `send` |
 | POST | `/api/hosts/:host/sessions/:id/review/threads/:thread/reply` | `{ body }` → a follow-up typed into the session with the thread's marker; 409 on a draft |
@@ -851,6 +856,66 @@ The map polls every 3 s and the layer's `rev` is part of its fingerprint, so a w
 few seconds. What changed since the previous poll (an agent item new or with a newer `updatedAt`,
 an item with a new note) glows for ~5 s and the toolbar says "N items just changed" (a click selects
 the first); nothing glows on the first load.
+
+## Architecture maps
+
+A map of a system that spans several repos, drawn by Fleet's viewer
+([`web/arch-viewer`](../web/arch-viewer/README.md)). Fleet doesn't model architecture itself.
+Each configured architecture (config `architectures`, on the host that has its checkouts) names
+two commands that write [architecture model JSON](architecture-model.md):
+
+- **map**: the current state.
+- **diff**: what a set of PRs changes (`{prs}` gets their links).
+
+The tool behind them is the project's own: a compiler over spec files, a script, anything that
+writes the contract.
+
+**Builds** (lib/architectures.mjs) run on that host:
+
+- One build at a time per architecture, because a tool may keep worktrees of its own.
+- Up to `timeoutMinutes` (default 15), with the last 8 KB of output kept for the UI.
+- The model is kept in memory and in `<state>/fleet/architectures/<id>/<key>.json` (0600, the
+  newest 40 per architecture), so a restart keeps the last map.
+- Asking for a build (`…/build?ensure=1`) starts one when there is none. It also starts one when
+  the map is more than an hour old, or when a diff was built from other PR heads (`rev`). The old
+  result is served while the new one builds.
+- The config is read from the file on every request, so a Settings save is live at once.
+- `/api/fleet` stamps each host with `architectures: [{ id, name, remotes, map, diff }]` (the
+  repos' GitHub remotes, from `git remote get-url origin`, cached 5 min). The UI uses this to find
+  which host builds a PR's architecture.
+
+**Security.** Like spawn dirs, the list names commands its host runs. Editing it is as powerful as
+spawning, and it relies on the same access control (`web.auth` or the private network). PR refs
+are validated (`owner/repo#n`) and shell-quoted, so a PR can't inject into a command.
+
+**The UI** (web/ui):
+
+- **Architecture screen** (`#/arch[/<host>/<id>]`, the module nav's Architecture when any host has
+  one): each architecture's map, built on its host, in a frame of the viewer page.
+- **Status line**: building (elapsed time), built (when, how long, boxes and relations), failed
+  (the error, plus **Output**), and **Rebuild**.
+- **Code Review → Architecture** (the third view toggle, beside Files and Map): shown when a
+  review's PRs belong to an architecture with a diff command. That is the architecture whose
+  repos' remotes hold the most of them.
+  - A session's review: every entry's PR in that architecture.
+  - A PR review: that PR. **+ N linked** adds the open PRs on the same head branch in the
+    architecture's other repos (one change across repos); **This PR only** goes back. The choice
+    is remembered (`fleet.archLinked`).
+  - The diff is keyed on the PRs' head commits, so a push rebuilds it.
+- **Settings → Architectures**: per host, name, id, repos (each with its remote, or "missing"),
+  central folder, map and diff commands.
+- **Ask Claude**: the frame is same-origin, so the UI reads the viewer's selection through its
+  `window.__map` hook. **Ask about <box>** sends a question with a focus line:
+  `[architecture focus: service "Orders" · id Api.Orders · in Shop › API · repo api · stated in api:arch/orders.plain:12 · on the architecture map of Shop]`
+  It also says where the whole model is (`…/model`).
+  - In a session's review, the question goes to that session.
+  - Elsewhere, a new session starts on the architecture's host (the New session dialog,
+    prefilled).
+
+**The viewer** is a dependency-free module (`canvasData(model)`, `renderPage(data)`), which the
+server imports as is. In the page it loads d3 and elkjs from jsdelivr (pinned) and lays out the
+first view itself. `seedFirstView(data, elk)` lays it out ahead of time for a static export, given
+an ELK instance (the server doesn't use it). Other tools can render it too; see its README.
 
 ## Embed view
 

@@ -127,6 +127,7 @@ const MEMO_FINISH_ROUTE = /^\/api\/memos\/recordings\/([^/]+)\/finish$/;
 const MEMO_ROUTE = /^\/api\/memos\/([^/]+)(\/retry)?$/;
 const NOTES_ROUTE = /^\/api\/hosts\/([^/]+)\/notes\/(tree|search|file|raw)$/;
 const SPAWN_DIRS_ROUTE = /^\/api\/hosts\/([^/]+)\/spawn-dirs$/;
+const ARCH_ROUTE = /^\/api\/hosts\/([^/]+)\/architectures(?:\/([^/]+)\/(build|model|view))?$/;
 const STACKS_ROUTE = /^\/api\/hosts\/([^/]+)\/stacks(\/sync|\/settings)?$/;
 const LOAD_ROUTE = /^\/api\/hosts\/([^/]+)\/load(\/sample|\/override|\/processes|\/restart)?$/;
 const STACK_ROUTE = /^\/api\/hosts\/([^/]+)\/stacks\/([^/]+)(\/spawn|\/rename|\/add|\/remove|\/lead)?$/;
@@ -228,6 +229,7 @@ export const DEFAULT_QUICK_REPLIES = [
  *   briefs      lib/briefs.mjs instance (brief, brief/regenerate; absent → 501)
  *   notes       lib/notes.mjs instance (notes/tree|search|file|raw; absent → 501: web.notes.root unset)
  *   spawnDirs   lib/spawn-dirs.mjs#createSpawnDirsEditor (GET/PUT spawn-dirs; absent → 501)
+ *   architectures lib/architectures.mjs#createArchitectures (…/architectures: settings, builds, the viewer page; absent → 501)
  *   repos       lib/repos.mjs#createRepos (GET/PUT repos, POST repos/sync|service; absent → 501)
  *   jobs        lib/jobs.mjs#createJobs (GET jobs[/:name], POST jobs/:name/run|enabled|retention; absent → 501)
  *   stacks      lib/stacks.mjs#createStacks (…/stacks routes, sibling spawn, sync after kill; absent → 501)
@@ -244,6 +246,12 @@ export const DEFAULT_QUICK_REPLIES = [
  * @returns {(req, url) => Promise<{status, body}>}  throws HttpError / BackendError.
  *   The function carries `.refreshFleet()` and `.stop()` (clears the background refresh).
  */
+/** The viewer before the first build: a blank page that says so (the UI shows the build status above it). */
+function notBuiltPage(id, kind) {
+  const esc = (v) => String(v).replace(/[<&>"]/g, (c) => ({ '<': '&lt;', '&': '&amp;', '>': '&gt;', '"': '&quot;' })[c]);
+  return `<!doctype html><meta charset="utf-8"><title>${esc(id)}</title><style>body{margin:0;display:grid;place-items:center;height:100vh;font:14px system-ui,sans-serif;color:#888;background:transparent}</style><p>No ${kind === 'diff' ? 'diff' : 'map'} of ${esc(id)} built yet.</p>`;
+}
+
 export function createApi({
   config,
   fleet,
@@ -278,6 +286,7 @@ export function createApi({
   queue = null,
   notes = null,
   spawnDirs = null,
+  architectures = null,
   repos = null,
   jobs = null,
   stacks = null,
@@ -332,13 +341,20 @@ export function createApi({
   const notesInfo = () => (notes ? { notes: { name: notes.name ?? null } } : {});
   // …and its session stacks, compact, so a peer can stamp the rows of their members on its side.
   const stacksInfo = () => (stacks ? { stacks: stacks.compact() } : {});
+  // …and its architecture maps (lib/architectures.mjs): ids, names and the repos they span, so the UI
+  // finds the host that builds a PR's architecture diff.
+  const archInfo = async () => {
+    if (!architectures) return {};
+    const list = await architectures.summary();
+    return list.length ? { architectures: list } : {};
+  };
   // …and marks its voice operator's row (`operator: true`), which the UI keeps out of session lists.
   const stampOperator = (host) => (operator ? operator.stamp(host) : host);
 
   // `home`: a `~/…` path from the UI (the embed view's `dir`) is matched against the absolute
   // spawnDirs and session cwds.
   async function buildFleet({ force = false } = {}) {
-    const selfHost = stampOperator({ ...(await fleet.localHost({ force })), ...spawnDirsInfo(), ...loadInfo(), home: os.homedir(), ...notesInfo(), ...stacksInfo() });
+    const selfHost = stampOperator({ ...(await fleet.localHost({ force })), ...spawnDirsInfo(), ...loadInfo(), home: os.homedir(), ...notesInfo(), ...stacksInfo(), ...(await archInfo()) });
     const peerNames = Object.keys(config.peers);
     const peerHosts = await Promise.all(
       peerNames.map((n) => fetchPeerHost(n, config.peers[n], { timeoutMs: peerFleetTimeoutMs })),
@@ -1699,6 +1715,23 @@ export function createApi({
       return r;
     }
 
+    const ar = ARCH_ROUTE.exec(url.pathname);
+    if (ar) {
+      const action = ar[3] ?? null;
+      const allowed = !action ? ['GET', 'PUT'] : action === 'build' ? ['GET', 'POST'] : ['GET'];
+      if (!allowed.includes(req.method)) throw new HttpError('method not allowed', 405);
+      const host = decodeURIComponent(ar[1]);
+      let archId = null;
+      try {
+        archId = ar[2] == null ? null : decodeURIComponent(ar[2]);
+      } catch {
+        throw new HttpError('bad architecture id', 400);
+      }
+      const r = await forHost({ req, url, host, streamResponse: action === 'view', local: () => localArchitectures(req, url, archId, action) });
+      if (!action && req.method === 'PUT' && r.status === 200 && r.body?.saved) await refreshFleet({ wait: true });
+      return r;
+    }
+
     const rp = REPOS_ROUTE.exec(url.pathname);
     if (rp) {
       const action = rp[2] ?? null;
@@ -2189,6 +2222,43 @@ export function createApi({
     }
 
     throw new HttpError('not found', 404);
+  }
+
+  /** Architecture maps (lib/architectures.mjs): settings, builds, the model and the viewer page. */
+  async function localArchitectures(req, url, id, action) {
+    if (!architectures) throw new HttpError('architecture maps are not available on this server', 501);
+    const wrapErr = (err) => {
+      if (err instanceof HttpError) return err;
+      return Object.assign(new HttpError(err.message, err.status ?? 500), err.errors ? { body: { error: err.message, errors: err.errors } } : {});
+    };
+    try {
+      if (!action) {
+        if (req.method === 'PUT') return { status: 200, body: await architectures.put(await readJsonBody(req)) };
+        return { status: 200, body: await architectures.get() };
+      }
+      const q = url.searchParams;
+      const opts = { kind: q.get('kind') ?? 'map', prs: q.getAll('pr'), rev: q.get('rev') || null };
+      if (action === 'build') {
+        if (req.method === 'POST') {
+          const body = await readJsonBody(req);
+          return { status: 200, body: architectures.build(id, { kind: body?.kind ?? 'map', prs: Array.isArray(body?.prs) ? body.prs : [], rev: typeof body?.rev === 'string' ? body.rev : null }) };
+        }
+        return { status: 200, body: architectures.status(id, { ...opts, ensure: q.get('ensure') === '1' }) };
+      }
+      if (action === 'model') {
+        const text = JSON.stringify(architectures.model(id, opts));
+        return { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text), 'cache-control': 'no-store' }, stream: Readable.from([text]) };
+      }
+      // view: the viewer page (its scripts load d3 and elkjs from a CDN, pinned)
+      const html = architectures.page(id, opts) ?? notBuiltPage(id, opts.kind);
+      return {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(html), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+        stream: Readable.from([html]),
+      };
+    } catch (err) {
+      throw wrapErr(err);
+    }
   }
 
   async function localNotes(action, url) {

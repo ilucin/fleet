@@ -1,16 +1,17 @@
 import type { ReactNode } from 'react'
 import { useLocation } from 'wouter'
-import { AudioLinesIcon, InboxIcon, BotIcon, CircleDotIcon, GaugeIcon, GitPullRequestIcon, NotebookPenIcon, SquareCheckBigIcon, NotebookTextIcon, Settings2Icon } from 'lucide-react'
+import { AudioLinesIcon, InboxIcon, BotIcon, CircleDotIcon, GaugeIcon, GitPullRequestIcon, BoxesIcon, NotebookPenIcon, SquareCheckBigIcon, NotebookTextIcon, Settings2Icon } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { useFleet } from '@/hooks/useFleet'
 import { useNotesHosts } from '@/hooks/useNotes'
 import { useSettings } from '@/hooks/useSettings'
 import { scratchpad } from '@/lib/scratchpad'
 import { withHint, type ShortcutAction } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 
-export type ModuleId = 'inbox' | 'scratchpad' | 'memos' | 'operator' | 'prs' | 'tasks' | 'notes' | 'jobs' | 'usage' | 'settings'
+export type ModuleId = 'inbox' | 'scratchpad' | 'memos' | 'operator' | 'prs' | 'tasks' | 'notes' | 'arch' | 'jobs' | 'usage' | 'settings'
 
 export interface Module {
   id: ModuleId
@@ -31,6 +32,8 @@ export interface Module {
  */
 function useModules(): Module[] {
   const notesHosts = useNotesHosts()
+  const { fleet } = useFleet()
+  const hasArch = (fleet?.hosts ?? []).some((h) => h.architectures?.length)
   const settings = useSettings()
   const all: (Module | null)[] = [
     { id: 'inbox', label: 'Inbox', icon: <InboxIcon />, href: '#/inbox', hint: 'inbox', group: 'work' },
@@ -39,6 +42,7 @@ function useModules(): Module[] {
     { id: 'tasks', label: 'Tasks', icon: <SquareCheckBigIcon />, href: '#/tasks', hint: 'tasks', group: 'work' },
     settings.memos ? { id: 'memos', label: 'Voice memos', icon: <CircleDotIcon />, href: '#/memos', hint: 'memos', group: 'work' } : null,
     { id: 'scratchpad', label: 'Scratchpad', icon: <NotebookPenIcon />, run: () => (scratchpad.isOpen() ? scratchpad.hide() : scratchpad.show()), hint: 'scratchpad', group: 'work' },
+    hasArch ? { id: 'arch', label: 'Architecture', icon: <BoxesIcon />, href: '#/arch', group: 'work' } : null,
     notesHosts.length ? { id: 'notes', label: 'Notes', icon: <NotebookTextIcon />, href: '#/notes', hint: 'notes', group: 'work' } : null,
     { id: 'jobs', label: 'Bots', icon: <BotIcon />, href: '#/bots', hint: 'jobs', group: 'work' },
     { id: 'usage', label: 'Usage limits', icon: <GaugeIcon />, href: '#/usage', hint: 'usage', group: 'utility' },

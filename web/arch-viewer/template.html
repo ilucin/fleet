@@ -1,0 +1,2040 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture Map</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script id="elkjs" async src="https://cdn.jsdelivr.net/npm/elkjs@0.12.2/lib/elk.bundled.js"></script>
+<style>
+:root {
+  --canvas: #F7F9FC; --surface: #FFFFFF; --panel: #FFFFFF; --ink: #111111; --ink2: #3C3F58; --muted: #7F82A4; --line: #DFE5F5; --line2: #BABDD8;
+  --accent: #5D2BFF; --accent-soft: #ECE5FF; --accent-ink: #2D00AD; --dot: #DFE5F5;
+  --frame: rgba(93, 43, 255, 0.035); --frame-sys: rgba(93, 43, 255, 0.015);
+  --k-actor: #AC366F; --k-webapp: #AB40FF; --k-service: #5D2BFF; --k-component: #0699EC; --k-datastore: #07B2A8; --k-external: #7F82A4; --k-entity: #006B6B; --k-group: #7F82A4; --k-pack: #3B4FD8; --k-module: #1F86C9; --k-job: #D9541E; --k-queue: #B86300; --k-topic: #C2387F; --k-webhook: #7A4DE0;
+  --e-call: #7F82A4; --e-uses: #A3A6C4; --e-data: #07B2A8; --e-async: #ED5D2D; --e-devtime: #A3A6C4; --e-entity: #07B2A8; --e-enqueue: #D9541E; --e-publish: #C2387F; --e-subscribe: #C2387F; --e-webhook: #7A4DE0; --k-scheduler: #8A6D00;
+  --bad: #E45353; --warn: #B86300; --shadow: rgba(17, 17, 60, 0.08);
+  --d-add: #00AA6C; --d-chg: #E09A00; --d-rem: #E45353; --d-add-soft: #E6F9ED; --d-chg-soft: #FFF6DD; --d-rem-soft: #FAF1ED; --d-chg-ink: #B86300;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --canvas: #0D0E19; --surface: #1A1C2E; --panel: #141526; --ink: #EEF0FF; --ink2: #C9CBE6; --muted: #9295B8; --line: #2C2F48; --line2: #44476A;
+    --accent: #9B7BFF; --accent-soft: #2A2352; --accent-ink: #D5C8FF; --dot: #1E2036;
+    --frame: rgba(155, 123, 255, 0.05); --frame-sys: rgba(155, 123, 255, 0.02);
+    --k-actor: #E07AAE; --k-webapp: #C77DFF; --k-service: #9B7BFF; --k-component: #4CB8F5; --k-datastore: #3FD3C9; --k-external: #9295B8; --k-entity: #3FD3C9; --k-group: #9295B8; --k-pack: #8C9BFF; --k-module: #5CC0F7; --k-job: #FF9466; --k-queue: #FFC14D; --k-topic: #F27DB8; --k-webhook: #B79BFF;
+    --e-call: #8C8FB4; --e-uses: #5E6189; --e-data: #3FD3C9; --e-async: #FF8A5C; --e-devtime: #5E6189; --e-entity: #3FD3C9; --e-enqueue: #FF9466; --e-publish: #F27DB8; --e-subscribe: #F27DB8; --e-webhook: #B79BFF; --k-scheduler: #E8C55A;
+    --bad: #FF6666; --warn: #FFC837; --shadow: rgba(0, 0, 0, 0.35);
+    --d-add: #21D191; --d-chg: #FFC837; --d-rem: #FF6666; --d-add-soft: #10372A; --d-chg-soft: #3A3014; --d-rem-soft: #3D1C1C; --d-chg-ink: #FFC837;
+  }
+}
+:root[data-theme="dark"] {
+  --canvas: #0D0E19; --surface: #1A1C2E; --panel: #141526; --ink: #EEF0FF; --ink2: #C9CBE6; --muted: #9295B8; --line: #2C2F48; --line2: #44476A;
+  --accent: #9B7BFF; --accent-soft: #2A2352; --accent-ink: #D5C8FF; --dot: #1E2036;
+  --frame: rgba(155, 123, 255, 0.05); --frame-sys: rgba(155, 123, 255, 0.02);
+  --k-actor: #E07AAE; --k-webapp: #C77DFF; --k-service: #9B7BFF; --k-component: #4CB8F5; --k-datastore: #3FD3C9; --k-external: #9295B8; --k-entity: #3FD3C9; --k-group: #9295B8; --k-pack: #8C9BFF; --k-module: #5CC0F7; --k-job: #FF9466; --k-queue: #FFC14D; --k-topic: #F27DB8; --k-webhook: #B79BFF;
+  --e-call: #8C8FB4; --e-uses: #5E6189; --e-data: #3FD3C9; --e-async: #FF8A5C; --e-devtime: #5E6189; --e-entity: #3FD3C9; --e-enqueue: #FF9466; --e-publish: #F27DB8; --e-subscribe: #F27DB8; --e-webhook: #B79BFF; --k-scheduler: #E8C55A;
+  --bad: #FF6666; --warn: #FFC837; --shadow: rgba(0, 0, 0, 0.35);
+  --d-add: #21D191; --d-chg: #FFC837; --d-rem: #FF6666; --d-add-soft: #10372A; --d-chg-soft: #3A3014; --d-rem-soft: #3D1C1C; --d-chg-ink: #FFC837;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--canvas); color: var(--ink); font: 14px/1.45 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; }
+a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--accent-soft); color: var(--accent-ink); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+
+.app { display: grid; grid-template-rows: auto 1fr; height: 100%; }
+header { display: flex; align-items: center; gap: 14px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); position: relative; z-index: 5; }
+header::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: linear-gradient(135deg, #AB40FF 0%, #5D2BFF 100%); }
+.brand { display: flex; flex-direction: column; min-width: 0; flex: 0 1 auto; max-width: 38vw; overflow: hidden; }
+.brand b { font-size: 15px; letter-spacing: -0.2px; white-space: nowrap; }
+.brand span { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seg { display: flex; background: var(--canvas); border: 1px solid var(--line); border-radius: 10px; padding: 3px; gap: 2px; }
+.seg button { border: 0; background: transparent; padding: 5px 11px; border-radius: 7px; cursor: pointer; color: var(--ink2); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.seg button:hover { color: var(--ink); }
+.seg button[aria-pressed="true"] { background: var(--surface); color: var(--accent); box-shadow: 0 1px 3px var(--shadow); }
+.spacer { flex: 1; }
+.search { position: relative; }
+.search input { width: 220px; padding: 7px 10px 7px 30px; border-radius: 9px; border: 1px solid var(--line); background: var(--canvas); color: var(--ink); font: inherit; font-size: 13px; outline: none; }
+.search input:focus { border-color: var(--accent); }
+.search svg { position: absolute; left: 9px; top: 9px; color: var(--muted); }
+.search ul { position: absolute; top: 38px; right: 0; width: 360px; list-style: none; margin: 0; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px var(--shadow); display: none; max-height: 360px; overflow: auto; }
+.search ul.open { display: block; }
+.search li { padding: 6px 8px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.search li small { color: var(--muted); }
+.search li.on { background: var(--accent-soft); }
+.iconbtn { border: 1px solid var(--line); background: var(--surface); width: 34px; height: 34px; border-radius: 9px; cursor: pointer; display: grid; place-items: center; color: var(--ink2); }
+.iconbtn:hover { color: var(--accent); border-color: var(--accent); }
+.live { font-size: 12px; color: var(--muted); display: none; align-items: center; gap: 6px; white-space: nowrap; }
+.live i { width: 8px; height: 8px; border-radius: 50%; background: var(--line2); display: inline-block; }
+.live.on i { background: #21D191; box-shadow: 0 0 0 3px rgba(33, 209, 145, .2); }
+
+main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
+#stage { position: relative; overflow: hidden; min-height: 0; }
+#cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+#cv.grabbing { cursor: grabbing; } #cv.pointer { cursor: pointer; }
+aside { border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 18px 20px 28px; min-height: 0; }
+
+.nav { position: absolute; left: 16px; top: 16px; bottom: 16px; width: 248px; display: flex; flex-direction: column; gap: 10px; pointer-events: none; z-index: 2; }
+.card { pointer-events: auto; background: color-mix(in srgb, var(--panel) 94%, transparent); border: 1px solid var(--line); border-radius: 12px; padding: 8px; box-shadow: 0 4px 14px var(--shadow); backdrop-filter: blur(6px); min-height: 0; }
+.card > small, .rail small { display: flex; align-items: center; justify-content: space-between; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 2px 4px 6px; font-weight: 700; }
+.card small button { all: unset; cursor: pointer; color: var(--accent); letter-spacing: 0; text-transform: none; font-weight: 600; font-size: 11.5px; }
+.rail { display: flex; flex-direction: column; flex: 0 1 auto; }
+.depth { display: flex; gap: 2px; background: var(--canvas); border: 1px solid var(--line); border-radius: 9px; padding: 2px; margin-bottom: 8px; }
+.depth button { flex: 1; border: 0; background: transparent; padding: 4px 2px; border-radius: 7px; cursor: pointer; font-size: 12px; font-weight: 600; color: var(--ink2); white-space: nowrap; }
+.depth button:hover { color: var(--accent); }
+.depth button.on { background: var(--surface); color: var(--accent); box-shadow: 0 1px 3px var(--shadow); }
+.tree { overflow: auto; min-height: 60px; font-size: 12.5px; margin: 0 -4px; padding: 0 4px; }
+.tree div { display: flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: 6px; cursor: pointer; color: var(--ink2); white-space: nowrap; }
+.tree div:hover { background: var(--accent-soft); }
+.tree div.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+.tree div.grp span.t { text-transform: uppercase; font-size: 10.5px; letter-spacing: .05em; font-weight: 700; color: var(--muted); }
+.tree div.on.grp span.t { color: var(--accent-ink); }
+.tree i.c { flex: none; width: 14px; height: 14px; display: grid; place-items: center; font-style: normal; color: var(--muted); font-size: 9px; border-radius: 4px; }
+.tree i.c:hover { background: var(--line); color: var(--ink); }
+.tree i.k { flex: none; width: 7px; height: 7px; border-radius: 2px; }
+.tree span.t { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tree span.n { margin-left: auto; color: var(--muted); font-size: 11px; padding-left: 6px; }
+.edgecard { flex: none; }
+.ek { display: grid; grid-template-columns: 1fr 1fr; gap: 1px 6px; }
+.ek button { all: unset; display: flex; align-items: center; gap: 6px; padding: 3px 5px; border-radius: 6px; cursor: pointer; font-size: 12px; color: var(--ink2); white-space: nowrap; }
+.ek button:hover { background: var(--accent-soft); }
+.ek button.off { color: var(--muted); opacity: .55; }
+.ek button.off .ln { border-color: var(--line2) !important; }
+.ek button b { margin-left: auto; font-weight: 400; color: var(--muted); font-size: 11px; }
+.ek button[disabled] { display: none; }
+.scope { margin-top: 8px; }
+.scope + p { margin: 6px 4px 0; font-size: 11.5px; color: var(--muted); }
+.zoombar { position: absolute; right: 16px; bottom: 16px; display: flex; gap: 6px; }
+#mini { position: absolute; right: 16px; bottom: 60px; width: 200px; height: 130px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--panel) 92%, transparent); box-shadow: 0 4px 14px var(--shadow); cursor: crosshair; display: none; }
+#tip { position: absolute; pointer-events: none; max-width: 360px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; font-size: 12.5px; box-shadow: 0 8px 24px var(--shadow); display: none; z-index: 4; }
+#tip b { display: block; font-size: 13px; }
+#tip .m { color: var(--muted); font-size: 11.5px; }
+#tip ul { margin: 4px 0 0; padding-left: 16px; }
+#errors { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); max-width: min(720px, calc(100% - 32px)); background: var(--panel); border: 1.5px solid var(--bad); border-radius: 12px; padding: 10px 14px; box-shadow: 0 8px 24px var(--shadow); display: none; z-index: 6; font-size: 13px; }
+#errors b { color: var(--bad); }
+#errors pre { margin: 6px 0 0; white-space: pre-wrap; font: 12px ui-monospace, Menlo, monospace; max-height: 220px; overflow: auto; }
+#loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
+#crumbs { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); display: none; align-items: center; gap: 2px; max-width: calc(100% - 380px); background: color-mix(in srgb, var(--panel) 94%, transparent); border: 1px solid var(--line); border-radius: 12px; padding: 4px 6px; box-shadow: 0 4px 14px var(--shadow); backdrop-filter: blur(6px); font-size: 13px; z-index: 3; white-space: nowrap; overflow: hidden; }
+#crumbs.on { display: flex; }
+#crumbs button { border: 0; background: transparent; padding: 4px 8px; border-radius: 7px; cursor: pointer; color: var(--ink2); font-weight: 600; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+#crumbs button:hover { background: var(--accent-soft); color: var(--accent); }
+#crumbs button.cur { color: var(--ink); cursor: default; background: transparent; }
+#crumbs span { color: var(--muted); }
+#crumbs .x { margin-left: 4px; color: var(--muted); font-weight: 400; }
+#busy { position: absolute; right: 16px; top: 16px; font-size: 12px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; display: none; }
+.rail label { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); padding: 6px 4px 0; border-top: 1px solid var(--line); margin-top: 6px; cursor: pointer; user-select: none; }
+.rail label input { accent-color: var(--accent); margin: 0; }
+.search li span { min-width: 0; overflow: hidden; } .search li span em { display: block; font-style: normal; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acts { display: flex; gap: 6px; margin: 12px 0 0; flex-wrap: wrap; }
+.acts button { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 5px 11px; cursor: pointer; font-weight: 600; font-size: 12.5px; color: var(--ink2); }
+.acts button:hover { border-color: var(--accent); color: var(--accent); }
+
+/* panel */
+.kicker { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 700; display: flex; align-items: center; gap: 6px; }
+.kicker i { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
+aside h2 { font-size: 20px; letter-spacing: -0.4px; line-height: 1.25; margin: 4px 0 6px; }
+aside h3 { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 22px 0 8px; font-weight: 700; }
+aside p { margin: 6px 0; color: var(--ink2); }
+.crumbs { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px; }
+.crumbs a { color: var(--muted); } .crumbs a:hover { color: var(--accent); }
+dl.facts { display: grid; grid-template-columns: 86px 1fr; gap: 5px 10px; margin: 12px 0 0; font-size: 13px; }
+dl.facts dt { color: var(--muted); } dl.facts dd { margin: 0; overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--line); background: var(--surface); padding: 3px 9px; border-radius: 999px; font-size: 12.5px; cursor: pointer; color: var(--ink2); }
+.chip:hover { border-color: var(--accent); color: var(--accent); }
+.nb { border: 1px solid var(--line); border-radius: 12px; margin: 0 0 10px; overflow: hidden; background: var(--surface); }
+.nb > header { all: unset; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--canvas); border-bottom: 1px solid var(--line); font-weight: 600; font-size: 13px; cursor: pointer; }
+.nb > header:hover { color: var(--accent); }
+.nb > header small { color: var(--muted); font-weight: 400; margin-left: auto; }
+.rel { padding: 9px 12px; border-top: 1px solid var(--line); font-size: 13px; }
+.rel:first-of-type { border-top: 0; }
+.rel .t { font-weight: 600; color: var(--ink); }
+.rel .d { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.rel .c { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 5px; }
+.dir { color: var(--accent); font-weight: 700; margin-right: 4px; }
+.tag { display: inline-block; font-size: 11px; padding: 0 7px; border-radius: 10px; border: 1px solid currentColor; margin-left: 4px; font-weight: 600; }
+.tag.undeclared { color: var(--bad); } .tag.nocontract { color: var(--warn); }
+.legend { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; font-size: 12.5px; color: var(--ink2); }
+.legend span { display: flex; align-items: center; gap: 8px; }
+.sw { width: 14px; height: 14px; border-radius: 4px; border: 1.5px solid; flex: none; }
+.ln { width: 24px; height: 0; border-top: 2px solid; flex: none; }
+ul.help { padding-left: 18px; margin: 6px 0; color: var(--ink2); } ul.help li { margin: 4px 0; }
+kbd { font: 11px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--surface); }
+.flows { display: flex; flex-direction: column; gap: 6px; }
+.flowpick { text-align: left; border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 9px 12px; cursor: pointer; }
+.flowpick[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.flowpick b { display: block; font-size: 13px; } .flowpick small { color: var(--muted); }
+.player { display: flex; gap: 6px; align-items: center; margin: 12px 0 4px; }
+.player button { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 5px 10px; cursor: pointer; font-weight: 600; font-size: 13px; }
+.player button:hover { border-color: var(--accent); color: var(--accent); }
+.player .n { margin-left: auto; color: var(--muted); font-size: 12.5px; }
+ol.steps { list-style: none; padding: 0; margin: 8px 0; counter-reset: s; }
+ol.steps li { position: relative; padding: 8px 10px 8px 38px; border-radius: 10px; cursor: pointer; color: var(--ink2); font-size: 13px; }
+ol.steps li::before { counter-increment: s; content: counter(s); position: absolute; left: 8px; top: 8px; width: 21px; height: 21px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; background: var(--canvas); border: 1px solid var(--line); color: var(--muted); }
+ol.steps li:hover { background: var(--canvas); }
+ol.steps li.on { background: var(--accent-soft); color: var(--ink); }
+ol.steps li.on::before { background: var(--accent); color: #fff; border-color: var(--accent); }
+ol.steps li.done::before { color: var(--accent); border-color: var(--accent); }
+ol.steps .who { font-size: 11.5px; color: var(--muted); display: block; }
+ol.steps li.on .more { display: block; }
+ol.steps .more { display: none; margin-top: 6px; font-size: 12px; }
+
+/* diff mode */
+.op { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 5px; font: 700 11.5px/1 ui-monospace, Menlo, monospace; flex: none; }
+.op.added { background: var(--d-add-soft); color: var(--d-add); border: 1px solid var(--d-add); }
+.op.changed { background: var(--d-chg-soft); color: var(--d-chg-ink); border: 1px solid var(--d-chg); }
+.op.removed { background: var(--d-rem-soft); color: var(--d-rem); border: 1px solid var(--d-rem); }
+.pill { display: inline-block; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 1px 7px; border-radius: 999px; margin-left: 6px; vertical-align: 1px; }
+.pill.added { background: var(--d-add-soft); color: var(--d-add); } .pill.changed { background: var(--d-chg-soft); color: var(--d-chg-ink); } .pill.removed { background: var(--d-rem-soft); color: var(--d-rem); }
+.counts { display: flex; gap: 14px; font-size: 13px; margin: 8px 0 4px; } .counts b { font-size: 18px; margin-right: 3px; }
+.counts .added b { color: var(--d-add); } .counts .changed b { color: var(--d-chg-ink); } .counts .removed b { color: var(--d-rem); }
+.prs { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 4px; }
+.prs a { display: block; border: 1px solid var(--line); border-radius: 10px; padding: 7px 11px; background: var(--surface); color: var(--ink); font-size: 13px; }
+.prs a:hover { border-color: var(--accent); text-decoration: none; } .prs a small { display: block; color: var(--muted); font-size: 11.5px; }
+.chg { display: flex; gap: 9px; padding: 8px 12px; border-top: 1px solid var(--line); font-size: 13px; cursor: pointer; }
+.chg:first-of-type { border-top: 0; } .chg:hover { background: var(--canvas); }
+.chg .body { min-width: 0; flex: 1; } .chg .t { font-weight: 600; color: var(--ink); overflow-wrap: anywhere; } .chg .d { color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.chg .k { color: var(--muted); font-weight: 400; font-size: 11.5px; margin-right: 4px; }
+.files { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.files a { font: 11px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; background: var(--canvas); color: var(--ink2); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files a:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+.files a.src { color: var(--accent); }
+.fchg { margin: 10px 0 0; font-size: 12.5px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.fchg div { padding: 6px 10px; border-top: 1px solid var(--line); } .fchg div:first-child { border-top: 0; }
+.fchg i { font-style: normal; color: var(--muted); display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; font-weight: 700; }
+.fchg del { color: var(--d-rem); text-decoration: line-through; display: block; } .fchg ins { color: var(--d-add); text-decoration: none; display: block; }
+.toggle { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink2); cursor: pointer; margin: 10px 0 0; user-select: none; }
+.toggle input { accent-color: var(--accent); }
+.back { font-size: 12.5px; display: inline-block; margin-bottom: 8px; }
+ol.steps li.s-added::before { background: var(--d-add); border-color: var(--d-add); color: #fff; }
+ol.steps li.s-changed::before { background: var(--d-chg); border-color: var(--d-chg); color: #111; }
+ol.steps li.s-removed { text-decoration: line-through; color: var(--muted); cursor: default; }
+ol.steps li.s-removed::before { content: "−"; counter-increment: none; background: var(--d-rem-soft); border-color: var(--d-rem); color: var(--d-rem); }
+ol.steps .was { display: block; font-size: 11.5px; color: var(--muted); text-decoration: line-through; }
+.flowpick .pill { float: right; }
+
+@media (max-width: 900px) {
+  main { grid-template-columns: 1fr; grid-template-rows: 1fr 42vh; }
+  aside { border-left: 0; border-top: 1px solid var(--line); padding: 14px 16px 24px; }
+  .search input { width: 140px; }
+  .brand span { display: none; }
+  header { flex-wrap: wrap; gap: 8px; padding: 10px 16px; }
+  .seg { order: 3; width: 100%; overflow-x: auto; }
+  .nav { width: auto; right: 8px; left: 8px; top: 8px; bottom: auto; }
+  .rail small, .rail label, .tree, .edgecard, #mini { display: none !important; }
+  .depth { margin: 0; }
+  #crumbs { max-width: calc(100% - 16px); top: 52px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand"><b id="brandT">Architecture map</b><span id="brandS"></span></div>
+    <div class="seg" id="persp" role="tablist">
+      <button data-p="structure" aria-pressed="true">Structure</button>
+      <button data-p="data">Data flow</button>
+      <button data-p="entities">Entities</button>
+      <button data-p="flows">Use cases</button>
+    </div>
+    <div class="spacer"></div>
+    <span class="live" id="live"><i></i><span>live</span></span>
+    <div class="search">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="q" placeholder="Find a box  ( / )" autocomplete="off" spellcheck="false">
+      <ul id="qres"></ul>
+    </div>
+    <button class="iconbtn" id="theme" title="Theme: auto / light / dark" aria-label="Toggle theme">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    </button>
+  </header>
+  <main>
+    <div id="stage">
+      <canvas id="cv"></canvas>
+      <div id="loading">Loading the model…</div>
+      <div class="nav">
+        <div class="card rail" id="rail">
+          <small>Show</small>
+          <div class="depth" id="depth"></div>
+          <small>Outline <button id="collapse" title="Close every box">collapse</button></small>
+          <div class="tree" id="tree"></div>
+          <label title="Zooming into a box opens it; zooming far out closes it again"><input type="checkbox" id="autobox" checked> open boxes on zoom</label>
+        </div>
+        <div class="card edgecard" id="edgecard">
+          <small>Edges <button id="ekall">show all</button></small>
+          <div class="ek" id="ek"></div>
+          <div class="depth scope" id="scope"><button data-scope="all">All</button><button data-scope="focus" title="Only the edges of the selected box (or the one under the pointer)">Selection only</button></div>
+          <p id="scopehint"></p>
+        </div>
+      </div>
+      <div id="crumbs"></div>
+      <div id="busy">Laying out…</div>
+      <canvas id="mini" title="Overview: click or drag to move there"></canvas>
+      <div class="zoombar">
+        <button class="iconbtn" id="zin" title="Zoom in (+)" aria-label="Zoom in">+</button>
+        <button class="iconbtn" id="zout" title="Zoom out (−)" aria-label="Zoom out">−</button>
+        <button class="iconbtn" id="zfit" title="Fit everything (F)" aria-label="Fit">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+        </button>
+      </div>
+      <div id="tip"></div>
+      <div id="errors"></div>
+    </div>
+    <aside id="panel"></aside>
+  </main>
+</div>
+<script>
+'use strict';
+const LIVE = /*__LIVE__*/false;
+let D = /*__DATA__*/null;
+
+// ---------- small utils ----------
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c]);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+const store = {
+  get(k) { try { return window.localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { window.localStorage.setItem(k, v); } catch { /* storage unavailable: per-session only */ } },
+};
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const DUR = reduceMotion ? 0 : 750;
+
+// ---------- layout (layout.js, inlined by render()) ----------
+/*__LAYOUT__*/
+
+// ---------- constants ----------
+const KIND_LABEL = {actor: 'person', webapp: 'web app', service: 'service', component: 'component', datastore: 'data store', external: 'external system', entity: 'entity', group: 'group', system: 'system',
+  pack: 'pack', module: 'module', job: 'job', queue: 'queue', topic: 'pub/sub topic', webhook: 'webhook', scheduler: 'scheduler'};
+const PLURAL = {component: 'components', datastore: 'stores', service: 'services', webapp: 'web apps', entity: 'entities', external: 'externals', actor: 'people', group: 'groups',
+  pack: 'packs', module: 'modules', job: 'jobs', queue: 'queues', topic: 'topics', webhook: 'webhooks', system: 'systems', scheduler: 'schedulers'};
+const plural = (k, v) => (v === 1 ? KIND_LABEL[k] || k : PLURAL[k] || `${k}s`);
+const EDGE_RANK = {call: 9, webhook: 8, uses: 7, data: 6, enqueue: 5, publish: 4, subscribe: 3, async: 2, devtime: 1};
+const FLOWISH = new Set(['data', 'async', 'enqueue', 'publish', 'subscribe', 'webhook']); // what the data-flow perspective shows
+const OP_SYM = {added: '+', changed: '~', removed: '−'};
+// the edge kinds the filter offers, in the order it lists them
+const EDGE_KINDS = [['call', 'calls'], ['uses', 'uses'], ['data', 'stores in'], ['enqueue', 'enqueues'], ['publish', 'publishes'], ['subscribe', 'subscribes'],
+  ['webhook', 'webhooks'], ['async', 'traces'], ['devtime', 'dev time'], ['entity', 'entity links']];
+const ekind = (e) => (e.layer === 'entity' ? 'entity' : e.kind);
+const OP_WORD = {added: 'new', changed: 'changed', removed: 'removed'};
+const TWEEN_MS = reduceMotion ? 0 : 560;
+
+// ---------- model index ----------
+let M = null; // {byId, nodes (preorder), edges, flows, root, levels}
+function indexData(data) {
+  const byId = new Map(data.nodes.map((n) => [n.id, {...n}]));
+  const root = byId.get('__root');
+  const pre = [];
+  const visit = (n, anc) => {
+    n.anc = anc; // ancestors top-down, root excluded
+    pre.push(n);
+    for (const c of n.children) visit(byId.get(c), n === root ? [] : [...anc, n]);
+  };
+  visit(root, []);
+  for (let i = pre.length - 1; i >= 0; i--) { const n = pre[i]; n.total = n.children.reduce((s, c) => s + 1 + byId.get(c).total, 0); }
+  for (const n of pre) {
+    const counts = {};
+    for (const c of n.children) { const k = byId.get(c).kind; counts[k] = (counts[k] || 0) + 1; }
+    n.summary = Object.entries(counts).map(([k, v]) => `${v} ${plural(k, v)}`).join(' · ');
+    if (n.total > n.children.length) n.summary += ` · ${n.total} inside`;
+    n.meta = n.kind === 'entity' ? [].concat(n.table ?? []).join(', ') : [KIND_LABEL[n.kind] || n.kind, n.tech].filter(Boolean).join(' · ');
+    n.fa = 1; // animated focus alpha
+  }
+  const edges = data.edges.map((e) => ({...e, contracts: (e.contract && e.contract !== 'none' ? e.contract.split(',').map((c) => c.trim()) : [])}));
+  const flows = data.flows.map((f) => ({...f, steps: f.steps.map((s) => ({...s}))}));
+  // diff mode (architecture/diff.mjs): which boxes and edges the change touches, and what each closed box hides
+  const diff = data.diff ? {changes: data.diff.changes, inChange: new Set()} : null;
+  if (diff) {
+    const touch = (n) => { if (!n) return; diff.inChange.add(n); n.anc.forEach((a) => diff.inChange.add(a)); };
+    for (const n of pre) {
+      n.dd = {added: 0, changed: 0, removed: 0}; // changes in the subtree, the box itself excluded
+      if (n.diff) touch(n);
+    }
+    for (const n of pre) if (n.diff) for (const a of n.anc) a.dd[n.diff]++;
+    for (const e of edges) if (e.diff) { touch(byId.get(e.source)); touch(byId.get(e.target)); }
+    for (const n of pre) n.ddTotal = n.dd.added + n.dd.changed + n.dd.removed;
+  }
+  // the depths "Show" offers: domains closed; the landscape's groups open (services); every service open as well
+  const groupsOpen = pre.filter((n) => n !== root && isFrameKind(n.kind) && !n.lvl && n.children.length).map((n) => n.id);
+  const servicesOpen = pre.filter((n) => n.lvl === 1 && n.children.length && !isFrameKind(n.kind)).map((n) => n.id);
+  const levels = [
+    {name: 'Domains', title: 'The system by domain: every group closed', open: new Set()},
+    {name: 'Services', title: 'Every service, store and external system, closed', open: new Set(groupsOpen)},
+    {name: 'Inside', title: 'Every service open one level: its packs, components and domains', open: new Set([...groupsOpen, ...servicesOpen])},
+  ];
+  return {byId, root, pre, edges, flows, levels, diff, font: data.font, contracts: data.contracts};
+}
+const N = (id) => M.byId.get(id);
+const isAnc = (a, b) => b.anc.includes(a);
+const inSub = (r, n) => n === r || isAnc(r, n);
+
+// ---------- state ----------
+// open: the boxes the user opened; drill: the box that fills the canvas (null: the whole map)
+const S = {persp: 'structure', sel: null, hover: null, flowId: null, step: 0, playing: null, hl: true, open: new Set(), drill: null, auto: true,
+  hideKinds: new Set(), scope: 'all'}; // the edge filter: kinds switched off, and all edges or the selection's only
+let T = d3.zoomIdentity;
+let W = 0, H = 0, DPR = 1;
+let P = {}; // palette
+let frame = null; // per-frame computed geometry (bundles, label rects) for hit tests
+let L = null; // the layout on screen (the target one while a tween runs): {key, rect, route, open: Set, ctx: Set, size, drill}
+let tween = null; // {from, to, t0, p, cam}
+let edgeIn = 1; // edges fade back in after a relayout
+let userZoom = false;
+
+const cv = $('#cv');
+const ctx = cv.getContext('2d');
+const zoom = d3.zoom().scaleExtent([0.03, 5])
+  .on('zoom', (ev) => { T = ev.transform; if (ev.sourceEvent) { userZoom = true; if (tween) tween.cam = null; } kick(); })
+  .on('end', () => { if (userZoom) { userZoom = false; autoLOD(); } })
+  .filter((ev) => (!ev.ctrlKey || ev.type === 'wheel') && !ev.button && ev.type !== 'dblclick');
+const sel = d3.select(cv).call(zoom);
+const setT = (t) => { T = t; cv.__zoom = t; }; // moves the camera without zoom events
+
+function readPalette() {
+  const cs = getComputedStyle(document.documentElement);
+  const v = (n) => cs.getPropertyValue(n).trim();
+  P = {};
+  for (const n of ['canvas', 'surface', 'ink', 'ink2', 'muted', 'line', 'line2', 'accent', 'accent-soft', 'dot', 'frame', 'frame-sys', 'shadow', 'bad']) P[n] = v(`--${n}`);
+  P.kind = {};
+  for (const k of ['actor', 'webapp', 'service', 'component', 'datastore', 'external', 'entity', 'group', 'pack', 'module', 'job', 'queue', 'topic', 'webhook', 'scheduler']) P.kind[k] = v(`--k-${k}`);
+  P.kind = new Proxy(P.kind, {get: (o, k) => o[k] || o.component}); // a kind the grammar adds later draws as a component
+  P.kind.system = P.muted;
+  P.edge = {};
+  for (const k of ['call', 'uses', 'data', 'async', 'devtime', 'entity', 'enqueue', 'publish', 'subscribe', 'webhook']) P.edge[k] = v(`--e-${k}`);
+  P.dark = parseInt(P.canvas.slice(1, 3), 16) < 80;
+  P.d = {added: v('--d-add'), changed: v('--d-chg'), removed: v('--d-rem')};
+  P.dsoft = {added: v('--d-add-soft'), changed: v('--d-chg-soft'), removed: v('--d-rem-soft')};
+  P.dink = {added: v('--d-add'), changed: v('--d-chg-ink'), removed: v('--d-rem')};
+}
+const rgba = (hex, a) => {
+  if (!hex || hex[0] !== '#') return hex;
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+};
+
+// ---------- perspectives ----------
+// the edges a perspective shows, before the kind filter
+function perspAll() {
+  const E = M.edges;
+  if (S.persp === 'entities') return E.filter((e) => e.layer === 'entity');
+  if (S.persp === 'data')
+    return E.filter((e) => (e.layer === 'rel' && (FLOWISH.has(e.kind) || N(e.target)?.kind === 'datastore' || N(e.target)?.kind === 'queue')) || (e.layer === 'entity' && e.kind === 'mirrors'));
+  return E.filter((e) => e.layer === 'rel');
+}
+const perspEdges = () => (S.hideKinds.size ? perspAll().filter((e) => !S.hideKinds.has(ekind(e))) : perspAll());
+function relevantSet(edges) {
+  // boxes a perspective is about; the rest are dimmed
+  if (S.persp === 'structure' || S.persp === 'flows') return null;
+  const set = new Set();
+  const mark = (n) => { set.add(n); n.anc.forEach((a) => set.add(a)); };
+  for (const e of edges) { mark(N(e.source)); mark(N(e.target)); }
+  for (const n of M.pre) if (n.kind === 'datastore' || n.kind === 'entity') { mark(n); n.children.forEach((c) => set.add(N(c))); }
+  return set;
+}
+
+// ---------- geometry ----------
+const R = (a) => (a ? {x: a[0], y: a[1], w: a[2], h: a[3]} : null);
+// where a box that is not in layout `lay` sits there: inside its nearest ancestor that is, at the same relative place
+// (children grow out of the box that opens, and shrink back into the box that closes)
+function mapped(n, lay, other) {
+  const b = other.rect[n.id];
+  for (let i = n.anc.length - 1; i >= 0; i--) {
+    const a = n.anc[i], ra = lay.rect[a.id], rb = other.rect[a.id];
+    if (ra && rb) {
+      const sx = ra[2] / rb[2], sy = ra[3] / rb[3];
+      return {x: ra[0] + (b[0] - rb[0]) * sx, y: ra[1] + (b[1] - rb[1]) * sy, w: b[2] * sx, h: b[3] * sy};
+    }
+  }
+  return R(b);
+}
+function rectOf(n) {
+  if (!L) return null;
+  if (!tween) return R(L.rect[n.id]);
+  const {from, to, p} = tween;
+  const a = from.rect[n.id] ? R(from.rect[n.id]) : to.rect[n.id] ? mapped(n, from, to) : null;
+  const b = to.rect[n.id] ? R(to.rect[n.id]) : a && from.rect[n.id] ? mapped(n, to, from) : null;
+  if (!a || !b) return null;
+  return {x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p, w: a.w + (b.w - a.w) * p, h: a.h + (b.h - a.h) * p};
+}
+const toS = (r) => ({x: r.x * T.k + T.x, y: r.y * T.k + T.y, w: r.w * T.k, h: r.h * T.k});
+const inside = (p, r) => p[0] >= r.x - 0.01 && p[0] <= r.x + r.w + 0.01 && p[1] >= r.y - 0.01 && p[1] <= r.y + r.h + 0.01;
+const center = (r) => [r.x + r.w / 2, r.y + r.h / 2];
+const overlap = (a, b, m = 2) => a.x < b.x + b.w + m && b.x < a.x + a.w + m && a.y < b.y + b.h + m && b.y < a.y + a.h + m;
+const fontOf = (n) => M.font[Math.min(n.lvl, M.font.length - 1)];
+const isOpenIn = (lay, n) => lay.open.has(n.id);
+
+// the box an element is drawn as in the layout on screen: its outermost closed ancestor, or itself; null when hidden
+function rep(n) {
+  if (!L || !n) return null;
+  for (const x of n.anc) { if (L.ctx.has(x.id)) return x; if (L.rect[x.id] && !L.open.has(x.id)) return x; }
+  return L.rect[n.id] ? n : null;
+}
+// the boxes to open so that n shows (all its ancestors), and whether the drill has to go
+function reveal(n, {self = false} = {}) {
+  for (const a of n.anc) S.open.add(a.id);
+  if (self && n.children.length) S.open.add(n.id);
+  if (S.drill && !inSub(N(S.drill), n)) S.drill = null;
+}
+
+// crossings of segment p-q with the border of rect r, as parameters in [0,1]
+function hits(p, q, r) {
+  const out = [];
+  const dx = q[0] - p[0], dy = q[1] - p[1];
+  const test = (t, other, lo, hi) => { if (t >= -1e-4 && t <= 1 + 1e-4 && other >= lo - 0.05 && other <= hi + 0.05) out.push(clamp(t, 0, 1)); };
+  if (dx) { for (const x of [r.x, r.x + r.w]) { const t = (x - p[0]) / dx; test(t, p[1] + t * dy, r.y, r.y + r.h); } }
+  if (dy) { for (const y of [r.y, r.y + r.h]) { const t = (y - p[1]) / dy; test(t, p[0] + t * dx, r.x, r.x + r.w); } }
+  return out;
+}
+// The part of a route between where it last leaves box A and where it first enters box B.
+function clipRoute(pts, A, B) {
+  pts = pts.slice();
+  if (!inside(pts[0], A)) pts.unshift(center(A));
+  if (!inside(pts[pts.length - 1], B)) pts.push(center(B));
+  let uA = -1;
+  for (let i = 0; i < pts.length - 1; i++) for (const t of hits(pts[i], pts[i + 1], A)) uA = Math.max(uA, i + t);
+  if (uA < 0) return null;
+  let uB = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) for (const t of hits(pts[i], pts[i + 1], B)) if (i + t > uA + 1e-6) uB = Math.min(uB, i + t);
+  if (!isFinite(uB)) return null;
+  const at = (u) => { const i = Math.min(Math.floor(u), pts.length - 2), t = u - i; return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t]; };
+  const out = [at(uA)];
+  for (let i = Math.floor(uA) + 1; i <= Math.floor(uB) && i < pts.length; i++) if (i > uA && i < uB) out.push(pts[i]);
+  out.push(at(uB));
+  return out;
+}
+const straight = (A, B) => clipRoute([center(A), center(B)], A, B);
+// a smooth S-curve between two boxes, for flow steps no single route draws
+function curve(A, B) {
+  const [ax, ay] = center(A), [bx, by] = center(B);
+  const horiz = Math.abs(bx - ax) >= Math.abs(by - ay);
+  const c1 = horiz ? [ax + (bx - ax) * 0.5, ay] : [ax, ay + (by - ay) * 0.5];
+  const c2 = horiz ? [bx - (bx - ax) * 0.5, by] : [bx, by - (by - ay) * 0.5];
+  const pts = [];
+  for (let i = 0; i <= 24; i++) {
+    const t = i / 24, u = 1 - t;
+    pts.push([u * u * u * ax + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t * t * t * bx, u * u * u * ay + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t * t * t * by]);
+  }
+  return clipRoute(pts, A, B) || straight(A, B);
+}
+
+// the route of the bundle between boxes a and b in the layout on screen, oriented a -> b
+function routeBetween(a, b) {
+  const A = rectOf(a), B = rectOf(b);
+  if (!A || !B) return null;
+  const r = !tween && L.route[a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`];
+  const pts = r && r.pts ? (r.from === a.id ? r.pts : r.pts.slice().reverse()) : null;
+  return (pts && clipRoute(pts, A, B)) || curve(A, B);
+}
+
+// screen polyline helpers
+const len = (pts) => pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) : 0), 0);
+function pointAt(pts, f) {
+  let L = len(pts) * f;
+  for (let i = 1; i < pts.length; i++) {
+    const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    if (L <= d || i === pts.length - 1) { const t = d ? clamp(L / d, 0, 1) : 0; return [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t]; }
+    L -= d;
+  }
+  return pts[0];
+}
+function distToPath(p, pts) {
+  let best = Infinity;
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    const t = l2 ? clamp(((p[0] - ax) * dx + (p[1] - ay) * dy) / l2, 0, 1) : 0;
+    best = Math.min(best, Math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy));
+  }
+  return best;
+}
+
+// ---------- drawing primitives ----------
+const FONT_STACK = 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
+const setFont = (px, weight = 600) => (ctx.font = `${weight} ${px}px ${FONT_STACK}`);
+function fitText(s, maxW) {
+  if (ctx.measureText(s).width <= maxW) return s;
+  let lo = 0, hi = s.length;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (ctx.measureText(s.slice(0, m) + '…').width <= maxW) lo = m; else hi = m - 1; }
+  return lo >= 3 ? s.slice(0, lo) + '…' : '';
+}
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2)); }
+function polyPath(pts, radius = 10) {
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = pts[i - 1], b = pts[i], c = pts[i + 1];
+    const r = Math.min(radius, Math.hypot(b[0] - a[0], b[1] - a[1]) / 2, Math.hypot(c[0] - b[0], c[1] - b[1]) / 2);
+    ctx.arcTo(b[0], b[1], c[0], c[1], r);
+  }
+  ctx.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+}
+function arrow(pts, size, color, atStart = false) {
+  const n = pts.length;
+  const [p, q] = atStart ? [pts[1], pts[0]] : [pts[n - 2], pts[n - 1]];
+  const a = Math.atan2(q[1] - p[1], q[0] - p[0]);
+  ctx.beginPath();
+  ctx.moveTo(q[0], q[1]);
+  ctx.lineTo(q[0] - size * Math.cos(a - 0.42), q[1] - size * Math.sin(a - 0.42));
+  ctx.lineTo(q[0] - size * Math.cos(a + 0.42), q[1] - size * Math.sin(a + 0.42));
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+// ---------- the frame ----------
+let raf = 0;
+function kick() { if (!raf) raf = requestAnimationFrame(draw); }
+
+function draw(now) {
+  raf = 0;
+  if (!M || !L) return;
+  let animating = false;
+  if (tween) {
+    tween.p = TWEEN_MS ? smooth(Math.min(1, (performance.now() - tween.t0) / TWEEN_MS)) : 1;
+    if (tween.cam) cameraStep(tween.cam, tween.p);
+    if (tween.p >= 1) { tween = null; edgeIn = 0; afterTween(); }
+    animating = true;
+  }
+  if (edgeIn < 1) { edgeIn = Math.min(1, edgeIn + 0.09); animating = true; }
+
+  // 1. what shows: a box's presence (fades in and out across a relayout) and how open it is (a card or a frame)
+  const from = tween?.from, p = tween?.p ?? 1;
+  for (const n of M.pre) {
+    const inTo = !!L.rect[n.id], inFrom = from ? !!from.rect[n.id] : inTo;
+    n._vis = inTo && inFrom ? 1 : inTo ? p : inFrom ? 1 - p : 0;
+    const oTo = L.open.has(n.id) ? 1 : 0, oFrom = from ? (from.open.has(n.id) ? 1 : 0) : oTo;
+    n._open = n.children.length ? (inTo && inFrom ? oFrom + (oTo - oFrom) * p : inTo ? oTo : oFrom) : 0;
+    n._ctx = L.ctx.has(n.id);
+  }
+
+  // 2. bundles: base edges of the perspective, grouped by the boxes they are drawn between
+  const pe = perspEdges();
+  const relevant = relevantSet(pe);
+  const bundles = new Map();
+  for (const e of pe) {
+    const s = N(e.source), t = N(e.target);
+    if (!s || !t) continue;
+    const a = rep(s), b = rep(t);
+    if (!a || !b || a === b || isAnc(a, b) || isAnc(b, a) || (a._ctx && b._ctx)) continue;
+    const key = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
+    if (!bundles.has(key)) bundles.set(key, {key, a, b, edges: [], fwd: false, back: false});
+    const B = bundles.get(key);
+    B.edges.push(e);
+    if (a === B.a) B.fwd = true; else B.back = true;
+  }
+  for (const B of bundles.values()) {
+    const w = tween ? [] : routeBetween(B.a, B.b) || [];
+    B.pts = w.map((p) => [p[0] * T.k + T.x, p[1] * T.k + T.y]);
+    B.kind = B.edges.reduce((k, x) => ((EDGE_RANK[x.kind] ?? 0) > (EDGE_RANK[k] ?? 0) ? x.kind : k), B.edges[0].kind);
+    if (B.edges[0].layer === 'entity') B.kind = 'entity';
+    // a bundle's change: anything added makes it new; a removed edge beside kept ones, or any changed one, makes it changed
+    const ops = new Set(B.edges.map((x) => x.diff || 'same'));
+    B.diff = ops.has('added') ? 'added' : ops.has('changed') || (ops.has('removed') && ops.has('same')) ? 'changed' : ops.has('removed') ? 'removed' : null;
+    B.nd = B.edges.filter((x) => x.diff).length;
+  }
+
+  // 3. focus: which boxes and bundles are lit
+  const lit = new Set();
+  const litB = new Set();
+  let focusOn = false;
+  const light = (n) => { lit.add(n); n.anc.forEach((a) => lit.add(a)); };
+  const selN = S.sel?.type === 'node' && N(S.sel.id) ? rep(N(S.sel.id)) : null;
+  if (selN) {
+    focusOn = true;
+    light(selN);
+    for (const n of M.pre) if (isAnc(selN, n)) lit.add(n);
+    for (const B of bundles.values()) {
+      const ia = inSub(selN, B.a), ib = inSub(selN, B.b);
+      if (ia || ib) { litB.add(B); light(B.a); light(B.b); }
+    }
+  } else if (S.sel?.type === 'bundle') {
+    focusOn = true;
+    const ids = new Set(S.sel.edgeIds);
+    for (const B of bundles.values()) if (B.edges.some((e) => ids.has(e.id))) { litB.add(B); light(B.a); light(B.b); }
+  }
+  const flow = S.persp === 'flows' ? M.flows.find((f) => f.id === S.flowId) : null;
+  let stepGeo = null;
+  if (flow) {
+    focusOn = true;
+    const st = flow.steps[S.step];
+    const a = st && rep(N(st.source)), b = st && rep(N(st.target));
+    if (a && b) {
+      light(a); light(b);
+      stepGeo = {st, a, b, pts: null};
+      if (a !== b && !isAnc(a, b) && !isAnc(b, a) && !tween) {
+        const w = routeBetween(a, b) || [];
+        stepGeo.pts = w.map((p) => [p[0] * T.k + T.x, p[1] * T.k + T.y]);
+      }
+    }
+  }
+  const DIM_NODE = flow ? 0.32 : 0.16;
+  for (const n of M.pre) {
+    let target = 1;
+    if (focusOn && !lit.has(n)) target = DIM_NODE;
+    if (relevant && !relevant.has(n)) target = Math.min(target, 0.28);
+    if (M.diff && S.hl && !focusOn && !M.diff.inChange.has(n)) target = Math.min(target, 0.34);
+    if (n._ctx) target = Math.min(target, 0.8);
+    const d = target - n.fa;
+    if (Math.abs(d) > 0.004) { n.fa += d * (reduceMotion ? 1 : 0.2); animating = true; } else n.fa = target;
+  }
+
+  // 4. paint
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = P.canvas;
+  ctx.fillRect(0, 0, W, H);
+  drawDots();
+
+  const occ = []; // screen rects that labels must not overlap
+  const btns = []; // open / close buttons
+  const view = {x: -50, y: -50, w: W + 100, h: H + 100};
+  const rects = new Map();
+  for (const n of M.pre) if (n._vis > 0.01 && n !== M.root) { const r = rectOf(n); if (r) rects.set(n, toS(r)); }
+
+  // frames (open containers)
+  for (const [n, r] of rects) {
+    if (n._open < 0.02 || !overlap(r, view, 0)) continue;
+    drawFrame(n, r, n._vis * n._open * n.fa);
+  }
+  // edges (inside a densely wired box only those of the box in focus or under the pointer)
+  const hovN = S.hover?.type === 'node' ? N(S.hover.id) : null;
+  for (const B of bundles.values()) {
+    if (B.pts.length < 2) continue;
+    if (L.dense.size) {
+      let lca = null;
+      for (let i = B.a.anc.length - 1; i >= 0 && !lca; i--) if (B.b.anc.includes(B.a.anc[i])) lca = B.a.anc[i];
+      B.hidden = !!lca && L.dense.has(lca.id) && !litB.has(B) && !(hovN && (inSub(hovN, B.a) || inSub(hovN, B.b))) && !(M.diff && B.diff);
+      if (B.hidden) { B.alpha = 0; continue; }
+    }
+    const hovB = (S.hover?.type === 'bundle' && S.hover.key === B.key) || (hovN && (inSub(hovN, B.a) || inSub(hovN, B.b)));
+    // "Selection only": the edges of the selected box, or of the box under the pointer
+    if (S.scope === 'focus' && !flow && !litB.has(B) && !hovB && !(M.diff && S.hl && B.diff)) { B.alpha = 0; continue; }
+    // a bundle with no route of its own (its branch would cut through other boxes) draws as a faint curve until it matters
+    B.curved = !L.route[B.key]?.pts;
+    let a = edgeIn * (focusOn ? (litB.has(B) ? 1 : flow ? 0.12 : 0.07) : M.diff && S.hl ? (B.diff ? 1 : 0.16) : B.curved ? 0.2 : 0.9);
+    if (hovB) a = Math.max(a, 0.9 * edgeIn);
+    B.alpha = a;
+    drawBundle(B, a, litB.has(B) || (S.hover?.type === 'bundle' && S.hover.key === B.key));
+  }
+  // cards (closed boxes and leaves)
+  for (const [n, r] of rects) {
+    const a = n._vis * (1 - n._open) * n.fa;
+    if (a < 0.02 || !overlap(r, view, 0)) continue;
+    drawCard(n, r, a, occ, btns);
+    if (n._open < 0.5 && n._vis > 0.5) occ.push({...r, box: true, id: n.id});
+  }
+  // frame headers last, so cards never cover them
+  for (const [n, r] of rects) {
+    if (n._vis < 0.6 || n._open < 0.6 || !overlap(r, view, 0)) continue;
+    drawHeader(n, r, n._vis * smooth((n._open - 0.6) / 0.3) * n.fa, occ, btns);
+  }
+  // selection and hover rings
+  const ring = (n, color, wdt) => {
+    const r0 = rectOf(n);
+    if (!r0) return;
+    const r = toS(r0);
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = wdt;
+    ctx.strokeStyle = color;
+    rr(r.x - 3, r.y - 3, r.w + 6, r.h + 6, radiusOf(n, r) + 3);
+    ctx.stroke();
+  };
+  if (selN) ring(selN, P.accent, 2);
+  if (S.hover?.type === 'node' && N(S.hover.id) && S.hover.id !== S.sel?.id) ring(N(S.hover.id), rgba(P.accent, 0.5), 1.5);
+
+  // labels: count badges, focus labels, flow step
+  const labels = [];
+  if (stepGeo) {
+    if (stepGeo.pts && stepGeo.pts.length > 1) { drawStep(stepGeo, now); animating = true; }
+    ring(stepGeo.a, P.accent, 2.5);
+    ring(stepGeo.b, P.accent, 2.5);
+    // when an end is hidden inside a closed box, name it on that box
+    if (!tween) for (const [box, id] of [[stepGeo.a, stepGeo.st.source], [stepGeo.b, stepGeo.st.target]]) if (box.id !== id) callout(box, N(id).title, occ);
+  }
+  for (const B of bundles.values()) {
+    if (B.pts.length < 2 || B.alpha < 0.3) continue;
+    const isLit = litB.has(B) && !flow;
+    if (isLit) {
+      const text = B.edges.length === 1 ? B.edges[0].title : `${B.edges.length} relations`;
+      labels.push({B, text, prio: 0});
+    } else if (M.diff && B.diff && !flow && !focusOn) {
+      const de = B.edges.filter((x) => x.diff);
+      const text = de.length === 1 ? `${OP_SYM[de[0].diff]} ${de[0].title}` : `${de.length} ${B.diff === 'added' && de.every((x) => x.diff === 'added') ? 'new' : 'changed'} · ${B.edges.length} in all`;
+      labels.push({B, text, prio: 0, diff: B.diff});
+    } else if (B.edges.length > 1 && !((L.route[B.key]?.via || B.curved) && !(hovN && (inSub(hovN, B.a) || inSub(hovN, B.b))) && S.hover?.key !== B.key)) labels.push({B, text: String(B.edges.length), badge: true, prio: 1}); // a bundle that rides a shared trunk shows its count on hover
+  }
+  labels.sort((x, y) => x.prio - y.prio || y.B.edges.length - x.B.edges.length);
+  for (const Lb of labels) placeLabel(Lb, occ);
+
+  frame = {bundles, stepGeo, occ, btns};
+  drawMini();
+  if (animating) kick();
+}
+
+function drawDots() {
+  const step = 24 * T.k;
+  if (step < 9) return;
+  ctx.fillStyle = P.dot;
+  const ox = ((T.x % step) + step) % step, oy = ((T.y % step) + step) % step;
+  const s = Math.min(2, Math.max(1, T.k));
+  for (let x = ox; x < W; x += step) for (let y = oy; y < H; y += step) ctx.fillRect(x - s / 2, y - s / 2, s, s);
+}
+
+const radiusOf = (n, r) => (n.kind === 'actor' ? r.h / 2 : (n.kind === 'group' || n.kind === 'system') && !n.lvl ? 16 * Math.min(1, T.k * 1.5) + 4 : n.kind === 'entity' ? 5 : 10 * Math.min(1, T.k) + 2);
+
+function drawFrame(n, r, a) {
+  const col = P.kind[n.kind] || P.muted;
+  ctx.globalAlpha = a;
+  const rad = radiusOf(n, r);
+  rr(r.x, r.y, r.w, r.h, rad);
+  if (n.kind === 'system') {
+    ctx.fillStyle = P['frame-sys'];
+    ctx.fill();
+    ctx.setLineDash([6, 5]);
+    ctx.strokeStyle = P.line2;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else if (n.kind === 'group') {
+    ctx.fillStyle = P.frame;
+    ctx.fill();
+    ctx.strokeStyle = P.line;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = P.surface;
+    ctx.fill();
+    ctx.fillStyle = rgba(col, P.dark ? 0.07 : 0.045);
+    ctx.fill();
+    ctx.strokeStyle = n.diff ? P.d[n.diff] : rgba(col, 0.55);
+    if (n.kind === 'external' || n.diff === 'removed') ctx.setLineDash([5, 4]);
+    ctx.lineWidth = n.diff ? 2.4 : 1.4;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// a small round button: + opens a closed box, − closes an open one
+function drawBtn(cx, cy, sign, col, a, btns, id) {
+  const rad = 8;
+  ctx.globalAlpha = a;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+  ctx.fillStyle = P.surface;
+  ctx.fill();
+  ctx.strokeStyle = rgba(col, 0.6);
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(cx - 3.5, cy); ctx.lineTo(cx + 3.5, cy);
+  if (sign === '+') { ctx.moveTo(cx, cy - 3.5); ctx.lineTo(cx, cy + 3.5); }
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  if (a > 0.5) btns.push({x: cx - rad - 2, y: cy - rad - 2, w: rad * 2 + 4, h: rad * 2 + 4, id, act: sign === '+' ? 'open' : 'close'});
+}
+
+function drawHeader(n, r, a, occ, btns) {
+  if (a < 0.03) return;
+  const pad = padTop(n) * T.k;
+  const big = (n.kind === 'group' || n.kind === 'system') && n.lvl === 0;
+  const size = big ? clamp(HEAD_FONT * T.k, 9, 14) : clamp(pad * 0.45, 7.5, 13.5);
+  if (pad < size + (big ? 4 : 5)) return;
+  const x = r.x + (big ? 14 : 10), y = r.y + Math.min(pad / 2, big ? 26 : 18);
+  // a box the user can close gets a − at the right end of its header
+  const closable = n.kind !== 'system' && n.id !== L.drill && r.w > 90;
+  if (closable) drawBtn(r.x + r.w - 16, y, '−', P.kind[n.kind] || P.muted, a, btns, n.id);
+  ctx.globalAlpha = a;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  let text = big ? n.title.toUpperCase() : n.title;
+  setFont(size, 700);
+  if (big) ctx.letterSpacing = '0.06em';
+  const maxW = r.w - 28 - (closable ? 24 : 0);
+  text = fitText(text, maxW);
+  if (!text) { ctx.letterSpacing = '0px'; ctx.globalAlpha = 1; return; }
+  const tw = ctx.measureText(text).width;
+  ctx.fillStyle = n.kind === 'system' ? P.accent : big ? P.muted : P.ink;
+  ctx.fillText(text, x, y);
+  ctx.letterSpacing = '0px';
+  let used = tw;
+  if (n.diff && !big) {
+    // the box's own change, as a pill after its title
+    setFont(9.5, 700);
+    const word = OP_WORD[n.diff].toUpperCase(), pw = ctx.measureText(word).width + 10;
+    if (used + 8 + pw < maxW) {
+      rr(x + used + 8, y - 7.5, pw, 15, 7.5);
+      ctx.fillStyle = P.d[n.diff];
+      ctx.fill();
+      ctx.fillStyle = n.diff === 'changed' && !P.dark ? '#111' : P.dark ? '#111' : '#fff';
+      ctx.textAlign = 'center';
+      ctx.fillText(word, x + used + 8 + pw / 2, y + 0.5);
+      ctx.textAlign = 'left';
+      used += 8 + pw;
+    }
+    setFont(size, 700);
+  }
+  if (!big) {
+    const extra = [n.meta, n.summary, L.dense.has(n.id) && 'edges inside on hover'].filter(Boolean).join('  ·  ');
+    setFont(size * 0.85, 400);
+    const t2 = fitText(extra, maxW - used - 12);
+    if (t2) { ctx.fillStyle = P.muted; ctx.fillText(t2, x + used + 10, y); used += 10 + ctx.measureText(t2).width; }
+  }
+  occ.push({x: x - 2, y: y - size / 2 - 2, w: used + 4, h: size + 4, label: "header", id: n.id});
+  ctx.globalAlpha = 1;
+}
+
+function drawCard(n, r, a, occ, btns) {
+  const col = P.kind[n.kind] || P.muted;
+  const rad = radiusOf(n, r);
+  if (n.diff === 'removed') a *= 0.62; // a ghost: what the change takes away
+  ctx.globalAlpha = a;
+  // a container: a stack behind it, one sheet more for every order of magnitude it holds
+  if (n.children.length && r.w > 40) {
+    const sheets = n.total >= 100 ? 3 : n.total >= 12 ? 2 : 1;
+    ctx.lineWidth = 1;
+    for (let i = sheets; i >= 1; i--) {
+      const o = i * 3.5;
+      rr(r.x + o * 1.2, r.y + r.h - 6 + o, r.w - o * 2.4, 6, 3);
+      ctx.fillStyle = P.surface;
+      ctx.fill();
+      ctx.strokeStyle = rgba(col, 0.38 - i * 0.06);
+      ctx.stroke();
+    }
+  }
+  // body
+  if (r.w > 30 && !P.dark && a > 0.6) { ctx.shadowColor = P.shadow; ctx.shadowBlur = 10; ctx.shadowOffsetY = 2; }
+  rr(r.x, r.y, r.w, r.h, rad);
+  ctx.fillStyle = P.surface;
+  ctx.fill();
+  ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+  ctx.fillStyle = rgba(col, n.kind === 'entity' ? (P.dark ? 0.16 : 0.1) : n.kind === 'group' ? 0.05 : P.dark ? 0.12 : 0.07);
+  ctx.fill();
+  ctx.strokeStyle = n.diff ? P.d[n.diff] : rgba(col, n.kind === 'group' ? 0.35 : 0.7);
+  ctx.lineWidth = n.diff ? 2.4 : n.kind === 'group' ? 1.5 : 1.3;
+  if (n.kind === 'external' || n.diff === 'removed' || n._ctx) ctx.setLineDash([5, 4]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  if (n.diff && n.diff !== 'removed') {
+    ctx.fillStyle = rgba(P.d[n.diff], P.dark ? 0.1 : 0.06);
+    rr(r.x, r.y, r.w, r.h, rad);
+    ctx.fill();
+  }
+  if (n.kind === 'datastore' && r.h > 20) {
+    // cylinder hint
+    ctx.beginPath();
+    const yy = r.y + Math.min(9, r.h * 0.18);
+    ctx.moveTo(r.x + 1, yy);
+    ctx.bezierCurveTo(r.x + r.w * 0.3, yy + 5 * Math.min(1, T.k), r.x + r.w * 0.7, yy + 5 * Math.min(1, T.k), r.x + r.w - 1, yy);
+    ctx.strokeStyle = rgba(col, 0.45);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+  // text: a container's own title fades out before its children's titles fade in, so the two never overlap
+  if ((n.children.length && n._open > 0.4) || n._vis < 0.6) { ctx.globalAlpha = 1; return; }
+  const isGroup = (n.kind === 'group' || n.kind === 'system') && !n.lvl;
+  let size = isGroup ? clamp(M.font[0] * T.k, 12, 20) : fontOf(n) * T.k;
+  size = Math.min(size, 20);
+  if (size < 5.5) { ctx.globalAlpha = 1; return; }
+  const sub = isGroup || n.children.length ? n.summary : n.meta;
+  const maxW = r.w - Math.max(8, size * 0.7);
+  setFont(size, 700);
+  // one line, or two when the title does not fit, or an ellipsis as a last resort
+  let lines = [n.title];
+  if (ctx.measureText(n.title).width > maxW) {
+    const words = n.title.split(' ');
+    let best = null;
+    for (let k = 1; k < words.length; k++) {
+      const l1 = words.slice(0, k).join(' '), l2 = words.slice(k).join(' ');
+      const w = Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width);
+      if (!best || w < best.w) best = {w, l: [l1, l2]};
+    }
+    lines = best && r.h > size * 2.7 ? best.l.map((l) => fitText(l, maxW)) : [fitText(n.title, maxW)];
+  }
+  if (!lines[0]) { ctx.globalAlpha = 1; return; }
+  const lh = size * 1.18;
+  const s2 = clamp(size * 0.72, 9, 12.5);
+  const showSub = sub && size >= 9 && r.h > lh * lines.length + s2 * 2.2;
+  const blockH = lh * lines.length + (showSub ? s2 * 1.35 : 0);
+  const y0 = r.y + r.h / 2 - blockH / 2;
+  const tws = lines.map((l) => ctx.measureText(l).width);
+  let t2 = '', w2 = 0;
+  if (showSub) { setFont(s2, 400); t2 = fitText(sub, maxW); w2 = t2 ? ctx.measureText(t2).width : 0; }
+  const bw = Math.max(...tws, w2);
+  const rect = {x: r.x + r.w / 2 - bw / 2, y: y0, w: bw, h: blockH};
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  setFont(size, 700);
+  ctx.fillStyle = P.ink;
+  lines.forEach((l, i) => ctx.fillText(l, r.x + r.w / 2, y0 + lh * (i + 0.5)));
+  if (t2) {
+    setFont(s2, 400);
+    ctx.fillStyle = P.muted;
+    ctx.fillText(t2, r.x + r.w / 2, y0 + lh * lines.length + s2 * 0.62);
+  }
+  occ.push({...rect, label: 'title', id: n.id});
+  if (M.diff) cardTag(n, r, a, occ);
+  // a closed container: a + in its corner (a click anywhere on the box opens it too)
+  if (n.children.length && r.w > 80 && r.h > 36 && size >= 7) {
+    const b = {x: r.x + r.w - 22, y: r.y + r.h - 22, w: 16, h: 16};
+    if (!occ.some((o) => o.label && overlap(o, b, 1))) drawBtn(b.x + 8, b.y + 8, '+', col, a, btns, n.id);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// diff mode: a pill in a card's top-right corner, the box's own change ("NEW") or what its closed insides hide ("+3 ~1")
+function cardTag(n, r, a, occ) {
+  const parts = n.diff ? [[OP_WORD[n.diff].toUpperCase(), n.diff]] : n.children.length && n.ddTotal ? ['added', 'changed', 'removed'].filter((k) => n.dd[k]).map((k) => [`${OP_SYM[k]}${n.dd[k]}`, k]) : [];
+  if (!parts.length || r.h < 30) return;
+  setFont(9.5, 700);
+  const gap = 5, ws = parts.map(([t]) => ctx.measureText(t).width);
+  const w = ws.reduce((x, y) => x + y, 0) + gap * (parts.length - 1) + 12, h = 15;
+  const t = {x: r.x + r.w - w - 6, y: r.y + 5, w, h};
+  if (t.x < r.x + 6 || occ.some((o) => overlap(o, t, 2))) return;
+  ctx.globalAlpha = Math.max(a, 0.9);
+  rr(t.x, t.y, w, h, h / 2);
+  if (n.diff) { ctx.fillStyle = P.d[n.diff]; ctx.fill(); }
+  else { ctx.fillStyle = P.surface; ctx.fill(); ctx.strokeStyle = P.line2; ctx.lineWidth = 1; ctx.stroke(); }
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  let x = t.x + 6;
+  parts.forEach(([txt, k], i) => {
+    ctx.fillStyle = n.diff ? (P.dark || k === 'changed' ? '#111' : '#fff') : P.dink[k];
+    ctx.fillText(txt, x, t.y + h / 2 + 0.5);
+    x += ws[i] + gap;
+  });
+  occ.push({...t, label: 'dtag', id: n.id});
+}
+
+function edgeStyle(kind) {
+  const color = P.edge[kind] || P.edge.call;
+  const dash = kind === 'devtime' ? [6, 4] : kind === 'async' || kind === 'publish' || kind === 'subscribe' ? [2, 4] : kind === 'enqueue' ? [7, 3, 2, 3] : kind === 'webhook' ? [9, 4] : kind === 'entity' ? [4, 3] : [];
+  return {color, dash};
+}
+function drawBundle(B, a, hot) {
+  if (a < 0.02) return;
+  let {color, dash} = edgeStyle(B.kind);
+  const dm = M.diff && B.diff;
+  if (dm) { color = P.d[B.diff]; if (B.diff === 'removed') dash = [6, 4]; }
+  const c = hot && !dm ? (B.kind === 'call' || B.kind === 'uses' ? P.accent : color) : color;
+  const w = (1.2 + Math.min(2.4, Math.log2(B.edges.length) * 0.9)) * (hot ? 1.35 : 1) + (dm ? 0.9 : 0);
+  ctx.globalAlpha = a;
+  ctx.strokeStyle = c;
+  ctx.lineWidth = w;
+  ctx.setLineDash(dash);
+  ctx.lineJoin = 'round';
+  polyPath(B.pts, 10);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  const ah = 6 + w * 1.2;
+  if (B.fwd) arrow(B.pts, ah, c);
+  if (B.back) arrow(B.pts, ah, c, true);
+  ctx.globalAlpha = 1;
+}
+
+function placeLabel(L, occ) {
+  const pts = L.B.pts;
+  setFont(L.badge ? 11 : 12, L.badge ? 700 : 600);
+  let text = L.text;
+  if (!L.badge) text = fitText(text, 260);
+  const tw = ctx.measureText(text).width;
+  const w = L.badge ? Math.max(20, tw + 10) : tw + 16, h = L.badge ? 18 : 22;
+  const total = len(pts);
+  if (total < (L.badge ? 26 : 40)) return;
+  for (const f of [0.5, 0.4, 0.6, 0.3, 0.7, 0.22, 0.78, 0.15, 0.85]) {
+    const [x, y] = pointAt(pts, f);
+    const r = {x: x - w / 2, y: y - h / 2, w, h};
+    if (r.x < 0 || r.y < 0 || r.x + r.w > W || r.y + r.h > H) continue;
+    if (occ.some((o) => overlap(o, r, 3))) continue;
+    occ.push(r);
+    const {color} = edgeStyle(L.B.kind);
+    ctx.globalAlpha = Math.min(1, L.B.alpha + 0.1);
+    rr(r.x, r.y, r.w, r.h, h / 2);
+    ctx.fillStyle = L.diff ? P.dsoft[L.diff] : P.surface;
+    ctx.fill();
+    ctx.strokeStyle = L.diff ? P.d[L.diff] : L.badge ? color : P.accent;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = L.badge ? P.ink2 : P.ink;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y + 0.5);
+    ctx.globalAlpha = 1;
+    L.rect = r;
+    r.label = L.badge ? 'badge' : 'edge';
+    return;
+  }
+}
+
+function callout(box, text, occ) {
+  const r = toS(rectOf(box));
+  setFont(12, 700);
+  const t = fitText(text, Math.max(40, r.w + 60));
+  if (!t) return;
+  const w = ctx.measureText(t).width + 18, h = 22;
+  for (const y of [r.y - h - 8, r.y + r.h + 8, r.y + 6]) {
+    const c = {x: r.x + r.w / 2 - w / 2, y, w, h};
+    if (c.x < 0 || c.y < 0 || c.x + w > W || c.y + h > H || occ.some((o) => overlap(o, c, 3))) continue;
+    occ.push({...c, label: 'callout', id: box.id});
+    rr(c.x, c.y, w, h, h / 2);
+    ctx.fillStyle = P.accent;
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(t, c.x + w / 2, c.y + h / 2 + 0.5);
+    return;
+  }
+}
+
+function drawStep(g, now) {
+  const pts = g.pts;
+  const f = M.flows.find((x) => x.id === S.flowId);
+  const op = M.diff && (f?.diff === 'added' ? 'added' : g.st.diff);
+  const C = op ? P.d[op] : P.accent;
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = rgba(C, 0.22);
+  ctx.lineWidth = 9;
+  ctx.lineJoin = 'round';
+  polyPath(pts, 12);
+  ctx.stroke();
+  ctx.strokeStyle = C;
+  ctx.lineWidth = 2.6;
+  ctx.setLineDash([8, 6]);
+  ctx.lineDashOffset = reduceMotion ? 0 : -((now || 0) / 40) % 14;
+  polyPath(pts, 12);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.lineDashOffset = 0;
+  arrow(pts, 11, C);
+  // step number at the start
+  const [x, y] = pts[0];
+  ctx.beginPath();
+  ctx.arc(x, y, 11, 0, Math.PI * 2);
+  ctx.fillStyle = C;
+  ctx.fill();
+  setFont(11.5, 700);
+  ctx.fillStyle = op === 'changed' || (op && P.dark) ? '#111' : '#fff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(S.step + 1), x, y + 0.5);
+}
+
+// a modelled relation that backs a flow step (at any nesting level, either direction)
+function backing(st) {
+  const s = N(st.source), t = N(st.target);
+  const up = (n) => [n, ...n.anc.slice().reverse()];
+  let best = null, score = -1;
+  for (const e of M.edges) {
+    if (e.layer !== 'rel') continue;
+    const es = N(e.source), et = N(e.target);
+    const sc = (x, y) => (up(s).includes(x) && up(t).includes(y) ? x.anc.length + y.anc.length : -1);
+    const v = Math.max(sc(es, et), sc(et, es));
+    if (v > score) { score = v; best = e; }
+  }
+  return best;
+}
+
+// ---------- hit testing ----------
+function hitNode(px, py) {
+  let found = null;
+  for (const n of M.pre) {
+    if (n.kind === 'root' || n._vis < 0.5) continue;
+    const r0 = rectOf(n);
+    if (!r0) continue;
+    const r = toS(r0);
+    if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) found = n; // preorder: deepest wins
+  }
+  return found;
+}
+function hitAt(px, py) {
+  const b = frame?.btns.find((b) => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h);
+  if (b) return {type: 'btn', id: b.id, act: b.act};
+  const n = hitNode(px, py);
+  if (n && n._open < 0.5) return {type: 'node', id: n.id};
+  if (frame) {
+    let best = null, bd = 7;
+    for (const B of frame.bundles.values()) {
+      if (B.pts.length < 2 || B.alpha < 0.05) continue;
+      const d = distToPath([px, py], B.pts);
+      if (d < bd) { bd = d; best = B; }
+    }
+    if (best) return {type: 'bundle', key: best.key, edgeIds: best.edges.map((e) => e.id)};
+  }
+  if (n && n.kind !== 'system') return {type: 'node', id: n.id};
+  return null;
+}
+
+// ---------- camera ----------
+const leftInset = () => (W > 900 ? 16 + 248 + 8 : 0);
+function fitT(rect, {pad = 70, minK = 0, maxK = 3} = {}) {
+  const left = leftInset(); // the navigator
+  const top = S.drill ? 40 : 0; // the breadcrumbs
+  const k = clamp(Math.min((W - left - pad * 2) / rect.w, (H - top - pad * 2) / rect.h), minK, maxK);
+  return d3.zoomIdentity.translate(left + (W - left) / 2 - (rect.x + rect.w / 2) * k, top + (H - top) / 2 - (rect.y + rect.h / 2) * k).scale(k);
+}
+function flyTo(t, dur = DUR) {
+  if (!dur) return sel.call(zoom.transform, t);
+  sel.transition().duration(dur).ease(d3.easeCubicInOut).call(zoom.transform, t);
+}
+const allRect = (lay = L) => ({x: 0, y: 0, w: lay.size[0], h: lay.size[1]});
+const fitAllT = (lay = L) => fitT(allRect(lay), {pad: 30, maxK: 1.6});
+const fitAll = (dur) => flyTo(fitAllT(), dur);
+const union = (rs) => { rs = rs.filter(Boolean); const x = Math.min(...rs.map((r) => r.x)), y = Math.min(...rs.map((r) => r.y)); return {x, y, w: Math.max(...rs.map((r) => r.x + r.w)) - x, h: Math.max(...rs.map((r) => r.y + r.h)) - y}; };
+// the camera that shows box n of the layout on screen: the whole box when it fits at a readable zoom, else its top-left part
+function showT(n, {pad = 90, maxK = null} = {}) {
+  const r = rectOf(rep(n) || n);
+  maxK ??= 16 / fontOf(rep(n) || n);
+  if (!r) return fitAllT();
+  const minRead = 7 / fontOf(rep(n) || n); // its title at 7 px or more
+  let t = fitT(r, {pad, maxK});
+  if (t.k < minRead) t = fitT({x: r.x, y: r.y, w: (W - 200) / minRead, h: (H - 120) / minRead}, {pad: 20, minK: minRead, maxK: minRead});
+  return t;
+}
+// fits rects at zoom kMin or more: all of them when they fit, else the cluster of them that does (titles stay readable)
+function readableFit(rs, kMin, {pad = 90, maxK = 1.6} = {}) {
+  rs = rs.filter(Boolean);
+  if (!rs.length) return fitAllT();
+  const t = fitT(union(rs), {pad, maxK});
+  if (t.k >= kMin) return t;
+  const vw = (W - leftInset() - pad * 2) / kMin, vh = (H - pad * 2) / kMin;
+  let best = [rs[0]];
+  for (const r of rs) {
+    const [cx, cy] = center(r);
+    const win = rs.filter((q) => Math.abs(q.x + q.w / 2 - cx) + q.w / 2 < vw / 2 && Math.abs(q.y + q.h / 2 - cy) + q.h / 2 < vh / 2);
+    if (win.length > best.length) best = win;
+  }
+  return fitT(union(best), {pad, minK: Math.min(kMin, maxK), maxK});
+}
+function focusNode(n, {open = false} = {}) {
+  reveal(n, {self: open});
+  relayout({camera: () => showT(n)});
+}
+function zoomBy(f) { sel.transition().duration(reduceMotion ? 0 : 300).call(zoom.scaleBy, f); }
+
+// one camera move across a relayout: anchored (the box that opened or closed stays put on screen, unless it no longer
+// fits) or plain (from one transform to another)
+function cameraStep(c, p) {
+  if (c.anchor) {
+    const r = rectOf(c.anchor);
+    if (!r) return;
+    const k = c.k0 * Math.pow(c.k1 / c.k0, p);
+    const sx = c.s0[0] + (c.s1[0] - c.s0[0]) * p, sy = c.s0[1] + (c.s1[1] - c.s0[1]) * p;
+    setT(d3.zoomIdentity.translate(sx - (r.x + r.w / 2) * k, sy - (r.y + r.h / 2) * k).scale(k));
+  } else {
+    const k = c.T0.k * Math.pow(c.T1.k / c.T0.k, p);
+    // interpolate the world point at the screen centre
+    const w0 = [(W / 2 - c.T0.x) / c.T0.k, (H / 2 - c.T0.y) / c.T0.k], w1 = [(W / 2 - c.T1.x) / c.T1.k, (H / 2 - c.T1.y) / c.T1.k];
+    const wx = w0[0] + (w1[0] - w0[0]) * p, wy = w0[1] + (w1[1] - w0[1]) * p;
+    setT(d3.zoomIdentity.translate(W / 2 - wx * k, H / 2 - wy * k).scale(k));
+  }
+}
+
+// ---------- layout states ----------
+let elk = null;
+const elkReady = new Promise((res) => {
+  const ok = () => { try { elk = new ELK(); } catch { /* no ELK: only the first view */ } res(); };
+  if (window.ELK) ok();
+  else { const s = $('#elkjs'); s.addEventListener('load', ok); s.addEventListener('error', () => res()); }
+});
+const cache = new Map();
+let seq = 0, busy = false;
+const measure = document.createElement('canvas').getContext('2d');
+const textW = (s, f) => { measure.font = `700 ${f}px ${FONT_STACK}`; return measure.measureText(s).width; };
+const prep = (lay) => ({...lay, open: new Set(lay.open), ctx: new Set(lay.ctx), dense: new Set(lay.dense ?? [])});
+const memo = new Map(); // per-box layouts, reused across states
+let idleWaiters = [];
+const idle = () => (!busy && !tween ? Promise.resolve() : new Promise((r) => idleWaiters.push(r)));
+function afterTween() {
+  if (S.sel || S.persp === 'flows') renderPanel({keepScroll: true});
+  updateRail();
+  if (!busy) { idleWaiters.forEach((r) => r()); idleWaiters = []; }
+}
+// Lays out the current state (S.open, S.drill) and moves to it. camera: 'anchor' (with anchor: the box that changed),
+// 'fit' (the whole layout), 'keep', or a function that returns the transform to end on (called with the new layout set).
+async function relayout({anchor = null, camera = 'keep'} = {}) {
+  const st = {open: S.open, drill: S.drill};
+  const key = stateKey(st);
+  const my = ++seq;
+  let lay = cache.get(key);
+  if (!lay) {
+    busy = true;
+    const t = setTimeout(() => ($('#busy').style.display = 'block'), 150);
+    await elkReady;
+    try {
+      if (!elk) throw new Error('the layout engine (elkjs) did not load');
+      lay = prep(await layoutState(elk, M.byId, M.edges, st, textW, memo));
+      cache.set(key, lay);
+    } catch (e) {
+      showErrors({errors: [`layout failed: ${e.message}`]});
+    } finally {
+      clearTimeout(t);
+      $('#busy').style.display = 'none';
+      busy = false;
+    }
+    if (!lay) { idleWaiters.forEach((r) => r()); idleWaiters = []; return; }
+  }
+  if (my !== seq) return;
+  apply(lay, {anchor, camera});
+}
+function apply(lay, {anchor = null, camera = 'keep'} = {}) {
+  // a relayout that starts mid-tween starts from where the boxes are now
+  let from = L;
+  if (tween) {
+    const rect = {};
+    for (const n of M.pre) { const r = rectOf(n); if (r && n._vis > 0.3) rect[n.id] = [r.x, r.y, r.w, r.h]; }
+    from = {...L, rect, open: new Set(M.pre.filter((n) => n._open >= 0.5).map((n) => n.id))};
+  }
+  const T0 = T;
+  const anchorBox = anchor && (from?.rect[anchor.id] || null) && lay.rect[anchor.id] ? anchor : null;
+  L = lay;
+  zoom.scaleExtent([Math.min(0.2, fitAllT(lay).k * 0.5), 5]);
+  if (!from) { tween = null; if (camera !== 'keep') setT(typeof camera === 'function' ? camera() : fitAllT()); kick(); afterTween(); return; }
+  let cam = null;
+  if (camera === 'anchor' && anchorBox) {
+    const a = R(from.rect[anchorBox.id]), b = R(lay.rect[anchorBox.id]);
+    const s0 = [a.x * T0.k + T0.x + a.w * T0.k / 2, a.y * T0.k + T0.y + a.h * T0.k / 2];
+    // keep the box where it is and as big as it is, unless it no longer fits; then fit it
+    const left = leftInset();
+    // an opened box zooms in until its children read at 9 px, as far as it still fits; and never so far out that they
+    // can't be read at all (a big box then shows its top-left part)
+    const kFit = fitT(b, {pad: 50, maxK: 3}).k;
+    const opened = lay.open.has(anchorBox.id) && !from.open.has(anchorBox.id);
+    const cf = opened ? fontOf(N(anchorBox.children[0])) : 0;
+    const kRead = opened ? 9 / cf : T0.k;
+    const k1 = Math.max(Math.min(kFit, Math.max(T0.k, kRead)), opened ? 7 / cf : 0);
+    let s1 = s0;
+    {
+      // slide it so that all of it is on screen, or its top-left corner when it does not fit
+      const hw = b.w * k1 / 2, hh = b.h * k1 / 2;
+      s1 = [hw * 2 > W - left - 40 ? left + 20 + hw : clamp(s0[0], left + hw + 20, W - hw - 20), hh * 2 > H - 40 ? 20 + hh : clamp(s0[1], hh + 20, H - hh - 20)];
+    }
+    cam = {anchor: anchorBox, k0: T0.k, k1, s0, s1};
+  } else if (camera !== 'keep') {
+    tween = null;
+    const T1 = typeof camera === 'function' ? camera() : fitAllT(lay);
+    cam = {T0, T1};
+  }
+  tween = TWEEN_MS ? {from, to: lay, t0: performance.now(), p: 0, cam} : null;
+  if (!tween) { if (cam) cameraStep(cam, 1); afterTween(); }
+  kick();
+}
+// open or close one box; the box stays put and its neighbours make room
+function toggle(n, open = !S.open.has(n.id)) {
+  if (!n.children.length) return;
+  if (open) S.open.add(n.id);
+  else {
+    S.open.delete(n.id);
+    for (const d of M.pre) if (isAnc(n, d)) S.open.delete(d.id); // reopening shows one level again
+    if (S.drill && N(S.drill) && isAnc(n, N(S.drill))) S.drill = null;
+  }
+  relayout({anchor: n, camera: 'anchor'});
+}
+function drill(n) {
+  if (!n || !n.children.length) return;
+  S.drill = n.id;
+  S.open.add(n.id);
+  relayout({camera: 'fit'});
+  renderCrumbs();
+}
+function undrill(to = null) {
+  const cur = S.drill && N(S.drill);
+  S.drill = to;
+  if (cur) for (const a of cur.anc) S.open.add(a.id), S.open.add(cur.id);
+  relayout({camera: cur && !to ? () => showT(cur, {maxK: T.k}) : 'fit'});
+  renderCrumbs();
+}
+function renderCrumbs() {
+  const el = $('#crumbs');
+  const n = S.drill && N(S.drill);
+  el.classList.toggle('on', !!n);
+  if (!n) { el.innerHTML = ''; return; }
+  const path = n.anc.filter((a) => a.kind !== 'system' || true);
+  el.innerHTML = `<button data-crumb="">Whole map</button>${path.map((a) => `<span>›</span><button data-crumb="${esc(a.id)}">${esc(a.title)}</button>`).join('')}<span>›</span><button class="cur">${esc(n.title)}</button><button class="x" data-crumb="" title="Back to the whole map (Backspace goes up one level)">✕</button>`;
+}
+$('#crumbs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-crumb]');
+  if (!b) return;
+  const id = b.dataset.crumb;
+  if (!id) undrill(null);
+  else { S.drill = id; relayout({camera: 'fit'}); renderCrumbs(); }
+});
+
+// zooming opens and closes boxes, like a map: zoom into a closed box until it is a quarter of the view wide and it opens; zoom far
+// out and the boxes whose insides are no longer readable close again. Only after a gesture of the user's.
+function autoLOD() {
+  if (!S.auto || !L || busy || tween) return;
+  const left = leftInset();
+  const cx = left + (W - left) / 2, cy = H / 2;
+  const n = hitNode(cx, cy);
+  if (n && n.children.length && n._open < 0.5 && !n._ctx) {
+    const r = toS(rectOf(n));
+    if (r.w > Math.max(260, (W - left) * 0.24) || r.h > H * 0.3) return toggle(n, true);
+  }
+  const shut = [...S.open].map(N).filter((x) => x && x.lvl >= 1 && x.id !== S.drill && L.open.has(x.id) && fontOf(N(x.children[0])) * T.k < 4);
+  // only the outermost ones; their insides close with them
+  const outer = shut.filter((x) => !shut.some((y) => isAnc(y, x)));
+  if (outer.length) {
+    for (const x of outer) { S.open.delete(x.id); for (const d of M.pre) if (isAnc(x, d)) S.open.delete(d.id); }
+    const at = outer.length === 1 ? outer[0] : null;
+    relayout(at ? {anchor: at, camera: 'anchor'} : {camera: 'keep'});
+  }
+}
+$('#autobox').addEventListener('change', (e) => { S.auto = e.target.checked; store.set('archmap-auto', S.auto ? '1' : '0'); });
+
+// ---------- navigator: depth, outline, edge filter, minimap ----------
+function buildRail() {
+  $('#depth').innerHTML = M.levels.map((Lv, i) => `<button data-lv="${i}" title="${esc(Lv.title)}">${esc(Lv.name)}</button>`).join('');
+  buildEdgeCard();
+  updateRail();
+}
+$('#depth').addEventListener('click', (e) => { const b = e.target.closest('[data-lv]'); if (b) setLevel(Number(b.dataset.lv)); });
+$('#collapse').onclick = () => setLevel(1);
+function setLevel(i) {
+  const Lv = M.levels[i];
+  S.open = new Set(Lv.open);
+  if (S.drill) S.open.add(S.drill);
+  relayout({camera: 'fit'});
+}
+function updateRail() {
+  if (!M) return;
+  const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
+  const cur = M.levels.findIndex((Lv) => same(new Set([...S.open].filter((id) => id !== S.drill)), new Set([...Lv.open].filter((id) => id !== S.drill))));
+  $('#depth').querySelectorAll('button').forEach((b, i) => b.classList.toggle('on', i === cur));
+  renderTree();
+}
+// the outline: what the map shows, as a tree; a row flies to its box, the caret opens or closes it
+let treeSel = null;
+function renderTree() {
+  if (!M || !L) return;
+  const el = $('#tree');
+  const selId = S.sel?.type === 'node' && N(S.sel.id) ? rep(N(S.sel.id))?.id : null;
+  const rows = [];
+  const walk = (n, d) => {
+    if (rows.length > 800) return;
+    if (n.kind === 'system' && !L.drill) { for (const c of n.children) walk(N(c), d); return; }
+    const open = L.open.has(n.id);
+    const grp = isFrameKind(n.kind);
+    const caret = n.children.length ? `<i class="c" data-tog="${esc(n.id)}">${open ? '▼' : '▶'}</i>` : '<i class="c"></i>';
+    const dot = grp ? '' : `<i class="k" style="background:${P.kind[n.kind]}"></i>`;
+    rows.push(`<div data-id="${esc(n.id)}" class="${n.id === selId ? 'on' : ''}${grp ? ' grp' : ''}" style="padding-left:${2 + d * 12}px" title="${esc(n.title)}${n.children.length ? ` · ${esc(n.summary)}` : ''}">${caret}${dot}<span class="t">${esc(n.title)}</span><span class="n">${n.children.length ? n.total : ''}</span></div>`);
+    if (open) for (const c of n.children) if (L.rect[c]) walk(N(c), d + 1);
+  };
+  for (const n of L.drill ? [N(L.drill)] : M.root.children.map(N)) walk(n, 0);
+  el.innerHTML = rows.join('');
+  if (selId && selId !== treeSel) el.querySelector('.on')?.scrollIntoView({block: 'nearest'});
+  treeSel = selId;
+}
+$('#tree').addEventListener('click', (e) => {
+  const t = e.target.closest('[data-tog]');
+  if (t) { const n = N(t.dataset.tog); toggle(n, !L.open.has(n.id)); return; }
+  const r = e.target.closest('[data-id]');
+  if (!r) return;
+  const n = N(r.dataset.id);
+  if (S.persp === 'flows') setPersp('structure', {camera: false});
+  select({type: 'node', id: n.id});
+  focusNode(n);
+});
+$('#tree').addEventListener('dblclick', (e) => { const r = e.target.closest('[data-id]'); const n = r && N(r.dataset.id); if (n?.children.length && n.kind !== 'system') drill(n); });
+
+// the edge filter: one switch per kind, with how many relations of it the perspective holds; click one to switch it,
+// Alt-click (or double-click) to show it alone
+function buildEdgeCard() {
+  if (!M) return;
+  const all = perspAll();
+  const count = {};
+  for (const e of all) count[ekind(e)] = (count[ekind(e)] || 0) + 1;
+  $('#ek').innerHTML = EDGE_KINDS.map(([k, label]) => {
+    const {color, dash} = edgeStyle(k);
+    const style = `border-color:${color};${dash.length ? `border-top-style:${dash[0] <= 2 ? 'dotted' : 'dashed'}` : ''}`;
+    return `<button data-k="${k}" class="${S.hideKinds.has(k) ? 'off' : ''}" ${count[k] ? '' : 'disabled'} title="${count[k] ?? 0} ${esc(label)} · click to switch, Alt-click to show only these"><i class="ln" style="${style};width:16px"></i>${esc(label)}<b>${count[k] ?? 0}</b></button>`;
+  }).join('');
+  $('#ekall').style.visibility = S.hideKinds.size ? 'visible' : 'hidden';
+  $('#scope').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.scope === S.scope));
+  const hasSel = S.sel?.type === 'node' || S.sel?.type === 'bundle';
+  $('#scopehint').textContent = S.scope === 'focus' && !hasSel ? 'Select a box, or point at one, to see its edges.' : '';
+  $('#scopehint').style.display = $('#scopehint').textContent ? 'block' : 'none';
+}
+$('#ek').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-k]');
+  if (!b) return;
+  const k = b.dataset.k;
+  if (e.altKey || e.detail > 1) { S.hideKinds = new Set(EDGE_KINDS.map(([x]) => x).filter((x) => x !== k)); }
+  else if (S.hideKinds.has(k)) S.hideKinds.delete(k);
+  else S.hideKinds.add(k);
+  buildEdgeCard(); if (S.sel) renderPanel({keepScroll: true}); kick();
+});
+$('#ekall').onclick = () => { S.hideKinds.clear(); buildEdgeCard(); if (S.sel) renderPanel({keepScroll: true}); kick(); };
+$('#scope').addEventListener('click', (e) => { const b = e.target.closest('[data-scope]'); if (!b) return; S.scope = b.dataset.scope; store.set('archmap-scope', S.scope); buildEdgeCard(); kick(); });
+
+// the minimap: the whole layout, what is open, and where the view is; click or drag to move there
+const mini = $('#mini'), mctx = mini.getContext('2d');
+let miniT = null;
+function drawMini() {
+  if (!L || W < 900) { mini.style.display = 'none'; return; }
+  const [lw, lh] = L.size;
+  const v = {x: -T.x / T.k, y: -T.y / T.k, w: W / T.k, h: H / T.k};
+  const fits = v.x <= 1 && v.y <= 1 && v.x + v.w >= lw - 1 && v.y + v.h >= lh - 1;
+  if (fits && !miniDrag) { mini.style.display = 'none'; return; }
+  mini.style.display = 'block';
+  const mw = 200, mh = 130, dpr = DPR;
+  if (mini.width !== mw * dpr) { mini.width = mw * dpr; mini.height = mh * dpr; }
+  const s = Math.min((mw - 14) / lw, (mh - 14) / lh), ox = (mw - lw * s) / 2, oy = (mh - lh * s) / 2;
+  miniT = {s, ox, oy};
+  mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  mctx.clearRect(0, 0, mw, mh);
+  for (const n of M.pre) {
+    const r = L.rect[n.id];
+    if (!r || r[2] * s < 1.2) continue;
+    const x = ox + r[0] * s, y = oy + r[1] * s, w = r[2] * s, h = r[3] * s;
+    if (L.open.has(n.id)) { mctx.strokeStyle = rgba(P.kind[n.kind] || P.muted, isFrameKind(n.kind) ? 0.25 : 0.5); mctx.lineWidth = 0.8; mctx.strokeRect(x, y, w, h); }
+    else { mctx.fillStyle = rgba(P.kind[n.kind] || P.muted, 0.45); mctx.fillRect(x, y, w, h); }
+  }
+  const vx = ox + v.x * s, vy = oy + v.y * s;
+  mctx.fillStyle = rgba(P.accent, 0.08);
+  mctx.fillRect(vx, vy, v.w * s, v.h * s);
+  mctx.strokeStyle = P.accent;
+  mctx.lineWidth = 1.5;
+  mctx.strokeRect(vx, vy, v.w * s, v.h * s);
+}
+let miniDrag = false;
+const miniGo = (e) => {
+  if (!miniT) return;
+  const wx = (e.offsetX - miniT.ox) / miniT.s, wy = (e.offsetY - miniT.oy) / miniT.s;
+  sel.call(zoom.transform, d3.zoomIdentity.translate(W / 2 - wx * T.k, H / 2 - wy * T.k).scale(T.k));
+};
+mini.addEventListener('pointerdown', (e) => { miniDrag = true; mini.setPointerCapture(e.pointerId); miniGo(e); });
+mini.addEventListener('pointermove', (e) => { if (miniDrag) miniGo(e); });
+mini.addEventListener('pointerup', () => { miniDrag = false; kick(); });
+
+// ---------- interaction ----------
+let downAt = null;
+cv.addEventListener('pointerdown', (e) => { downAt = [e.offsetX, e.offsetY]; cv.classList.add('grabbing'); hideTip(); });
+window.addEventListener('pointerup', () => cv.classList.remove('grabbing'));
+let clickTimer = null;
+cv.addEventListener('click', (e) => {
+  if (!M || (downAt && Math.hypot(e.offsetX - downAt[0], e.offsetY - downAt[1]) > 4)) return;
+  const h = hitAt(e.offsetX, e.offsetY);
+  if (!h) { if (S.persp !== 'flows') select(null); return; }
+  if (h.type === 'btn') { toggle(N(h.id), h.act === 'open'); return; }
+  if (h.type === 'node') {
+    const n = N(h.id);
+    if (S.persp === 'flows') setPersp('structure', {camera: false});
+    select(h);
+    // a closed box opens on a click; wait a moment, a double click drills in instead
+    if (n.children.length && n._open < 0.5) { clearTimeout(clickTimer); clickTimer = setTimeout(() => toggle(n, true), e.detail > 1 ? 0 : 230); }
+  } else select(h);
+});
+cv.addEventListener('dblclick', (e) => {
+  clearTimeout(clickTimer);
+  const n = hitNode(e.offsetX, e.offsetY);
+  if (n && n.children.length && n.kind !== 'system') drill(n);
+});
+cv.addEventListener('pointermove', (e) => {
+  if (!M || e.buttons) return;
+  const h = hitAt(e.offsetX, e.offsetY);
+  const same = JSON.stringify(h) === JSON.stringify(S.hover);
+  S.hover = h;
+  cv.classList.toggle('pointer', !!h);
+  if (!same) kick();
+  showTip(h, e.offsetX, e.offsetY);
+});
+cv.addEventListener('pointerleave', () => { S.hover = null; hideTip(); kick(); });
+
+const tip = $('#tip');
+function hideTip() { tip.style.display = 'none'; }
+function showTip(h, x, y) {
+  if (!h) return hideTip();
+  let html = '';
+  if (h.type === 'node') {
+    const n = N(h.id);
+    const first = (n.description || '').split(/(?<=\.)\s/)[0];
+    html = `<b>${esc(n.title)}</b><div class="m">${esc([KIND_LABEL[n.kind], n.tech, n.children.length ? n.summary : ''].filter(Boolean).join(' · '))}</div>${first ? `<div>${esc(first)}</div>` : ''}`;
+  } else {
+    const B = frame.bundles.get(h.key);
+    if (!B) return hideTip();
+    const items = B.edges.slice(0, 6).map((e) => `<li><span class="dir">${dirArrow(e, B.a)}</span>${esc(e.title || e.kind)}</li>`).join('');
+    html = `<b>${esc(B.a.title)} ↔ ${esc(B.b.title)}</b><div class="m">${B.edges.length} ${B.edges.length === 1 ? 'relation' : 'relations'} · click for contracts</div><ul>${items}${B.edges.length > 6 ? `<li>+${B.edges.length - 6} more</li>` : ''}</ul>`;
+  }
+  tip.innerHTML = html;
+  tip.style.display = 'block';
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  tip.style.left = `${clamp(x + 16, 8, W - tw - 8)}px`;
+  tip.style.top = `${y + 18 + th > H ? y - th - 12 : y + 18}px`;
+}
+const dirArrow = (e, a) => (inSub(a, N(e.source)) ? '→' : '←');
+
+function select(h) {
+  S.sel = h;
+  renderPanel();
+  renderTree();
+  buildEdgeCard();
+  kick();
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT') { if (e.key === 'Escape') { e.target.blur(); closeSearch(); } return; }
+  if (e.key === 'Escape') { if (S.persp === 'flows') stopPlay(); select(null); }
+  else if (e.key === 'f' || e.key === 'F') fitAll();
+  else if (e.key === 'Enter' && S.sel?.type === 'node' && N(S.sel.id)?.children.length) drill(N(S.sel.id));
+  else if (e.key === 'Backspace' && S.drill) { e.preventDefault(); const up = N(S.drill).anc.filter((a) => a.kind !== 'system').pop(); undrill(up ? up.id : null); }
+  else if (e.key === '+' || e.key === '=') zoomBy(1.5);
+  else if (e.key === '-' || e.key === '_') zoomBy(1 / 1.5);
+  else if (e.key === '/') { e.preventDefault(); $('#q').focus(); }
+  else if (S.persp === 'flows' && (e.key === 'ArrowRight' || e.key === 'ArrowDown')) { e.preventDefault(); stopPlay(); goStep(S.step + 1); }
+  else if (S.persp === 'flows' && (e.key === 'ArrowLeft' || e.key === 'ArrowUp')) { e.preventDefault(); stopPlay(); goStep(S.step - 1); }
+});
+$('#zin').onclick = () => zoomBy(1.6);
+$('#zout').onclick = () => zoomBy(1 / 1.6);
+$('#zfit').onclick = () => fitAll();
+
+// perspectives
+$('#persp').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-p]');
+  if (b) setPersp(b.dataset.p);
+});
+function setPersp(p, {camera = true} = {}) {
+  S.persp = p;
+  stopPlay();
+  document.querySelectorAll('#persp button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.p === p)));
+  if (p === 'flows') {
+    S.sel = null;
+    if (!S.flowId || !M.flows.some((f) => f.id === S.flowId)) S.flowId = M.flows[0]?.id ?? null;
+    if (camera) openFlow();
+  } else if (p === 'entities' && camera) {
+    // open every store that holds entities
+    // (a store that groups its entities opens on its groups: each a domain, with the links between domains)
+    const stores = M.pre.filter((n) => n.kind !== 'entity' && n.kind !== 'group' && n.children.some((c) => N(c).kind === 'entity' || N(c).synthetic));
+    stores.forEach((n) => reveal(n, {self: true}));
+    if (stores.length) relayout({camera: 'fit'});
+  }
+  buildEdgeCard();
+  renderPanel();
+  kick();
+}
+
+// flows: a flow opens every box its steps pass through, once, so the map stays still while the steps play
+function openFlow() {
+  const f = M.flows.find((x) => x.id === S.flowId);
+  if (!f) return;
+  for (const st of f.steps) for (const id of [st.source, st.target]) if (N(id)) reveal(N(id));
+  relayout({camera: () => stepT(f.steps[clamp(S.step, 0, f.steps.length - 1)])});
+  renderPanel();
+}
+function stepT(st) {
+  const a = st && rep(N(st.source)), b = st && rep(N(st.target));
+  if (!a || !b) return T;
+  // titles at 15 px at most, and 9 px at least (when both ends don't fit at that, the source end)
+  return readableFit([rectOf(a), rectOf(b)], 9 / Math.max(fontOf(a), fontOf(b)), {pad: 110, maxK: 15 / Math.min(fontOf(a), fontOf(b))});
+}
+function goStep(i, {force = false} = {}) {
+  const f = M.flows.find((x) => x.id === S.flowId);
+  if (!f) return;
+  const next = clamp(i, 0, f.steps.length - 1);
+  if (next === S.step && !force) return;
+  S.step = next;
+  if (force) return openFlow();
+  flyTo(stepT(f.steps[S.step]));
+  renderPanel();
+  kick();
+}
+function stopPlay() { if (S.playing) { clearInterval(S.playing); S.playing = null; renderPanel(); } }
+function togglePlay() {
+  if (S.playing) return stopPlay();
+  const f = M.flows.find((x) => x.id === S.flowId);
+  if (S.step >= f.steps.length - 1) goStep(0);
+  S.playing = setInterval(() => {
+    const fl = M.flows.find((x) => x.id === S.flowId);
+    if (!fl || S.step >= fl.steps.length - 1) return stopPlay();
+    goStep(S.step + 1);
+  }, 2600);
+  renderPanel();
+}
+
+// ---------- panel ----------
+const panel = $('#panel');
+function contractLinks(refs) {
+  return refs.map((c) => {
+    const url = M.contracts[c];
+    const label = c.replace(/^providers\//, '');
+    return url ? `<a href="${esc(url)}" target="_blank" rel="noopener"><code>${esc(label)}</code></a>` : `<code title="not found in a local checkout">${esc(label)}</code>`;
+  }).join(' ');
+}
+function relHtml(e, from) {
+  const tags = (e.tags || []).map((t) => `<span class="tag ${esc(t)}">${t === 'undeclared' ? 'not in providers.json' : t === 'nocontract' ? 'no contract' : esc(t)}</span>`).join('');
+  const d = [e.layer === 'entity' ? e.kind : e.kind === 'call' ? 'calls' : e.kind, e.via && `via ${e.via}`].filter(Boolean).join(' · ');
+  const c = e.contracts.length ? `<div class="c">${contractLinks(e.contracts)}</div>` : '';
+  const ev = e.evidence ? `<div class="d">evidence: ${esc(e.evidence)}</div>` : '';
+  const who = `${esc(N(e.source)?.title)} → ${esc(N(e.target)?.title)}`;
+  const dp = e.diff ? `<span class="pill ${e.diff}">${OP_WORD[e.diff]}</span>` : '';
+  const df = e.diff === 'changed' ? fieldsHtml(e.dfields) : '';
+  return `<div class="rel"><div class="t"><span class="dir">${from ? dirArrow(e, from) : ''}</span>${esc(e.title || e.kind)}${tags}${dp}</div><div class="d">${who} · ${esc(d)}</div>${c}${ev}${df}<div class="d">${esc(e.file)}:${e.line}</div></div>`;
+}
+const crumbs = (n) => `<div class="crumbs">${n.anc.map((a) => `<a href="#" data-go="${esc(a.id)}">${esc(a.title)}</a><span>›</span>`).join('')}</div>`;
+function renderPanel({keepScroll = false} = {}) {
+  if (!M) return;
+  const scroll = panel.scrollTop;
+  let html = '';
+  if (S.persp === 'flows') html = flowPanel();
+  else if (S.sel?.type === 'node' && N(S.sel.id)) html = nodePanel(N(S.sel.id));
+  else if (S.sel?.type === 'bundle') html = bundlePanel();
+  else html = overviewPanel();
+  panel.innerHTML = html;
+  panel.scrollTop = keepScroll ? scroll : 0;
+}
+function nodePanel(n) {
+  const col = P.kind[n.kind] || P.muted;
+  const facts = [
+    ['repo', n.repo && `<code>${esc(n.repo)}</code>`], ['tech', esc(n.tech)], ['code', n.code && `<code>${esc(n.code)}</code>`],
+    ['table', n.table && `<code>${esc([].concat(n.table).join(', '))}</code>`], ['owner', n.owner && (N(n.owner) ? `<a href="#" data-go="${esc(n.owner)}">${esc(N(n.owner).title)}</a>` : esc(n.owner))], ['evidence', esc(n.evidence)], ['source', n.file && `<code>${esc(n.file)}:${n.line}</code>`],
+  ].filter(([, v]) => v);
+  const inner = n.children.length ? `<h3>Inside · ${esc(n.summary)}</h3><div class="chips">${n.children.slice(0, 40).map((c) => `<button class="chip" data-go="${esc(c)}">${esc(N(c).title)}</button>`).join('')}${n.children.length > 40 ? `<span class="chip">+${n.children.length - 40} more</span>` : ''}</div>` : '';
+  const isOpen = L && L.open.has(n.id);
+  const acts = n.children.length && n.kind !== 'system'
+    ? `<div class="acts"><button data-act="${isOpen ? 'close' : 'open'}" data-id="${esc(n.id)}">${isOpen ? 'Close' : 'Open'}</button>${S.drill === n.id ? `<button data-act="undrill">Back to the whole map</button>` : `<button data-act="drill" data-id="${esc(n.id)}" title="Double-click a box, or Enter">Drill in</button>`}</div>` : '';
+  // connections: edges of the current perspective with one end in this subtree, grouped by the box the other end shows as
+  const groups = new Map();
+  for (const e of perspEdges()) {
+    const s = N(e.source), t = N(e.target);
+    const si = inSub(n, s), ti = inSub(n, t);
+    if (si === ti) continue;
+    const other = rep(si ? t : s);
+    if (!other) continue;
+    if (!groups.has(other)) groups.set(other, []);
+    groups.get(other).push(e);
+  }
+  const conn = [...groups.entries()].sort((a, b) => b[1].length - a[1].length).map(([o, es]) =>
+    `<div class="nb"><header data-go="${esc(o.id)}"><i class="sw" style="border-color:${P.kind[o.kind]}"></i>${esc(o.title)}<small>${es.length}</small></header>${es.map((e) => relHtml(e, n)).join('')}</div>`).join('');
+  const entityLinks = n.kind === 'entity' ? '' : '';
+  const ch = M.diff && changeOf(n);
+  const dpart = !M.diff ? '' : n.diff
+    ? `${n.diff === 'changed' ? fieldsHtml(n.dfields) : ''}${ch ? `<div class="files">${changeLinks(ch)}</div>` : ''}`
+    : n.ddTotal ? `<p class="d" style="color:var(--muted);font-size:12.5px">Inside: ${['added', 'changed', 'removed'].filter((k) => n.dd[k]).map((k) => `<span class="op ${k}">${OP_SYM[k]}${n.dd[k]}</span>`).join(' ')}</p>` : '';
+  return `${M.diff ? '<a href="#" class="back" data-act="changes">← All changes</a>' : ''}<div class="kicker"><i style="background:${col}"></i>${esc(KIND_LABEL[n.kind] || n.kind)}</div>${crumbs(n)}<h2>${esc(n.title)}${n.diff ? `<span class="pill ${n.diff}">${OP_WORD[n.diff]}</span>` : ''}</h2>
+    ${n.description ? `<p>${esc(n.description)}</p>` : ''}${dpart}${facts.length ? `<dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>` : ''}
+    ${acts}${inner}<h3>Connections${S.persp !== 'structure' ? ` · ${esc(perspName())}` : ''}${S.hideKinds.size ? ' · filtered' : ''}</h3>${conn || '<p>None in this perspective.</p>'}${entityLinks}`;
+}
+const EDGE_HELP = {call: 'a request to another service or an external API', uses: 'in-process use, or an external product through its SDK', data: 'reads and writes a data store',
+  enqueue: 'puts work on a job or a queue', publish: 'emits events on a channel', subscribe: 'listens on a channel', webhook: 'HTTP callbacks the source pushes',
+  async: 'fire-and-forget telemetry', devtime: 'build, eval or CI time only', entity: 'how records relate: belongs to, has many, refers to, mirrors'};
+const perspName = () => ({structure: 'Structure', data: 'Data flow', entities: 'Entities', flows: 'Use cases'})[S.persp];
+function bundlePanel() {
+  const B = frame?.bundles && [...frame.bundles.values()].find((b) => b.edges.some((e) => S.sel.edgeIds.includes(e.id)));
+  // the picked edge first, then what the change touched, then the rest
+  const rank = (e) => (S.sel.edgeIds.length < (B?.edges.length ?? 0) && S.sel.edgeIds.includes(e.id) ? 0 : e.diff ? 1 : 2);
+  const es = (B ? B.edges : M.edges.filter((e) => S.sel.edgeIds.includes(e.id))).slice().sort((x, y) => rank(x) - rank(y));
+  const a = B?.a ?? N(es[0].source), b = B?.b ?? N(es[0].target);
+  return `${M.diff ? '<a href="#" class="back" data-act="changes">← All changes</a>' : ''}<div class="kicker">${es.length} ${es.length === 1 ? 'relation' : 'relations'}</div><h2><a href="#" data-go="${esc(a.id)}">${esc(a.title)}</a> ↔ <a href="#" data-go="${esc(b.id)}">${esc(b.title)}</a></h2>
+    <p>Every modelled relation between these two boxes at this zoom, with its contract.</p><div class="nb">${es.map((e) => relHtml(e, a)).join('')}</div>`;
+}
+function overviewPanel() {
+  if (M.diff) return diffPanel();
+  const count = (k) => M.pre.filter((n) => n.kind === k).length;
+  const kinds = ['actor', 'webapp', 'service', 'component', 'datastore', 'job', 'queue', 'scheduler', 'external', 'entity'].filter((k) => count(k) || ['actor', 'service', 'component', 'datastore', 'external', 'entity'].includes(k));
+  const persp = {
+    structure: 'Who calls whom. Edges between two boxes merge into one; the number is how many relations it carries.',
+    data: 'Where data is written and copied: stores, traces and mirrors. Other boxes fade.',
+    entities: 'The data map: entities inside their stores and how they relate. Every store with entities is open; a big store shows its entities by domain (open a domain for its tables).',
+  }[S.persp];
+  const repos = M.pre.filter((n) => n.container).length;
+  return `<div class="kicker">${esc(perspName())}</div><h2>${esc(D.name ?? 'The whole system')}</h2><p>${repos} repos, ${M.pre.filter((n) => n.kind !== 'entity' && n.kind !== 'group' && n.kind !== 'root').length} boxes, ${M.pre.filter((n) => n.kind === 'entity').length} entities and ${M.edges.filter((e) => e.layer === 'rel').length} relations${D.source ? `, from ${esc(D.source)}` : ''}. ${esc(persp)}</p>
+    <h3>How to read it</h3><ul class="help">
+      <li><b>Click a box</b> to open it in place: its neighbours make room. <b>−</b> on an open box closes it. Every closed box of a level has the same size; the summary says how much it holds.</li>
+      <li><b>Show</b> (top left) opens the map to a depth: domains, services, or every service open. The <b>outline</b> below it lists what is open; click a row to fly there, its arrow to open it.</li>
+      <li><b>Zoom</b> into a box and it opens; zoom far out and boxes close again (switch it off on the left). The overview at the bottom right shows where you are.</li>
+      <li><b>Edges</b> (left): switch kinds on and off; Alt-click one to see only it. <b>Selection only</b> draws just the edges of the selected box.</li>
+      <li><b>Double-click</b> a box to drill in: it fills the canvas, with what it talks to around it; the breadcrumbs lead back.</li>
+      <li>A selected box stays <b>in focus</b>: only it and its neighbours stay lit, and the panel lists every connection with its contract.</li>
+      <li><b>Hover an edge</b> to read its relations; click it to pin them here.</li>
+      <li><b>Use cases</b> plays a flow step by step on the map.</li>
+      <li><kbd>/</kbd> find · <kbd>F</kbd> fit · <kbd>Enter</kbd> drill in · <kbd>Backspace</kbd> up · <kbd>Esc</kbd> clear</li></ul>
+    <h3>Boxes</h3><div class="legend">${kinds.map((k) => `<span><i class="sw" style="border-color:${P.kind[k]};background:${rgba(P.kind[k], 0.12)};${k === 'external' ? 'border-style:dashed' : ''}"></i>${esc(KIND_LABEL[k])} · ${count(k)}</span>`).join('')}</div>
+    <h3>Edges</h3><ul class="help">${EDGE_KINDS.map(([k, label]) => `<li><b>${esc(label)}</b>: ${esc(EDGE_HELP[k])}</li>`).join('')}<li>A faint curve is a bundle that would cut through other boxes; it shows in full when you point at or select one of its ends.</li></ul>
+    <h3>Source</h3><p>${M.pre.length - 1} boxes and ${M.edges.length} relations from ${D.sourceFiles.length} source files:</p><div class="chips">${D.sourceFiles.map((f) => `<code>${esc(f.file)}</code>`).join(' ')}</div>`;
+}
+// ---------- diff mode: the change list ----------
+const FIELD_NAME = {description: 'description', title: 'title', contract: 'contract', evidence: 'evidence', tags: 'tags', via: 'via', links: 'links', store: 'store', parent: 'parent', group: 'group', code: 'code', tech: 'tech', kind: 'kind', owner: 'owner', members: 'members'};
+function fieldsHtml(fields) {
+  if (!fields?.length) return '';
+  return `<div class="fchg">${fields.map((f) => `<div><i>${esc(FIELD_NAME[f.field] || f.field)}</i>${f.from ? `<del>${esc(f.from)}</del>` : ''}${f.to ? `<ins>${esc(f.to)}</ins>` : ''}</div>`).join('')}</div>`;
+}
+const changeOf = (n) => M.diff.changes.find((c) => (c.type === 'element' || c.type === 'entity' || c.type === 'group') && c.id === n.id);
+const baseName = (p) => p.split('/').pop();
+function changeLinks(c) {
+  const src = c.headUrl || c.baseUrl;
+  const at = c.head || c.base;
+  const s = src ? `<a class="src" href="${esc(src)}" target="_blank" rel="noopener" title="${esc(at.file)}:${at.line}">statement ↗</a>` : '';
+  return s + (c.links || []).map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener" title="${esc(l.repo)}#${l.pr} · ${esc(l.file)} (${esc(l.change)})">${esc(baseName(l.file))}</a>`).join('');
+}
+const edgeOfChange = (c) => M.edges.find((e) => e.layer === 'rel' && e.source === c.source && e.target === c.target && e.title === c.title);
+function changeTitle(c) {
+  if (c.type === 'relation') {
+    const s = N(c.source), t = N(c.target);
+    return {t: c.title, d: `${s?.title ?? c.source} → ${t?.title ?? c.target}`};
+  }
+  const n = N(c.id);
+  const where = n ? n.anc.filter((a) => a.kind !== 'group' && a.kind !== 'system').map((a) => a.title).join(' › ') : '';
+  return {t: c.title ?? c.id, d: [where, c.type === 'flow' ? `${c.steps?.filter((x) => x.op !== 'same').length ?? 0} new or changed steps` : ''].filter(Boolean).join(' · ')};
+}
+const TYPE_LABEL = (c) => (c.type === 'element' ? KIND_LABEL[c.kind] || c.kind : c.type === 'relation' ? 'edge' : c.type);
+function diffPanel() {
+  const d = D.diff;
+  const order = {flow: 0, element: 1, entity: 2, relation: 3, group: 4};
+  const groups = new Map();
+  d.changes.forEach((c, i) => {
+    const g = c.type === 'flow' && !c.repo ? 'Cross-repo flows' : c.repo ?? (c.type === 'entity' ? 'Data map (central)' : 'Landscape (central)');
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push([c, i]);
+  });
+  const prOf = (repo) => d.prs.find((p) => p.repo === repo);
+  const sections = [...groups.entries()].sort((a, b) => (prOf(b[0]) ? 1 : 0) - (prOf(a[0]) ? 1 : 0)).map(([g, list]) => {
+    list.sort((a, b) => order[a[0].type] - order[b[0].type] || ['added', 'changed', 'removed'].indexOf(a[0].op) - ['added', 'changed', 'removed'].indexOf(b[0].op));
+    const pr = prOf(g);
+    const head = `${esc(g)}${pr ? ` <a href="${esc(pr.url)}" target="_blank" rel="noopener" style="font-weight:400">#${pr.number}</a>` : ''}`;
+    const rows = list.map(([c, i]) => {
+      const {t, d: sub} = changeTitle(c);
+      const what = c.op === 'changed' && c.fields?.length ? ` · ${c.fields.map((f) => FIELD_NAME[f.field] || f.field).join(', ')}` : '';
+      return `<div class="chg" data-chg="${i}"><span class="op ${c.op}">${OP_SYM[c.op]}</span><div class="body"><div class="t"><span class="k">${esc(TYPE_LABEL(c))}</span>${esc(t)}</div><div class="d">${esc(sub)}${esc(what)}</div><div class="files">${changeLinks(c)}</div></div></div>`;
+    }).join('');
+    return `<h3>${head} · ${list.length}</h3><div class="nb">${rows}</div>`;
+  }).join('');
+  const prs = d.prs.map((p) => `<a href="${esc(p.url)}" target="_blank" rel="noopener"><b>${esc(p.repo)}#${p.number}</b> ${esc(p.title)}<small>${esc(p.branch)} → ${esc(p.baseBranch)} · ${p.files} files · ${esc(p.state.toLowerCase())}</small></a>`).join('');
+  const sideTxt = (x) => x.repos.filter((r) => r.fragment).map((r) => `${r.name}@${r.branch}`).join(', ');
+  return `<div class="kicker">Architecture diff</div><h2>${esc(d.title)}</h2>
+    <p>The whole system, with what the change adds, changes and removes drawn on it. Click a change to fly to it; zoom in for the components inside a box.</p>
+    <div class="counts">${['added', 'changed', 'removed'].map((k) => `<span class="${k}"><b>${d.counts[k]}</b>${k}</span>`).join('')}</div>
+    <label class="toggle"><input type="checkbox" id="hlbox" ${S.hl ? 'checked' : ''}> Fade what the change does not touch</label>
+    ${prs ? `<div class="prs">${prs}</div>` : ''}
+    <div class="legend" style="margin-top:12px"><span><i class="sw" style="border-color:${P.d.added};background:${P.dsoft.added}"></i>new</span><span><i class="sw" style="border-color:${P.d.changed};background:${P.dsoft.changed}"></i>changed</span><span><i class="sw" style="border-color:${P.d.removed};border-style:dashed"></i>removed (ghost)</span><span><i class="ln" style="border-color:${P.d.added}"></i>new edge</span></div>
+    ${sections}
+    <h3>Compiled from</h3><p class="d" style="font-size:12px;color:var(--muted)">Base: ${esc(sideTxt(d.base))}. Head: ${esc(sideTxt(d.head))}.</p>
+    ${d.warnings?.length ? `<details><summary style="font-size:12.5px;color:var(--muted);cursor:pointer">${d.warnings.length} compiler warning(s) on the head side</summary><pre style="white-space:pre-wrap;font-size:11px">${esc(d.warnings.join('\n'))}</pre></details>` : ''}`;
+}
+function goChange(i) {
+  const c = D.diff.changes[i];
+  if (!c) return;
+  if (c.type === 'flow') {
+    if (c.op === 'removed') return;
+    setPersp('flows', {camera: false});
+    S.flowId = c.id; S.step = 0;
+    goStep(0, {force: true});
+    return;
+  }
+  if (S.persp === 'flows') setPersp('structure', {camera: false});
+  if (c.type === 'relation') {
+    const e = edgeOfChange(c);
+    if (!e) return;
+    const a = N(e.source), b = N(e.target);
+    S.sel = {type: 'bundle', key: null, edgeIds: [e.id]};
+    reveal(a); reveal(b);
+    relayout({camera: () => readableFit([rectOf(rep(a)), rectOf(rep(b))], 8 / Math.max(fontOf(rep(a)), fontOf(rep(b))), {pad: 120})});
+    renderPanel();
+    kick();
+    return;
+  }
+  const n = N(c.id);
+  if (!n) return;
+  if (c.type === 'entity' && S.persp !== 'entities') setPersp('entities', {camera: false});
+  select({type: 'node', id: n.id});
+  focusNode(n, {open: n.children.length > 0 && n.kind !== 'group'});
+}
+// the camera on the change: every touched box at once
+function changeBoxes() {
+  const ns = M.pre.filter((n) => n.kind !== 'root' && n.kind !== 'system' && n.kind !== 'group' && M.diff.inChange.has(n) && (n.diff || M.edges.some((e) => e.diff && (e.source === n.id || e.target === n.id))));
+  return [...new Set(ns.map((n) => rep(n)).filter(Boolean))];
+}
+function changeRect() {
+  const rs = changeBoxes().map(rectOf).filter(Boolean);
+  return rs.length ? union(rs) : null;
+}
+// the camera on the change: every touched box on screen at once when their titles still read (the first view opens
+// every box that holds a change), else the biggest cluster of them that does; a closed box carries a pill with what it
+// hides (+2 ~3), and a click on a change opens what it needs
+function changeT() {
+  const bs = changeBoxes();
+  if (!bs.length) return fitAllT();
+  return readableFit(bs.map(rectOf), 8 / Math.max(...bs.map(fontOf)), {pad: 70});
+}
+function fitChange(dur) { flyTo(changeT(), dur); }
+
+function flowPanel() {
+  const f = M.flows.find((x) => x.id === S.flowId);
+  if (!f) return '<p>No flows in the model.</p>';
+  const pill = (op) => (op ? `<span class="pill ${op}">${OP_WORD[op]}</span>` : '');
+  const picks = M.flows.filter((x) => x.diff !== 'removed').map((x) => `<button class="flowpick" data-flow="${esc(x.id)}" aria-pressed="${x.id === f.id}">${pill(x.diff)}<b>${esc(x.title)}</b><small>${x.steps.length} steps</small></button>`).join('');
+  const removedAfter = (n) => (f.removedSteps || []).filter((r) => r.after === n).map((r) => `<li class="s-removed"><span class="who">${esc(N(r.source)?.title ?? r.source)} → ${esc(N(r.target)?.title ?? r.target)}</span>${esc(r.label)}</li>`).join('');
+  const steps = removedAfter(0) + f.steps.map((s, i) => {
+    const more = [s.contract ? contractLinks(s.contract.split(',').map((c) => c.trim())) : '', `<span class="d" style="color:var(--muted)">${esc(s.file)}:${s.line}</span>`].filter(Boolean).join(' ');
+    const op = f.diff === 'added' ? 'added' : s.diff;
+    const cls = [i === S.step ? 'on' : i < S.step ? 'done' : '', op ? `s-${op}` : ''].join(' ');
+    return `<li data-step="${i}" class="${cls}"><span class="who">${esc(N(s.source)?.title ?? s.source)} → ${esc(N(s.target)?.title ?? s.target)}${s.reply ? ' (reply)' : ''}${M.diff && op && f.diff !== 'added' ? pill(op) : ''}</span>${esc(s.label)}${s.from ? `<span class="was">${esc(s.from)}</span>` : ''}<div class="more">${more}</div></li>${removedAfter(i + 1)}`;
+  }).join('');
+  return `<div class="kicker">Use cases</div><div class="flows">${picks}</div>
+    <h2 style="margin-top:16px">${esc(f.title)}${pill(f.diff)}</h2><p>${esc(f.description)}</p>
+    <div class="player"><button data-act="prev" aria-label="Previous step">←</button><button data-act="play">${S.playing ? 'Pause' : 'Play'}</button><button data-act="next" aria-label="Next step">→</button><span class="n">step ${S.step + 1} of ${f.steps.length}</span></div>
+    <ol class="steps">${steps}</ol>`;
+}
+panel.addEventListener('change', (e) => { if (e.target.id === 'hlbox') { S.hl = e.target.checked; kick(); } });
+panel.addEventListener('click', (e) => {
+  if (e.target.closest('a[href^="http"]')) return;
+  const chg = e.target.closest('[data-chg]');
+  if (chg) { e.preventDefault(); goChange(Number(chg.dataset.chg)); return; }
+  if (e.target.closest('[data-act="changes"]')) { e.preventDefault(); select(null); fitChange(); return; }
+  const go = e.target.closest('[data-go]');
+  if (go) { e.preventDefault(); const n = N(go.dataset.go); if (n) { if (S.persp === 'flows') setPersp('structure', {camera: false}); select({type: 'node', id: n.id}); focusNode(n); } return; }
+  const fl = e.target.closest('[data-flow]');
+  if (fl) { stopPlay(); S.flowId = fl.dataset.flow; S.step = 0; goStep(0, {force: true}); return; }
+  const st = e.target.closest('[data-step]');
+  if (st && !e.target.closest('a')) { stopPlay(); goStep(Number(st.dataset.step)); return; }
+  const act = e.target.closest('[data-act]');
+  if (act) {
+    const a = act.dataset.act, n = act.dataset.id && N(act.dataset.id);
+    if (a === 'open' || a === 'close') toggle(n, a === 'open');
+    else if (a === 'drill') drill(n);
+    else if (a === 'undrill') undrill(null);
+    else if (a === 'play') togglePlay();
+    else { stopPlay(); goStep(S.step + (a === 'next' ? 1 : -1)); }
+  }
+});
+
+// ---------- search ----------
+const q = $('#q'), qres = $('#qres');
+let qi = 0, qitems = [];
+function closeSearch() { qres.classList.remove('open'); }
+q.addEventListener('input', () => {
+  const s = q.value.trim().toLowerCase();
+  // titles first (starting with the query, then containing it), then ids, tables and repos; shallow boxes before deep ones
+  const score = (n) => { const t = n.title.toLowerCase(); return t === s ? 0 : t.startsWith(s) ? 1 : t.includes(s) ? 2 : 3; };
+  qitems = !s ? [] : M.pre.filter((n) => n.kind !== 'root' && n.kind !== 'system' && (n.title.toLowerCase().includes(s) || n.id.toLowerCase().includes(s) || [].concat(n.table ?? []).some((t) => t.includes(s)) || (n.repo || '') === s))
+    .sort((a, b) => score(a) - score(b) || a.anc.length - b.anc.length).slice(0, 14);
+  qi = 0;
+  renderSearch();
+});
+function renderSearch() {
+  const where = (n) => n.anc.filter((a) => a.kind !== 'system').map((a) => a.title).join(' › ');
+  qres.innerHTML = qitems.map((n, i) => `<li data-i="${i}" class="${i === qi ? 'on' : ''}"><span>${esc(n.title)}<em>${esc(where(n) || 'top level')}</em></span><small>${esc(KIND_LABEL[n.kind])}</small></li>`).join('');
+  qres.classList.toggle('open', qitems.length > 0);
+}
+function pick(n) {
+  closeSearch(); q.value = ''; q.blur();
+  if (S.persp === 'flows') setPersp('structure', {camera: false});
+  select({type: 'node', id: n.id});
+  focusNode(n, {open: n.children.length > 0 && n.kind !== 'group'});
+}
+q.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') { qi = Math.min(qi + 1, qitems.length - 1); renderSearch(); e.preventDefault(); }
+  else if (e.key === 'ArrowUp') { qi = Math.max(qi - 1, 0); renderSearch(); e.preventDefault(); }
+  else if (e.key === 'Enter' && qitems[qi]) pick(qitems[qi]);
+});
+qres.addEventListener('mousedown', (e) => { const li = e.target.closest('li'); if (li) { e.preventDefault(); pick(qitems[Number(li.dataset.i)]); } });
+q.addEventListener('blur', () => setTimeout(closeSearch, 100));
+
+// ---------- theme ----------
+const THEMES = ['auto', 'light', 'dark'];
+// ?theme=light|dark|auto (an embedding app's theme) wins over the stored choice
+let theme = (/^(light|dark|auto)$/.exec(new URLSearchParams(location.search).get('theme') ?? '') ?? [])[0] || store.get('archmap-theme') || 'auto';
+function applyTheme() {
+  if (theme === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', theme);
+  $('#theme').title = `Theme: ${theme}`;
+  readPalette();
+  if (M) { renderPanel(); buildEdgeCard(); renderTree(); kick(); }
+}
+$('#theme').onclick = () => { theme = THEMES[(THEMES.indexOf(theme) + 1) % 3]; store.set('archmap-theme', theme); applyTheme(); };
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+
+// ---------- size ----------
+function resize() {
+  const r = cv.getBoundingClientRect();
+  W = r.width; H = r.height; DPR = window.devicePixelRatio || 1;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  kick();
+}
+new ResizeObserver(resize).observe($('#stage'));
+
+// ---------- data: initial load and live updates ----------
+function load(data, {keepView = false} = {}) {
+  const prev = M;
+  D = data;
+  M = indexData(data);
+  cache.clear();
+  memo.clear();
+  if (prev && keepView) {
+    // the same state on the new model: boxes slide from their old place to the new one; zoom, selection, perspective
+    // and flow step stay
+    S.open = new Set([...S.open].filter((id) => N(id)));
+    if (S.drill && !N(S.drill)) S.drill = null;
+    for (const n of M.pre) { const o = prev.byId.get(n.id); if (o) n.fa = o.fa; }
+    if (S.sel?.type === 'node' && !N(S.sel.id)) S.sel = null;
+    if (S.sel?.type === 'bundle') { S.sel.edgeIds = S.sel.edgeIds.filter((id) => M.edges.some((e) => e.id === id)); if (!S.sel.edgeIds.length) S.sel = null; }
+    if (S.flowId && !M.flows.some((f) => f.id === S.flowId)) { S.flowId = M.flows[0]?.id ?? null; S.step = 0; }
+    const f = M.flows.find((x) => x.id === S.flowId);
+    if (f) S.step = clamp(S.step, 0, f.steps.length - 1);
+    buildRail();
+    relayout({camera: 'keep'});
+  } else {
+    buildRail();
+    S.open = defaultOpen(M.byId, M.edges);
+    const seed = data.seed && data.seed.key === stateKey({open: S.open, drill: null}) ? prep(data.seed) : null;
+    const repos = M.pre.filter((n) => n.container).length;
+    $('#brandT').textContent = D.name ? `${D.name} architecture` : 'Architecture map';
+    $('#brandS').textContent = `${repos} repos · ${M.pre.length - 1} boxes · ${M.edges.filter((e) => e.layer === 'rel').length} relations${D.source ? ` · ${D.source}` : ''}`;
+    if (M.diff) {
+      $('#brandT').textContent = 'Architecture diff';
+      $('#brandS').textContent = `${D.diff.title}${D.source ? ` · ${D.source}` : ''}`;
+      S.flowId = (M.flows.find((f) => f.diff === 'added' || f.diff === 'changed') ?? M.flows[0])?.id ?? null;
+    }
+    const cam = () => (M.diff ? changeT() : fitAllT());
+    if (seed) { memo.dirs = new Map(Object.entries(seed.dirs ?? {})); cache.set(seed.key, seed); apply(seed, {camera: cam}); }
+    else relayout({camera: cam});
+  }
+  $('#loading').style.display = 'none';
+  renderPanel();
+  kick();
+}
+function showErrors(st) {
+  const box = $('#errors');
+  if (!st.errors?.length) { box.style.display = 'none'; return; }
+  box.innerHTML = `<b>${st.errors.length} compile error${st.errors.length > 1 ? 's' : ''}</b> · the map still shows the last good model<pre>${esc(st.errors.join('\n'))}</pre>`;
+  box.style.display = 'block';
+}
+function connectLive() {
+  const live = $('#live');
+  live.style.display = 'inline-flex';
+  const es = new EventSource('events');
+  es.onopen = () => live.classList.add('on');
+  es.onerror = () => live.classList.remove('on');
+  es.addEventListener('status', (ev) => showErrors(JSON.parse(ev.data)));
+  es.addEventListener('model', (ev) => { const m = JSON.parse(ev.data); showErrors(m); load(m.data, {keepView: !!M}); });
+  es.addEventListener('reload', () => location.reload());
+}
+
+readPalette();
+resize();
+S.auto = store.get('archmap-auto') !== '0';
+S.scope = store.get('archmap-scope') === 'focus' ? 'focus' : 'all';
+$('#autobox').checked = S.auto;
+(async () => {
+  if (document.fonts?.ready) document.fonts.ready.then(() => kick());
+  if (!D) {
+    try { D = await (await fetch('data.json', {cache: 'no-store'})).json(); }
+    catch (e) { $('#loading').textContent = `Could not load data.json (${e.message}). Open the built dist/index.html, or run node serve.mjs.`; }
+  }
+  if (D) load(D);
+  if (LIVE) connectLive();
+})();
+// test hook: lets the screenshot script drive the camera and state
+// setK moves the camera without opening or closing anything; zoomTo(k) acts like the user's wheel (it may open or close boxes)
+window.__map = {S, get T() { return T; }, get L() { return L; }, setK(k, cx, cy) { const c = cx == null ? [L.size[0] / 2, L.size[1] / 2] : [cx, cy]; sel.call(zoom.transform, d3.zoomIdentity.translate(W / 2 - c[0] * k, H / 2 - c[1] * k).scale(k)); },
+  zoomTo(k, cx, cy) { this.setK(k, cx, cy); autoLOD(); }, idle, rectOf: (id) => rectOf(N(id)),
+  select: (id) => select(id ? {type: 'node', id} : null), setPersp, goStep, focusNode: (id, o) => focusNode(N(id), o), get frame() { return frame; }, get M() { return M; }, levels: () => M.levels,
+  setLevel, open: (id) => toggle(N(id), true), close: (id) => toggle(N(id), false), drill: (id) => drill(N(id)), undrill,
+  goChange, fitChange, changeRect: () => M.diff && changeRect(), setHl: (v) => { S.hl = v; kick(); }};
+</script>
+</body>
+</html>
