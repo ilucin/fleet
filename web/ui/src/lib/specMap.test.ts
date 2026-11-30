@@ -329,3 +329,18 @@ describe('spec map: a big map stays usable', () => {
     expect(open.h).toBeGreaterThan(m3.h)
   })
 })
+
+describe('spec map: other repos’ specs (providers convention)', () => {
+  it('lays a provider module outside the review in a band of its own, after the repos, before the agent’s', () => {
+    const m = withAgent()
+    const prov: SpecMapNode = { id: 'p:acme/mail:plain/external/send', kind: 'module', repo: null, name: 'plain/external/send', status: 'same', source: 'spec', at: null, text: '', provider: { name: 'mail', repo: 'acme/mail', fetched: false } }
+    const map: SpecMapResponse = { ...m, nodes: [...m.nodes!, prov], edges: [...m.edges!, edge('imports', 'm:api:orders', prov.id, 'same', true)] }
+    const l = layoutMap(map, visibleIds(map, { changedOnly: false, hidden: new Set() }))
+    const kinds = l.bands.map((b) => b.repo?.id ?? b.kind)
+    expect(kinds).toEqual(['api', 'web', 'providers', 'agent'])
+    const box = l.agents.find((a) => a.node.id === prov.id)!
+    expect(box.y).toBeGreaterThan(l.bands[2].y)
+    expect(l.edges.some((e) => e.edge.to === prov.id)).toBe(true)
+    expect(mapFocus(map, prov.id)!.line).toContain('module of acme/mail (provider mail, not in this review)')
+  })
+})

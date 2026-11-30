@@ -698,6 +698,19 @@ anything else bumps it.
     module's own `> spec: §x`) and section names (`implementation reqs`, …), sorted.
   - `imports` / `requires`: module → module from the frontmatter lists; an entry resolves to the
     module with that path, else the one whose path ends with it nearest to the importer.
+  - **plain-tools providers convention.** A repo with `plain.config.json` (its directory is the
+    plain root) and `<root>/providers/providers.json` (`{ <name>: { repo: "owner/name", path } }`)
+    names modules by their path under the plain root, and another repo's external spec as
+    `providers/<name>/<module>`; `providers/<self>/<module>` (`self` from `plain.config.json`) is
+    its own `<root>/external/<module>` (or `selfPath`). The differ reads those two files at both
+    sides (`plain.baseMeta` / `headMeta`). Resolution, at the same side: `self` → this repo; a
+    provider whose `repo` is in the review (its remote, any case) → that repo's `<path>/<module>`,
+    a cross-repo edge; a provider outside the review → a node of its own, `p:<owner/name>:<path>/<module>`
+    (`kind: "module"`, `repo: null`, `at: null`, `status: "same"` — the edge says what changed —, `provider: { name, repo, fetched }`, its `text` the
+    description of the copy the convention's install keeps in the git-ignored `<root>/providers/<name>/`
+    of a working tree, read from disk when there; `fetched` says so). Files under
+    `<root>/providers/` are never the repo's own modules. Only an unknown provider, or a module
+    the reviewed provider lacks, is broken.
   - `status`: `added`, `removed`, `same`, and `changed` for a `uses` edge whose `via` differs.
   - A mention resolves to the repo's own concept; a name the repo does not define resolves to
     every other repo that defines it, with `crossRepo: true` (the same for an import that only
@@ -708,7 +721,7 @@ anything else bumps it.
   had (the change removed it while something still names it), or null (it never existed). The
   `imports` / `requires` edge to a removed target (status `removed`) carries `broken: true`.
 - Concept names are letters of any script (`:Čvor:`), then letters, digits, `+ . - _`.
-- `stats: { modules, concepts, edges, changed, crossRepo, broken }`.
+- `stats: { modules, concepts, edges, changed, crossRepo, providers, broken }` (`modules` counts the reviewed repos’ own; `providers` the provider modules outside the review).
 - `source` is `"spec"` on every item built from the files. Items from other layers (agent
   annotations, later) keep the same shapes with their own `source`, so a view can tell them apart.
 
@@ -788,6 +801,8 @@ label, groups as labelled regions around their members, a dot on nodes with note
 shows an agent item's `why` and author (a link to that session when live) and a node's notes. The
 **Agent** toggle hides the layer; "N not drawn" lists the dangling items; **Enrich** starts or opens
 the enrich session.
+
+Provider modules outside the review sit in a dimmed band of their own, "Other repos’ specs".
 
 **Size.** Columns deeper than six wrap into a further row of columns below. With more than 150
 concepts shown, cards list only the concepts something points at (changed, selected, in a group,

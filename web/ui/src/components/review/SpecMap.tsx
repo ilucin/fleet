@@ -396,6 +396,14 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
                     </tspan>
                   </text>
                 </g>
+              ) : b.kind === 'providers' ? (
+                <g key="providers-band">
+                  <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={14} className="fill-muted/20 stroke-border" strokeDasharray="2 4" />
+                  <text x={b.x + 18} y={b.y + 26} className="fill-muted-foreground text-[14px] font-bold">
+                    Other repos’ specs
+                    <tspan className="text-[12px] font-normal">  named here, not in this review</tspan>
+                  </text>
+                </g>
               ) : (
                 <g key="agent-band">
                   <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={14} className="fill-agent/[0.04] stroke-agent/50" strokeDasharray={AGENT_DASH} />
@@ -554,6 +562,27 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
             })}
             {layout.agents.map((a) => {
               const n = a.node
+              if (n.provider)
+                // Another repo's module (providers convention), dimmed: read-only context, not part of the change.
+                return (
+                  <g
+                    key={n.id}
+                    className={cn('cursor-pointer', dim(n.id) ? 'opacity-30' : 'opacity-75')}
+                    onClick={(ev) => {
+                      ev.stopPropagation()
+                      select(n.id)
+                    }}
+                  >
+                    <rect x={a.x} y={a.y} width={a.w} height={a.h} rx={10} className={cn('fill-muted/40 stroke-muted-foreground/50 hover:fill-muted', selected === n.id && 'stroke-primary')} strokeWidth={selected === n.id ? 2.5 : 1.2} strokeDasharray="2 3" />
+                    <text x={a.x + 12} y={a.y + 17} className="fill-muted-foreground font-mono text-[9.5px]">
+                      {clip(n.provider.repo, 30)}
+                    </text>
+                    <text x={a.x + 12} y={a.y + 35} className="fill-foreground text-[12.5px] font-semibold">
+                      {clip(moduleParts(n.name).base, 26)}
+                      <title>{`${n.provider.repo}: ${n.name}.plain${n.text ? `\n\n${n.text}` : ''}`}</title>
+                    </text>
+                  </g>
+                )
               return (
                 <g
                   key={n.id}
@@ -878,7 +907,7 @@ function NodePanel({ node, map, repo, agent, onSelect, onOpenFile, authorName, o
           </div>
           <div className="mt-0.5 font-semibold [overflow-wrap:anywhere]">{node.kind === 'module' && !agentNode ? `${node.name}.plain` : node.name}</div>
           <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground" title={repo?.root ?? undefined}>
-            {repo ? repoName(repo) : node.repo ? node.repo : agentNode ? 'outside the specs' : ''}
+            {repo ? repoName(repo) : node.repo ? node.repo : node.provider ? node.provider.repo : agentNode ? 'outside the specs' : ''}
             {module ? ` · ${moduleParts(module.name).base}` : ''}
           </div>
         </div>
@@ -886,6 +915,12 @@ function NodePanel({ node, map, repo, agent, onSelect, onOpenFile, authorName, o
           <XIcon className="size-4" />
         </button>
       </div>
+      {node.provider ? (
+        <p className="mt-2 text-xs text-muted-foreground">
+          A module of <span className="font-mono">{node.provider.repo}</span> (provider <span className="font-mono">{node.provider.name}</span>), which this review does not hold.
+          {node.provider.fetched ? ' Its description is from the copy in the checkout.' : ' No copy of it is in the checkout.'}
+        </p>
+      ) : null}
       {node.text ? (
         <p className={cn('mt-2.5 font-serif leading-relaxed [font-family:ui-serif,Georgia,serif]', node.status === 'removed' && 'text-muted-foreground line-through decoration-diff-del/60')}>
           <Inline text={node.text} onTerm={findTerm} />

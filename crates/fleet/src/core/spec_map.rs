@@ -308,11 +308,21 @@ pub fn render(map: &Value) -> String {
     }
     o.push_str("\nnodes  (id · kind · status — text)\n");
     for n in map["nodes"].as_array().into_iter().flatten() {
+        let prov = n["provider"]["repo"]
+            .as_str()
+            .map(|r| {
+                format!(
+                    "  [provider {}: {r}, not in this review]",
+                    s(&n["provider"], "name")
+                )
+            })
+            .unwrap_or_default();
         o.push_str(&format!(
-            "  {} · {} · {}{} — {}\n",
+            "  {} · {} · {}{}{} — {}\n",
             s(n, "id"),
             s(n, "kind"),
             s(n, "status"),
+            prov,
             by(n),
             cut(s(n, "text"), 200)
         ));
@@ -559,5 +569,9 @@ mod tests {
         );
         assert!(t.contains("edge ae:gone: missing c:acme/shop:Basket"));
         assert!(t.contains("agent layer: rev 2, 1 groups, 1 nodes, 2 edges, 1 notes"));
+        let p = render(
+            &json!({ "nodes": [{ "id": "p:acme/mail:plain/external/send", "kind": "module", "status": "same", "text": "", "provider": { "name": "mail", "repo": "acme/mail" } }] }),
+        );
+        assert!(p.contains("p:acme/mail:plain/external/send · module · same  [provider mail: acme/mail, not in this review]"));
     }
 }

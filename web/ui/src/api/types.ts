@@ -2125,6 +2125,12 @@ export interface SpecMapNode {
   notes?: SpecMapNote[]
   /** a module: imports / requires that point at no module */
   broken?: SpecMapBroken[]
+  /**
+   * A module of another repo the reviewed ones name but the review does not hold (plain-tools
+   * providers convention: `providers/<name>/<module>`); `repo` null, `at` null. `fetched`: its
+   * copy was in the checkout, so `text` is its description.
+   */
+  provider?: { name: string; repo: string; fetched: boolean }
 }
 
 export type SpecMapEdgeKind = 'defines' | 'refers' | 'uses' | 'imports' | 'requires' | 'agent'
@@ -2207,7 +2213,7 @@ export interface SpecMapResponse {
   repos?: SpecMapRepo[]
   nodes?: SpecMapNode[]
   edges?: SpecMapEdge[]
-  stats?: { modules: number; concepts: number; edges: number; changed: number; crossRepo: number; broken?: number }
+  stats?: { modules: number; concepts: number; edges: number; changed: number; crossRepo: number; providers?: number; broken?: number }
   /** the agent layer's groups (older servers: absent) */
   groups?: SpecMapGroup[]
   annotations?: SpecMapAnnotations

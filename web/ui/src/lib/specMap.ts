@@ -67,8 +67,10 @@ export interface CardLayout extends Box {
 }
 
 export interface BandLayout extends Box {
-  /** null: the band of agent nodes that belong to no repo */
+  /** null: a band of nodes that belong to no reviewed repo (`kind` says which) */
   repo: SpecMapRepo | null
+  /** a repo-less band: other repos' specs a reviewed one names (`providers`), or the agent's nodes */
+  kind?: 'providers' | 'agent'
 }
 
 export interface AgentLayout extends Box {
@@ -99,7 +101,7 @@ export interface EdgeLayout {
 export interface MapLayout {
   bands: BandLayout[]
   cards: CardLayout[]
-  /** the agent layer's nodes */
+  /** the agent layer's nodes, and modules of provider repos outside the review (`node.provider`) */
   agents: AgentLayout[]
   /** the agent layer's groups, as regions around their drawn members */
   groups: GroupLayout[]
@@ -436,16 +438,14 @@ export function layoutMap(
     width = Math.max(width, w)
     y = bottom + BAND_PAD + BAND_GAP
   }
-  // The agent's nodes of no (shown) repo: a band of their own, in columns of at most AGENT_COL.
-  const loose = clusterBy(
-    agentNodes.filter((n) => n.repo == null || !repoIds.has(n.repo)),
-    (n) => groupOf(n.id),
-  )
-  if (loose.length) {
+  // Nodes of no (shown) repo, each kind in a band of its own, in columns of at most AGENT_COL:
+  // other repos' specs the reviewed ones name (providers convention), then the agent's.
+  const looseBand = (list: SpecMapNode[], kind: 'providers' | 'agent') => {
+    if (!list.length) return
     const top = y + BAND_HEAD
     let bottom = top
     const cols: SpecMapNode[][] = []
-    loose.forEach((n, i) => (cols[Math.floor(i / AGENT_COL)] ??= []).push(n))
+    list.forEach((n, i) => (cols[Math.floor(i / AGENT_COL)] ??= []).push(n))
     cols.forEach((col, ci) => {
       const x = BAND_PAD + ci * (AGENT_W + COL_GAP / 2)
       const placed = stack(col, top, x, AGENT_W, () => AGENT_H, AGENT_GAP, (n) => groupOf(n.id), false)
@@ -458,10 +458,21 @@ export function layoutMap(
       bottom = Math.max(bottom, placed.end)
     })
     const w = BAND_PAD * 2 + cols.length * (AGENT_W + COL_GAP / 2) - COL_GAP / 2
-    bands.push({ repo: null, x: 0, y, w, h: bottom - y + BAND_PAD })
+    bands.push({ repo: null, kind, x: 0, y, w, h: bottom - y + BAND_PAD })
     width = Math.max(width, w)
     y = bottom + BAND_PAD + BAND_GAP
   }
+  looseBand(
+    nodes.filter((n) => n.provider && !isAgent(n)).sort((a, b) => cmp(a.provider!.repo, b.provider!.repo) || cmp(a.name, b.name)),
+    'providers',
+  )
+  looseBand(
+    clusterBy(
+      agentNodes.filter((n) => n.repo == null || !repoIds.has(n.repo)),
+      (n) => groupOf(n.id),
+    ),
+    'agent',
+  )
   // Groups: their parts (laid out above), plus an outline around each member laid out with another group.
   const groups: GroupLayout[] = []
   if (agent)
@@ -584,7 +595,7 @@ export function mapFocus(map: SpecMapResponse, id: string | null): MapFocus | nu
     const bits = [
       `${agentNode ? `agent ${node.kind}` : node.kind} "${nodeName(node, id)}"`,
       `id ${id}`,
-      node.repo ? `repo ${node.repo}` : agentNode ? 'outside the repos' : '',
+      node.repo ? `repo ${node.repo}` : node.provider ? `module of ${node.provider.repo} (provider ${node.provider.name}, not in this review)` : agentNode ? 'outside the repos' : '',
       module ? `defined in ${module.id}` : '',
       node.status !== 'same' ? `status ${node.status}` : '',
     ].filter(Boolean)

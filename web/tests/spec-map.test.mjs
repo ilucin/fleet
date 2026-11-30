@@ -582,3 +582,66 @@ test('createSpecMapAnnotations: a corrupt file reads as an empty layer that says
   fs.writeFileSync(file, '[1]');
   assert.ok((await store.read(sid)).corrupt, 'not an object counts as corrupt too');
 });
+
+test('buildSpecMap: the plain-tools providers convention — self, a reviewed provider, one outside, broken', () => {
+  const mod = (fm, body) => `---\ndescription: ${body.split(':')[1] ?? 'x'} module.\n${fm}---\n\n***definitions***\n\n${body}\n`;
+  const meta = (self, providers) => [
+    { path: 'plain/plain.config.json', text: JSON.stringify({ self, definitionOrder: true }) },
+    { path: 'plain/providers/providers.json', text: JSON.stringify(providers) },
+  ];
+  const agentFiles = [
+    { path: 'plain/internal/core.plain', text: mod('', '- :AgentCore: is shared.') },
+    { path: 'plain/internal/runner.plain', text: mod('import:\n  - internal/core\n  - providers/shop/orders\n  - providers/mail/send\n  - providers/agent/events\nrequires:\n  - providers/nope/x\n  - providers/shop/missing\n', '- :AgentRunner: runs.') },
+    { path: 'plain/external/events.plain', text: mod('', '- :AgentEvent: is emitted.') },
+    // A committed provider copy is another repo's spec, not this repo's module.
+    { path: 'plain/providers/shop/orders.plain', text: mod('', '- :ShopOrder: copy.') },
+  ];
+  const shopFiles = [
+    { path: 'plain/external/orders.plain', text: mod('', '- :ShopOrder: is an order.') },
+    { path: 'plain/internal/checkout.plain', text: mod('import:\n  - providers/agent/events\n  - providers/shop/orders\n', '- :ShopCheckout: pays.') },
+  ];
+  const side = (files, m, copies = []) => ({ base: files, head: files, baseMeta: m, headMeta: m, headCopies: copies });
+  const map = buildSpecMap([
+    { id: 'acme/agent', label: 'agent', remote: 'acme/agent', plain: side(agentFiles, meta('agent', { shop: { repo: 'acme/shop', path: 'plain/external' }, mail: { repo: 'acme/mail', path: 'plain/external' } }), [{ path: 'plain/providers/mail/send.plain', text: mod('', '- :MailSend: sends mail.') }]) },
+    { id: 'acme/shop', label: 'shop', remote: 'Acme/Shop', plain: side(shopFiles, meta('shop', { agent: { repo: 'acme/agent', path: 'plain/external' } })) },
+  ]);
+  const edges = new Set(map.edges.map((e) => e.id));
+  const nodes = Object.fromEntries(map.nodes.map((n) => [n.id, n]));
+  assert.ok(edges.has('imports:m:acme/agent:plain/internal/runner>m:acme/agent:plain/internal/core'), 'a path under plain/');
+  assert.ok(edges.has('imports:m:acme/agent:plain/internal/runner>m:acme/shop:plain/external/orders'), 'a reviewed provider: across repos');
+  assert.ok(edges.has('imports:m:acme/agent:plain/internal/runner>m:acme/agent:plain/external/events'), 'self');
+  assert.ok(edges.has('imports:m:acme/shop:plain/internal/checkout>m:acme/agent:plain/external/events'));
+  assert.ok(edges.has('imports:m:acme/shop:plain/internal/checkout>m:acme/shop:plain/external/orders'), 'self in the other repo');
+  const mail = nodes['p:acme/mail:plain/external/send'];
+  assert.deepEqual(mail.provider, { name: 'mail', repo: 'acme/mail', fetched: true });
+  assert.equal(mail.repo, null);
+  assert.equal(mail.at, null);
+  assert.equal(mail.text, 'MailSend module.');
+  assert.ok(edges.has('imports:m:acme/agent:plain/internal/runner>p:acme/mail:plain/external/send'));
+  assert.equal(map.edges.find((e) => e.to === mail.id).crossRepo, true);
+  assert.deepEqual(nodes['m:acme/agent:plain/internal/runner'].broken.map((b) => b.name), ['providers/nope/x', 'providers/shop/missing']);
+  assert.equal(map.stats.broken, 2);
+  assert.ok(!nodes['m:acme/agent:plain/providers/shop/orders'], 'a provider copy is never a module of the repo');
+  assert.ok(!map.nodes.some((n) => n.id === 'c:acme/agent:ShopOrder'), 'nor are its concepts');
+  assert.equal(JSON.stringify(buildSpecMap([{ id: 'acme/agent', label: 'agent', remote: 'acme/agent', plain: side(agentFiles, meta('agent', {})) }]).stats.broken), '4', 'unknown providers are broken');
+});
+
+test('differ.plainAll: the providers convention’s config comes along; git-ignored provider copies are read from disk, apart', async (t) => {
+  const r = repo(t);
+  r.write('plain/plain.config.json', '{"self": "agent"}');
+  r.write('plain/providers/providers.json', '{"mail": {"repo": "acme/mail", "path": "plain/external"}}');
+  r.write('.gitignore', 'plain/providers/*/\n');
+  r.write('plain/internal/a.plain', '---\ndescription: A.\nimport:\n  - providers/mail/send\n---\n');
+  r.git('add', '-A');
+  r.git('commit', '-qm', 'base');
+  r.write('plain/providers/mail/send.plain', '---\ndescription: Sends mail.\n---\n');
+  const differ = createDiffer({ run, home: '/nonexistent-home' });
+  const all = await differ.plainAll([r.dir]);
+  const e = all.repos[0];
+  assert.deepEqual(e.plain.headMeta.map((x) => x.path).sort(), ['plain/plain.config.json', 'plain/providers/providers.json']);
+  assert.deepEqual(e.plain.head.map((x) => x.path), ['plain/internal/a.plain'], 'the ignored copy is not a module');
+  assert.deepEqual(e.plain.headCopies.map((x) => x.path), ['plain/providers/mail/send.plain']);
+  const map = buildSpecMap([{ ...e, id: 'acme/agent', remote: 'acme/agent' }]);
+  assert.equal(map.stats.broken, 0);
+  assert.equal(map.nodes.find((n) => n.provider)?.text, 'Sends mail.');
+});

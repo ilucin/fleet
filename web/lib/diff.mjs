@@ -23,6 +23,9 @@ export const MAX_ROOTS = 12;
 export const MAX_PLAIN_BYTES = 512 * 1024;
 /** `.plain` files read per entry and side at most (the spec map). */
 export const MAX_PLAIN_MODULES = 2000;
+/** The plain-tools providers convention's config files the spec map reads beside the modules. */
+const PLAIN_META_RE = /(^|\/)(plain\.config\.json|providers\/providers\.json)$/;
+const MAX_PLAIN_META_BYTES = 64 * 1024;
 /** Files per lazy request (…/diffs/files) at most. */
 export const MAX_LAZY_PATHS = 40;
 /** plainAll reuses a checkout's snapshot (from diffAll, the diff poll) this young. */
@@ -398,15 +401,21 @@ export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir(), n
    * (`blobs`: sha → text) are reused — the base and head sides share their unchanged files.
    */
   async function plainFilesAt(root, rev, blobs) {
-    if (rev === EMPTY_TREE) return { files: [], truncated: false, skipped: [] };
+    if (rev === EMPTY_TREE) return { files: [], truncated: false, skipped: [], meta: [] };
     const { stdout } = await git(root, ['ls-tree', '-r', '-l', '-z', '--full-tree', rev]);
     let truncated = false;
     const want = [];
     const skipped = [];
+    const metaWant = []; // the plain-tools providers convention's config (lib/spec-map.mjs providersConvention)
     for (const rec of stdout.split('\0')) {
       const tab = rec.indexOf('\t');
       if (tab < 0) continue;
       const p = rec.slice(tab + 1);
+      if (PLAIN_META_RE.test(p)) {
+        const [, type, sha, size] = rec.slice(0, tab).trim().split(/\s+/);
+        if (type === 'blob' && Number(size) <= MAX_PLAIN_META_BYTES && metaWant.length < 20) metaWant.push({ path: p, sha });
+        continue;
+      }
       if (!PLAIN_RE.test(p)) continue;
       const [, type, sha, size] = rec.slice(0, tab).trim().split(/\s+/);
       if (type !== 'blob') continue;
@@ -423,12 +432,39 @@ export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir(), n
       want.length = MAX_PLAIN_MODULES;
       truncated = true;
     }
-    const missing = [...new Set(want.map((w) => w.sha).filter((sha) => !blobs.has(sha)))];
+    const missing = [...new Set([...want, ...metaWant].map((w) => w.sha).filter((sha) => !blobs.has(sha)))];
     if (missing.length) {
       const { stdout: out } = await git(root, ['cat-file', '--batch'], { input: `${missing.join('\n')}\n`, encoding: 'buffer' });
       for (const [sha, text] of parseCatFileBatch(out)) blobs.set(sha, text);
     }
-    return { files: want.filter((w) => blobs.has(w.sha)).map((w) => ({ path: w.path, text: blobs.get(w.sha) })), truncated, skipped };
+    const read = (list) => list.filter((w) => blobs.has(w.sha)).map((w) => ({ path: w.path, text: blobs.get(w.sha) }));
+    return { files: read(want), truncated, skipped, meta: read(metaWant) };
+  }
+
+  /**
+   * The `.plain` files under `<plain root>/providers/` of a working tree (where the convention's
+   * install puts other repos' specs, git-ignored) → [{ path, text }], at most 500, each ≤ 512 KB.
+   */
+  async function providerCopies(root, meta) {
+    const cfg = meta.find((x) => /(^|\/)plain\.config\.json$/.test(x.path)) ?? meta.find((x) => /(^|\/)providers\/providers\.json$/.test(x.path));
+    if (!cfg || !root) return [];
+    const plainRoot = /plain\.config\.json$/.test(cfg.path) ? path.posix.dirname(cfg.path) : path.posix.dirname(path.posix.dirname(cfg.path));
+    const top = path.posix.join(plainRoot === '.' ? '' : plainRoot, 'providers');
+    const out = [];
+    const walk = async (rel, depth) => {
+      if (depth > 8 || out.length >= 500) return;
+      const entries = await fsp.readdir(path.join(root, rel), { withFileTypes: true }).catch(() => []);
+      for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+        const r = path.posix.join(rel, e.name);
+        if (e.isDirectory()) await walk(r, depth + 1);
+        else if (e.isFile() && PLAIN_RE.test(e.name) && out.length < 500) {
+          const st = await fsp.stat(path.join(root, r)).catch(() => null);
+          if (st && st.size <= MAX_PLAIN_BYTES) out.push({ path: r, text: await fsp.readFile(path.join(root, r), 'utf8').catch(() => '') });
+        }
+      }
+    };
+    await walk(top, 0);
+    return out;
   }
 
   /**
@@ -451,7 +487,10 @@ export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir(), n
         // A file skipped on both sides is listed once (its head size).
         const skipped = new Map(base.skipped.map((x) => [x.path, { ...x, side: 'base' }]));
         for (const x of head.skipped) skipped.set(x.path, { ...x, side: 'head' });
-        return { ...m, plain: { base: base.files, head: head.files }, truncated: base.truncated || head.truncated, skipped: [...skipped.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) };
+        // A working tree's git-ignored provider copies (plain-tools providers convention): read
+        // from disk for what a reference to them shows, never as the repo's own modules.
+        const headCopies = m.source === 'pr' ? [] : await providerCopies(m.root, head.meta);
+        return { ...m, plain: { base: base.files, head: head.files, baseMeta: base.meta, headMeta: head.meta, headCopies }, truncated: base.truncated || head.truncated, skipped: [...skipped.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) };
       } catch (err) {
         return { ...m, error: err.message || String(err) };
       }
