@@ -426,10 +426,10 @@ fn web_build_runs_npm_ci_then_build() {
     let lines: Vec<&str> = s.lines().collect();
     assert_eq!(lines.len(), 2, "{s}");
     assert!(
-        lines[0].ends_with("/ui ci"),
+        lines[0].contains("/ui && ") && lines[0].ends_with(" ci"),
         "no node_modules → npm ci first: {s}"
     );
-    assert!(lines[1].ends_with("/ui run build"), "{s}");
+    assert!(lines[1].contains("/ui && ") && lines[1].ends_with(" run build"), "{s}");
 
     std::fs::create_dir_all(web.join("ui/node_modules")).unwrap();
     let s = run(&[]);

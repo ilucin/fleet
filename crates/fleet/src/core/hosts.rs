@@ -297,7 +297,11 @@ else echo {missing} >&2; exit 127; fi"
 
 /// Print a command the way a shell would read it (for dry-run and debug).
 pub fn display_command(c: &Command) -> String {
-    let mut out = shq_min(&c.get_program().to_string_lossy());
+    let mut out = match c.get_current_dir() {
+        Some(d) => format!("cd {} && ", shq_min(&d.to_string_lossy())),
+        None => String::new(),
+    };
+    out.push_str(&shq_min(&c.get_program().to_string_lossy()));
     for a in c.get_args() {
         out.push(' ');
         out.push_str(&shq_min(&a.to_string_lossy()));

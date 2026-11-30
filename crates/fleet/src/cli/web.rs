@@ -62,7 +62,9 @@ pub fn build_commands(o: &BuildOpts) -> Result<Vec<Command>> {
     })?;
     let npm_in = |args: &[&str]| {
         let mut c = Command::new(&npm);
-        c.arg("--prefix").arg(&ui).args(args);
+        // run inside the UI dir rather than `--prefix`: npm 11 `ci --prefix <dir>` takes <dir>
+        // for a dependency missing from the lock file ("Missing: ui@0.0.0") and fails
+        c.current_dir(&ui).args(args);
         c
     };
     let mut out = Vec::new();
