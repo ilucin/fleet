@@ -154,6 +154,8 @@ export async function fetchPeerHost(name, baseUrl, { timeoutMs = 6000, now = Dat
       ...(typeof host.home === 'string' && host.home ? { home: host.home } : {}),
       ...(host.notes && typeof host.notes === 'object' ? { notes: host.notes } : {}),
       ...(Array.isArray(host.stacks) ? { stacks: host.stacks } : {}),
+      // Its architecture maps (lib/architectures.mjs), so the UI served from any host finds the one that builds them.
+      ...(Array.isArray(host.architectures) ? { architectures: host.architectures } : {}),
       // Its load verdict (lib/load.mjs), when it watches it: the UI marks a host under heavy load.
       ...(host.load && typeof host.load === 'object' && typeof host.load.state === 'string' ? { load: host.load } : {}),
       sessions,
