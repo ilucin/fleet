@@ -333,7 +333,7 @@ src/
     and — in a browser tab — the 20px left edge (the browser's own back swipe);
   - **Chat** polls `messages` every 3s (60 → 200 → 500 with "Load older", which keeps the same
     message under the thumb); bubbles for user / Claude, quiet progress notes (hideable), centred
-    command / system lines, time captions per burst, "Claude is working…" / "Needs you" footer;
+    command / system lines, time captions per burst, "Agent is working..." / "Needs you" footer;
     markdown via `lib/markdown.ts` (AST, pure) + `components/Markdown.tsx` (React elements only,
     `http(s)` links only);
   - it follows the tail (`hooks/useFollowScroll.ts`): scrolling up pauses and shows "Latest";
@@ -476,7 +476,7 @@ src/
   **Submit review (n)** in the header sends all drafts in one prompt with an optional overall
   note (⌘↵ in the composer: a review comment once one is pending, else a single comment). Each
   thread sits under its last line with the session's answer (final messages; interim narration
-  only until there is one), its state (pending / sent / queued / Claude is working…), Reply,
+  only until there is one), its state (pending / sent / queued / Agent is working...), Reply,
   Resolve and Remove. A thread whose lines changed is *Outdated*; one whose lines left the diff
   shows at the top of its file, one whose file left the diff at the bottom. Polled every 2 s
   while an answer is due, else every 10 s.

@@ -193,7 +193,7 @@ function Typing({ status, waitingFor, asking }: { status: string; waitingFor?: s
             <i key={d} className="size-[5px] animate-dot rounded-full bg-status-busy motion-reduce:animate-none" style={{ animationDelay: `${d}s` }} />
           ))}
         </span>
-        Claude is working…
+        Agent is working...
       </div>
     )
   }

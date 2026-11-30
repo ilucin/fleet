@@ -142,7 +142,7 @@ const STATE_TEXT: Record<ReviewEntry['state'], string> = {
   draft: 'Pending — sent with the review',
   sent: 'Sent to the session…',
   queued: 'Queued — the session is busy',
-  working: 'Claude is working…',
+  working: 'Agent is working...',
   done: '',
 }
 
