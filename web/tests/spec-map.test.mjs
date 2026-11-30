@@ -522,3 +522,63 @@ test('HTTP: …/spec-map/annotations — write, read back merged, fingerprint mo
   assert.deepEqual([withEnrich.annotations.enrich.session, withEnrich.annotations.enrich.tmuxSession], [AGENT, 'enrich-shop']);
   assert.equal((await fetch(`${base}/enrich`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"host":"laptop"}' })).status, 400);
 });
+
+test('buildSpecMap: broken imports / requires are flagged; skipped files listed; non-ASCII names', () => {
+  const mod = (fm, body) => `---\n${fm}---\n\n***definitions***\n\n${body}\n`;
+  const map = buildSpecMap([
+    {
+      id: 'acme/x',
+      label: 'x',
+      plain: {
+        base: [
+          { path: 'a.plain', text: mod('import:\n  - gone\n', '- :Alpha: uses :Čvor:.') },
+          { path: 'gone.plain', text: mod('', '- :Gone: is removed.') },
+          { path: 'čvorovi.plain', text: mod('', '- :Čvor: je čvor.') },
+        ],
+        head: [
+          { path: 'a.plain', text: mod('import:\n  - gone\nrequires:\n  - never-was\n', '- :Alpha: uses :Čvor:.') },
+          { path: 'čvorovi.plain', text: mod('', '- :Čvor: je čvor.') },
+        ],
+      },
+      truncated: true,
+      skipped: [{ path: 'huge.plain', bytes: 600000, reason: 'size', side: 'head' }],
+    },
+  ]);
+  const nodes = Object.fromEntries(map.nodes.map((n) => [n.id, n]));
+  assert.deepEqual(nodes['m:acme/x:a'].broken, [
+    { kind: 'imports', name: 'gone', line: 3, target: 'm:acme/x:gone' },
+    { kind: 'requires', name: 'never-was', line: 5, target: null },
+  ]);
+  const e = map.edges.find((x) => x.id === 'imports:m:acme/x:a>m:acme/x:gone');
+  assert.equal(e.status, 'removed');
+  assert.equal(e.broken, true);
+  assert.equal(map.stats.broken, 2);
+  assert.ok(nodes['c:acme/x:Čvor'], 'a non-ASCII concept is a node');
+  assert.ok(map.edges.some((x) => x.id === 'refers:c:acme/x:Alpha>c:acme/x:Čvor'));
+  assert.deepEqual(map.repos[0].skipped, [{ path: 'huge.plain', bytes: 600000, reason: 'size', side: 'head' }]);
+  assert.equal(nodes['m:acme/x:čvorovi'].broken, undefined);
+});
+
+test('createSpecMapAnnotations: a corrupt file reads as an empty layer that says so; a write sets it aside', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-specmap-bad-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createSpecMapAnnotations({ dir, now: () => 4242 });
+  const sid = 'aaaaaaaa-0000-0000-0000-000000000003';
+  const file = path.join(dir, `${sid}.json`);
+  fs.writeFileSync(file, '{"rev": 3, "nodes": [');
+  const bad = await store.read(sid);
+  assert.equal(bad.rev, 0);
+  assert.match(bad.corrupt.error, /not valid JSON/);
+  const merged = mergeAnnotations({ nodes: [], edges: [], repos: [] }, bad);
+  assert.match(merged.annotations.corrupt.error, /not valid JSON/);
+  // A no-op patch leaves it alone; a real one moves it aside and starts anew.
+  assert.ok((await store.patch(sid, { author: AGENT, remove: { nodes: ['x'] } })).layer.corrupt);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"rev": 3, "nodes": [');
+  const r = await store.patch(sid, { author: AGENT, upsert: { nodes: [{ id: 'q', kind: 'queue', name: 'q' }] } });
+  assert.equal(r.layer.rev, 1);
+  assert.equal(r.layer.corrupt, undefined);
+  assert.equal(fs.readFileSync(`${file}.corrupt-4242`, 'utf8'), '{"rev": 3, "nodes": [');
+  assert.equal((await store.read(sid)).nodes.length, 1);
+  fs.writeFileSync(file, '[1]');
+  assert.ok((await store.read(sid)).corrupt, 'not an object counts as corrupt too');
+});

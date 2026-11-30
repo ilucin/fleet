@@ -142,6 +142,7 @@ describe('helpers', () => {
       { k: 'ref', id: '§1.2' },
       { k: 'text', t: '.' },
     ])
+    expect(inlineParts('a :Čvor: ok')).toEqual([{ k: 'text', t: 'a ' }, { k: 'term', name: 'Čvor' }, { k: 'text', t: ' ok' }])
   })
   it('gist', () => {
     expect(gist(parsePlain(MOD).specs[0])).toBe('A Widget is made on request')

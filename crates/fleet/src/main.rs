@@ -118,6 +118,25 @@ impl From<BackendArg> for Backend {
     }
 }
 
+/// `fleet spec-map --help`: the patch shape (full rules: docs/architecture.md → Spec map).
+const SPEC_MAP_HELP: &str = "Read a big map in parts: --changed (what the change touched), --node <id> [--depth n]
+(one item and its neighbours); both combine. Ids: modules m:<repo>:<path>, concepts
+c:<repo>:<Name>, agent nodes a:<id>, agent edges ae:<id>, groups g:<id>.
+
+--annotate takes a JSON patch (from a file, or - for stdin):
+  {\"upsert\": {
+     \"groups\": [{\"id\": \"ordering\", \"label\": \"Ordering\", \"kind\": \"bounded context\", \"members\": [\"c:acme/api:Order\", \"a:orders-table\"], \"why\": \"...\"}],
+     \"nodes\":  [{\"id\": \"orders-table\", \"kind\": \"table\", \"name\": \"orders\", \"repo\": \"acme/api\", \"text\": \"...\", \"status\": \"added\", \"why\": \"...\"}],
+     \"edges\":  [{\"id\": \"order-stored\", \"from\": \"c:acme/api:Order\", \"to\": \"a:orders-table\", \"label\": \"stored in\"}],
+     \"notes\":  [{\"id\": \"order-total\", \"on\": \"c:acme/api:Order\", \"text\": \"...\"}]},
+   \"remove\": {\"nodes\": [\"an-old-id\"]},
+   \"replace\": false, \"force\": false}
+  - ids: your own slugs (letters, digits, . _ -; up to 64); an upsert with an existing id updates it
+  - node kind: service, table, external, queue, actor, ui, job, concept, other; repo: a repo id of the map
+  - status (optional): added, changed, removed, same; why (optional): where you saw it, one sentence
+  - replace: drop all of your items first; force: change or remove another session's item
+  - limits: 100 groups, 300 nodes, 600 edges, 600 notes; label 60, name 80, text 600, why 400 chars";
+
 #[derive(Subcommand)]
 enum Commands {
     /// List the live Claude sessions
@@ -168,6 +187,7 @@ enum Commands {
     /// A reviewed session's spec map (its PlainLang specs as one graph, plus the agent layer),
     /// from this host's web server; `--annotate` writes the agent layer (groups, extra nodes /
     /// edges, notes) — what an enrich session runs
+    #[command(after_help = SPEC_MAP_HELP)]
     SpecMap {
         /// the reviewed session: its full id or a unique prefix (≥ 8 chars)
         session: String,
@@ -186,6 +206,15 @@ enum Commands {
         /// With --annotate: who writes (default: this session, from its tmux pane)
         #[arg(long, requires = "annotate")]
         author: Option<String>,
+        /// Only what the change touched (+ the modules of those concepts, the agent items on them)
+        #[arg(long, conflicts_with = "annotate")]
+        changed: bool,
+        /// Only this node (an id, or a name / path naming one node) and its neighbours
+        #[arg(long, value_name = "ID", conflicts_with = "annotate")]
+        node: Option<String>,
+        /// With --node: how many steps out (default 1)
+        #[arg(long, default_value_t = 1, requires = "node")]
+        depth: usize,
     },
 
     /// Ask a session to report itself done once its work is finished (`fleet done`)
@@ -1936,6 +1965,9 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
             json,
             annotate,
             author,
+            changed,
+            node,
+            depth,
         } => fleet::cli::spec_map::run(fleet::cli::spec_map::Args {
             session,
             root,
@@ -1943,6 +1975,9 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
             json,
             annotate,
             author,
+            changed,
+            node,
+            depth,
         })?,
         Commands::Sleep { target, json } => commands::sleep(&target, json)?,
         Commands::Snooze {

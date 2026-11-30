@@ -3,6 +3,7 @@ import { CheckIcon, CircleAlertIcon, Loader2Icon, PencilIcon, RotateCcwIcon, Und
 
 import { useNow } from '@/hooks/useNow'
 import { secondsLeft, type OutboxItem } from '@/lib/outbox'
+import { MapTalkText } from '@/components/session/MapTalkText'
 import { cn } from '@/lib/utils'
 
 export interface OutboxBubblesProps {
@@ -124,7 +125,7 @@ export function OutboxBubbles({ items, desktop = false, onUndo, onRetry, onEdit 
                   : 'border-dashed border-primary/40 bg-accent/60 opacity-80',
             )}
           >
-            {it.text}
+            <MapTalkText text={it.text} render={(t) => t} />
           </div>
           <div className="flex max-w-full min-w-0 items-center gap-1.5 px-1 pt-0.5 text-[0.6875rem] text-dimmer">
             <Status item={it} desktop={desktop} onUndo={onUndo} onRetry={onRetry} onEdit={onEdit} />

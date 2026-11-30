@@ -1,9 +1,10 @@
 import { memo, useEffect, useLayoutEffect, useRef } from 'react'
-import { ChevronRightIcon, ChevronsUpIcon, ClipboardIcon, ClockIcon, CrosshairIcon, HandIcon, Loader2Icon, MessageSquareDashedIcon, SquareSlashIcon, TerminalIcon } from 'lucide-react'
+import { ChevronRightIcon, ChevronsUpIcon, ClipboardIcon, ClockIcon, HandIcon, Loader2Icon, MessageSquareDashedIcon, SquareSlashIcon, TerminalIcon } from 'lucide-react'
 
 import type { Message, SessionDone } from '@/api/types'
 import { DoneCard } from '@/components/session/DoneCard'
 import { LatestButton } from '@/components/session/LatestButton'
+import { MapTalkText } from '@/components/session/MapTalkText'
 import { QuestionCard, type QuestionActions } from '@/components/session/QuestionCard'
 import { Linkified, Markdown } from '@/components/Markdown'
 import { Button } from '@/components/ui/button'
@@ -16,7 +17,6 @@ import { msgKind, sameGroup, splitPasted, visibleMessages } from '@/lib/chat'
 import { pendingQuestion } from '@/lib/questions'
 import { pathCandidates, textPathCandidates } from '@/lib/paths'
 import { CHAT_FONT_REM } from '@/lib/prefs'
-import { splitMapTalk } from '@/lib/specMap'
 import { cn } from '@/lib/utils'
 
 export interface ChatViewProps {
@@ -145,7 +145,7 @@ const Bubble = memo(function Bubble({ m, caption, actions }: { m: Message; capti
             queued ? 'border-dashed border-primary/40 bg-accent/60 opacity-80' : 'border-primary/25 bg-accent',
           )}
         >
-          <UserBody text={text} />
+          <MapTalkText text={text} render={(t) => <UserText text={t} />} />
         </div>
         {queued ? (
           <div className="flex items-center gap-1 px-1 pt-0.5 text-[0.6875rem] text-dimmer">
@@ -322,26 +322,3 @@ function Empty({ icon, text }: { icon: React.ReactNode; text: string }) {
   )
 }
 
-/** A user message; one sent from the review Map's chat shows its brief and focus as chips (lib/specMap.ts splitMapTalk). */
-function UserBody({ text }: { text: string }) {
-  const talk = splitMapTalk(text)
-  if (!talk) return <UserText text={text} />
-  return (
-    <>
-      <span className="mb-1 flex flex-wrap gap-1 whitespace-normal">
-        {talk.brief ? (
-          <span title={talk.brief} className="rounded-md border border-primary/30 bg-background/60 px-1.5 py-px text-[0.6875rem] text-muted-foreground">
-            map brief
-          </span>
-        ) : null}
-        {talk.focus ? (
-          <span title={talk.focus} className="inline-flex max-w-full items-center gap-1 rounded-md border border-primary/30 bg-background/60 px-1.5 py-px text-[0.6875rem] text-muted-foreground">
-            <CrosshairIcon className="size-3 shrink-0" aria-hidden />
-            <span className="truncate">{talk.name ?? 'map focus'}</span>
-          </span>
-        ) : null}
-      </span>
-      <UserText text={talk.tag + talk.body} />
-    </>
-  )
-}

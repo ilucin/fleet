@@ -40,6 +40,7 @@ import { prHref } from '@/lib/prs'
 import { canSpawnOn, findSession, findSpawned, sessionHref } from '@/lib/sessions'
 import { enrichBrief, mapFocus, mapTalkKey } from '@/lib/specMap'
 import { sessionTitle } from '@/lib/title'
+import { settleScroll } from '@/lib/settleScroll'
 import { storage } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 import { SessionScreen } from '@/screens/SessionScreen'
@@ -90,7 +91,7 @@ interface ReviewSource {
   /** the session beside the diff (desktop) */
   chat: ReactNode | null
   /** the header's submit button and its dialog */
-  submit: { label: string; hint: string; title: string; description: (drafts: number) => string; placeholder: string; run: (summary: string) => Promise<boolean> }
+  submit: { label: string; /** the label on a phone */ shortLabel?: string; hint: string; title: string; description: (drafts: number) => string; placeholder: string; run: (summary: string) => Promise<boolean> }
   /** PR notes: a single comment is a note; the composer has one button */
   notes?: { post: (thread: string) => Promise<boolean> }
   hint: string
@@ -219,6 +220,7 @@ function SessionReview({ host, id, root, layout }: { host: string; id: string; r
     chat: <SessionScreen key={`${host}/${id}`} host={host} id={id} layout="pane" embedded />,
     submit: {
       label: 'Submit review',
+      shortLabel: 'Submit',
       hint: 'Send the pending comments to the session in one prompt',
       title: 'Submit review',
       description: (drafts) => `${drafts === 1 ? 'The pending comment goes' : `${drafts} pending comments go`} to the session in one prompt, each with its lines. The answer shows in every thread and in the conversation.`,
@@ -317,6 +319,7 @@ function PrReview({ host, pr, from, layout }: { host: string; pr: PrKey; from: {
     },
     submit: {
       label: 'Hand to a session',
+      shortLabel: 'Hand off',
       hint: 'Start a session on the PR’s worktree with your notes as its first prompt',
       title: 'Hand the notes to a session',
       description: (drafts) =>
@@ -495,6 +498,8 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
   const allCollapsed = files.length > 0 && files.every((f) => collapsed.has(f.key) || isViewed(f.key))
 
   const [active, setActive] = useState<string | null>(null)
+  const settleStop = useRef<(() => void) | null>(null)
+  useEffect(() => () => settleStop.current?.(), [])
   const openFile = (path: string) => {
     setActive(path)
     const owner = entries.get(path)?.repo
@@ -505,7 +510,9 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
       next.delete(path)
       return next
     })
-    requestAnimationFrame(() => document.getElementById(fileAnchor(path))?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
+    // Files above load lazily and grow: keep the target aligned until it stays put.
+    settleStop.current?.()
+    settleStop.current = settleScroll(fileAnchor(path))
   }
 
   /** "Open in diff" on the map: back to the files, at that file (false when it is not in the diff). */
@@ -707,10 +714,22 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
         ) : null}
         {source.headerActions}
         <Button size="sm" variant={toSubmit ? 'default' : 'outline'} className="mr-1 shrink-0" disabled={!toSubmit} onClick={() => setSubmitOpen(true)} title={toSubmit ? source.submit.hint : source.notes ? 'Write a note first' : 'Start a review from a comment to submit it'}>
-          {source.submit.label}
+          {pane ? source.submit.label : (source.submit.shortLabel ?? source.submit.label)}
           {toSubmit ? ` (${toSubmit})` : ''}
         </Button>
-        {canMap ? (
+        {canMap && !pane ? (
+          // Phone: one button to the other view, so the title keeps its room.
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-10 shrink-0 rounded-xl"
+            aria-label={mode === 'map' ? 'Files' : 'Map'}
+            title={mode === 'map' ? 'Files: the diff' : 'Map: how the specs’ modules and concepts relate'}
+            onClick={() => setMode(mode === 'map' ? 'files' : 'map')}
+          >
+            {mode === 'map' ? <FileDiffIcon className="size-5" /> : <NetworkIcon className="size-5" />}
+          </Button>
+        ) : canMap ? (
           <ToggleGroup type="single" value={mode} onValueChange={(v) => v && setMode(v as 'files' | 'map')} spacing={0} aria-label="Review view" className="shrink-0 rounded-xl bg-muted p-0.5">
             <ToggleGroupItem value="files" aria-label="Files" title="Files: the diff" className={toggleItem}>
               <FileDiffIcon />

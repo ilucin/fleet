@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type Mouse
 
 import type { SpecMapEdge, SpecMapGroup, SpecMapNode, SpecMapNote, SpecMapRepo, SpecMapResponse, SpecMapStatus } from '@/api/types'
 import { inlineParts } from '@/lib/plain'
-import { CARD_HEAD, ROW_H, clip, freshAgentItems, isAgent, layoutMap, moduleParts, neighbours, visibleIds, type MapLayout } from '@/lib/specMap'
+import { CARD_HEAD, CARD_PAD, ROW_H, clip, freshAgentItems, isAgent, layoutMap, moduleParts, neighbours, visibleIds, type MapLayout } from '@/lib/specMap'
 import { cn } from '@/lib/utils'
 
 // The review's Map view: the spec map (GET …/spec-map) drawn as bands of module cards, the
@@ -62,15 +62,40 @@ interface View {
   y: number
   k: number
 }
-const MIN_K = 0.15
+// Low enough to see a realistic map (80+ modules) whole; zoom in to read.
+const MIN_K = 0.04
 const MAX_K = 2.5
 const clampK = (k: number) => Math.min(MAX_K, Math.max(MIN_K, k))
 
 function fitView(layout: MapLayout, w: number, h: number): View {
-  if (!layout.width || !layout.height || !w || !h) return { x: 16, y: 16, k: 1 }
+  return fitBox({ x: 0, y: 0, w: layout.width, h: layout.height }, w, h)
+}
+
+/** The view that shows `b` whole in a w × h box, centred across, from the top. */
+function fitBox(b: { x: number; y: number; w: number; h: number }, w: number, h: number): View {
+  if (!b.w || !b.h || !w || !h) return { x: 16, y: 16, k: 1 }
   const pad = 24
-  const k = clampK(Math.min((w - pad * 2) / layout.width, (h - pad * 2) / layout.height, 1))
-  return { x: Math.round((w - layout.width * k) / 2), y: pad, k }
+  const k = clampK(Math.min((w - pad * 2) / b.w, (h - pad * 2) / b.h, 1))
+  return { x: Math.round((w - b.w * k) / 2 - b.x * k), y: Math.round(pad - b.y * k), k }
+}
+
+/** Below this zoom the text is too small to read: a first fit goes to what changed instead. */
+const READABLE_K = 0.4
+
+/** The bounds of what changed in a layout (cards, rows and agent boxes of changed nodes), or null. */
+function changedBox(layout: MapLayout): { x: number; y: number; w: number; h: number } | null {
+  const bs: { x: number; y: number; w: number; h: number }[] = []
+  for (const c of layout.cards) {
+    if (c.node.status !== 'same') bs.push(c)
+    else for (const r of c.rows) if (r.node.status !== 'same') bs.push(r)
+  }
+  for (const a of layout.agents) if (a.node.status !== 'same') bs.push(a)
+  if (!bs.length) return null
+  const x0 = Math.min(...bs.map((b) => b.x)) - 40
+  const y0 = Math.min(...bs.map((b) => b.y)) - 40
+  const x1 = Math.max(...bs.map((b) => b.x + b.w)) + 40
+  const y1 = Math.max(...bs.map((b) => b.y + b.h)) + 40
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
 }
 
 export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpenAuthor, actions }: SpecMapViewProps) {
@@ -111,7 +136,14 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
   useEffect(() => () => void (freshTimer.current && window.clearTimeout(freshTimer.current)), [])
   const filter = useMemo(() => ({ changedOnly: changedOnly && changes, hidden, agent: agentOn }), [changedOnly, changes, hidden, agentOn])
   const visible = useMemo(() => visibleIds(map, filter, selected), [map, filter, selected])
-  const layout = useMemo(() => layoutMap(map, visible, selected, { agent: agentOn }), [map, visible, selected, agentOn])
+  // Cards opened past "+N more" (a big map lists only what something points at).
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const toggleExpanded = useCallback((id: string) => setExpanded((s) => {
+    const next = new Set(s)
+    if (!next.delete(id)) next.add(id)
+    return next
+  }), [])
+  const layout = useMemo(() => layoutMap(map, visible, selected, { agent: agentOn, expanded }), [map, visible, selected, agentOn, expanded])
   const linked = useMemo(() => {
     if (!selected) return null
     const edge = edgeById.get(selected)
@@ -136,9 +168,17 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
   const fitted = useRef<string | null>(null)
   useEffect(() => {
     if (fitted.current === shape) return
+    const first = fitted.current === null
     fitted.current = shape
+    const el = boxRef.current
+    // A map too big to read whole opens on what changed (Fit shows it all).
+    if (first && el) {
+      const all = fitView(layout, el.clientWidth, el.clientHeight)
+      const box = all.k < READABLE_K ? changedBox(layout) : null
+      if (box) return setView(fitBox(box, el.clientWidth, el.clientHeight))
+    }
     fit()
-  }, [shape, fit])
+  }, [shape, fit, layout])
   const zoomAt = useCallback((factor: number, cx?: number, cy?: number) => {
     const el = boxRef.current
     if (!el) return
@@ -213,13 +253,15 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
   const selEdge = selected && !sel && !selGroup ? (edgeById.get(selected) ?? null) : null
   const groupDim = (g: SpecMapGroup) => !!selected && selected !== g.id && !g.members.includes(selected) && !(selEdge && (g.members.includes(selEdge.from) || g.members.includes(selEdge.to)))
   const freshCount = agentOn ? fresh.size : 0
+  const notices = useMemo(() => mapNotices(map, (id) => select(id)), [map, select])
   const dim = (id: string) => linked != null && !linked.has(id)
   const noted = (n: SpecMapNode) => agentOn && !!n.notes?.length
   const repos = map.repos ?? []
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-1.5 border-b px-2 py-1.5 text-xs">
+      {/* One row that scrolls sideways on a phone (the map keeps the height); wraps on a desktop. */}
+      <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-b px-2 py-1.5 text-xs sm:flex-wrap sm:overflow-visible [&>*]:shrink-0">
         <div role="group" aria-label="Show" className="flex items-center gap-0.5 rounded-xl bg-muted p-0.5">
           {[
             { on: true, label: 'Changed', title: 'What the change touched, plus one hop' },
@@ -292,10 +334,26 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
             {freshCount === 1 ? '1 item just changed' : `${freshCount} items just changed`}
           </button>
         ) : null}
-        <span className="ml-auto text-muted-foreground tabular-nums">
+        <span className="ml-auto hidden text-muted-foreground tabular-nums sm:inline">
           {map.stats ? `${map.stats.modules} modules · ${map.stats.concepts} concepts${map.stats.crossRepo ? ` · ${map.stats.crossRepo} across repos` : ''}${hasAgent && agentOn ? ` · ${counts!.nodes + counts!.edges + counts!.groups + counts!.notes} by the agent` : ''}` : null}
         </span>
       </div>
+      {notices.length ? (
+        <ul className="space-y-0.5 border-b bg-status-waiting/[0.06] px-3 py-1.5 text-xs text-status-waiting" aria-label="Notices">
+          {notices.map((n) => (
+            <li key={n.key} className="flex min-w-0 items-start gap-1.5" title={n.title ?? n.text}>
+              <TriangleAlertIcon className={cn('mt-px size-3.5 shrink-0', n.danger && 'text-destructive')} />
+              {n.onClick ? (
+                <button type="button" onClick={n.onClick} className={cn('min-w-0 cursor-pointer truncate text-left hover:underline', n.danger && 'text-destructive')}>
+                  {n.text}
+                </button>
+              ) : (
+                <span className={cn('min-w-0 truncate', n.danger && 'text-destructive')}>{n.text}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <div
         ref={boxRef}
         className="relative min-h-0 flex-1 cursor-grab touch-none overflow-hidden bg-background select-none active:cursor-grabbing"
@@ -400,13 +458,18 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
                   <path
                     d={d}
                     fill="none"
-                    className={cn('pointer-events-none', e.crossRepo ? 'stroke-primary' : EDGE_STROKE[e.status], on && e.status === 'same' && !e.crossRepo && 'stroke-foreground/70', selected && !on && 'opacity-15')}
-                    strokeWidth={(e.crossRepo ? 2 : e.kind === 'refers' ? 1.25 : 1.6) * (picked ? 2 : on ? 1.6 : 1)}
-                    strokeDasharray={e.source !== 'spec' ? '8 5' : DASH[e.kind]}
-                    markerEnd={`url(#sm-arrow-${e.crossRepo ? 'cross' : e.status})`}
+                    className={cn('pointer-events-none', e.broken ? 'stroke-destructive' : e.crossRepo ? 'stroke-primary' : EDGE_STROKE[e.status], on && e.status === 'same' && !e.crossRepo && 'stroke-foreground/70', selected && !on && 'opacity-15')}
+                    strokeWidth={(e.broken ? 2.2 : e.crossRepo ? 2 : e.kind === 'refers' ? 1.25 : 1.6) * (picked ? 2 : on ? 1.6 : 1)}
+                    strokeDasharray={e.broken ? '2 3' : e.source !== 'spec' ? '8 5' : DASH[e.kind]}
+                    markerEnd={`url(#sm-arrow-${e.broken ? 'removed' : e.crossRepo ? 'cross' : e.status})`}
                   >
-                    <title>{`${byId.get(e.from)?.name ?? e.from} ${KIND_LABEL[e.kind] ?? e.kind} ${byId.get(e.to)?.name ?? e.to}${e.crossRepo ? ' (across repos)' : ''}${e.status !== 'same' ? ` — ${e.status}` : ''}`}</title>
+                    <title>{`${byId.get(e.from)?.name ?? e.from} ${KIND_LABEL[e.kind] ?? e.kind} ${byId.get(e.to)?.name ?? e.to}${e.crossRepo ? ' (across repos)' : ''}${e.broken ? ' — broken: the change removed it, the head still names it' : e.status !== 'same' ? ` — ${e.status}` : ''}`}</title>
                   </path>
+                  {e.broken ? (
+                    <text x={mid.x} y={mid.y - 4} textAnchor="middle" className="pointer-events-none fill-destructive stroke-background text-[10.5px] font-semibold [paint-order:stroke]" strokeWidth={3.5}>
+                      broken
+                    </text>
+                  ) : null}
                 </g>
               )
             })}
@@ -430,8 +493,14 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
                       <title>{`${m.name}.plain`}</title>
                     </text>
                     <text x={c.x + 12} y={c.y + 36} className="fill-muted-foreground text-[11px]">
-                      {clip(`${dir}${dir ? ' · ' : ''}${m.stats?.concepts ?? 0} concepts · ${m.stats?.specs ?? 0} specs`, 38)}
+                      {clip(`${dir}${dir ? ' · ' : ''}${m.stats?.concepts ?? 0} concepts · ${m.stats?.specs ?? 0} specs`, m.broken?.length ? 24 : 38)}
                     </text>
+                    {m.broken?.length ? (
+                      <text x={c.x + c.w - 10} y={c.y + 36} textAnchor="end" className="fill-destructive text-[10.5px] font-semibold">
+                        ⚠ {m.broken.length} broken
+                        <title>{m.broken.map((b) => `${b.kind} ${b.name}: ${b.target ? 'removed by the change' : 'no such module'}`).join('\n')}</title>
+                      </text>
+                    ) : null}
                     {m.status !== 'same' ? (
                       <text x={c.x + c.w - 10} y={c.y + 20} textAnchor="end" className={cn('text-[9.5px] font-semibold tracking-wider uppercase', STATUS_FILL[m.status])}>
                         {m.status}
@@ -466,10 +535,19 @@ export function SpecMapView({ map, focus, onFocus, onOpenFile, authorName, onOpe
                       </g>
                     )
                   })}
-                  {c.more > 0 ? (
-                    <text x={c.x + 25} y={c.y + CARD_HEAD + c.rows.length * ROW_H + 15} className="fill-muted-foreground text-[11px] italic">
-                      +{c.more} more {c.rows.length ? '' : 'concepts'}
-                    </text>
+                  {c.more > 0 || c.expanded ? (
+                    <g
+                      className="cursor-pointer"
+                      onClick={(ev) => {
+                        ev.stopPropagation()
+                        toggleExpanded(m.id)
+                      }}
+                    >
+                      <rect x={c.x + 3} y={c.y + c.h - CARD_PAD - ROW_H + 1} width={c.w - 6} height={ROW_H - 2} rx={5} className="fill-transparent hover:fill-muted" />
+                      <text x={c.x + 25} y={c.y + c.h - CARD_PAD - ROW_H + 15} className="fill-primary text-[11px] font-medium">
+                        {c.expanded ? 'Show fewer' : `+${c.more} more ${c.rows.length ? '' : 'concepts'}`}
+                      </text>
+                    </g>
                   ) : null}
                 </g>
               )
@@ -619,6 +697,40 @@ function GroupLabels({ g, dim, onSelect }: { g: MapLayout['groups'][number]; dim
         ))}
     </g>
   )
+}
+
+interface Notice {
+  key: string
+  text: string
+  title?: string
+  danger?: boolean
+  onClick?: () => void
+}
+
+/** What the map leaves out or cannot vouch for: entries that failed or wait, files skipped, broken references, a broken agent layer. */
+function mapNotices(map: SpecMapResponse, select: (id: string) => void): Notice[] {
+  const out: Notice[] = []
+  for (const r of map.repos ?? []) {
+    const name = repoName(r)
+    if (r.error) out.push({ key: `e:${r.id}`, text: `${name}: not read — ${r.error}`, danger: true })
+    else if (r.pending) out.push({ key: `p:${r.id}`, text: `${name}: the PR's commits are still being fetched; its specs show once they are here` })
+    else if (r.skipped?.length || r.truncated) {
+      const list = r.skipped ?? []
+      const big = list.filter((x) => x.reason === 'size')
+      const text = list.length
+        ? `${name}: ${list.length} .plain file${list.length === 1 ? '' : 's'} left out (${big.length ? 'over 512 KB' : 'past 2000 modules'}): ${list.slice(0, 3).map((x) => x.path).join(', ')}${list.length > 3 ? ' …' : ''}`
+        : `${name}: some .plain files were left out (too big or too many)`
+      out.push({ key: `s:${r.id}`, text, title: list.map((x) => `${x.path}${x.bytes ? ` (${Math.round(x.bytes / 1024)} KB)` : ''}`).join('\n') || undefined })
+    }
+  }
+  const broken = (map.nodes ?? []).filter((n) => n.broken?.length)
+  if (broken.length) {
+    const k = broken.reduce((s, n) => s + n.broken!.length, 0)
+    out.push({ key: 'broken', text: `${k} import${k === 1 ? '' : 's'} / requires point at no module (in ${broken.map((n) => moduleParts(n.name).base).slice(0, 4).join(', ')}${broken.length > 4 ? ' …' : ''})`, danger: true, onClick: () => select(broken[0].id) })
+  }
+  const bad = map.annotations?.corrupt
+  if (bad) out.push({ key: 'corrupt', text: `The agent layer's file is broken, so the map shows the specs only. The next write starts it anew (the broken file is kept beside it).`, title: bad.error, danger: true })
+  return out
 }
 
 function MapButton({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
@@ -802,6 +914,27 @@ function NodePanel({ node, map, repo, agent, onSelect, onOpenFile, authorName, o
           {missing ? <span className="text-dimmer">not changed, so not in the diff</span> : null}
         </div>
       ) : null}
+      {node.broken?.length ? (
+        <div className="mt-3 rounded-md border border-destructive/40 bg-destructive/[0.06] px-2.5 py-1.5 text-xs">
+          <div className="text-[0.6875rem] font-semibold tracking-wider text-destructive uppercase">Broken references {node.broken.length}</div>
+          <ul className="mt-1 space-y-0.5">
+            {node.broken.map((b) => (
+              <li key={`${b.kind}:${b.name}`} className="[overflow-wrap:anywhere]">
+                {b.kind} <span className="font-mono">{b.name}</span>
+                <span className="text-muted-foreground"> · line {b.line} · </span>
+                {b.target && map.nodes?.some((n) => n.id === b.target) ? (
+                  <button type="button" onClick={() => onSelect(b.target)} className="cursor-pointer text-destructive hover:underline">
+                    removed by this change
+                  </button>
+                ) : (
+                  <span className="text-destructive">{b.target ? 'removed by this change' : 'no such module'}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {node.kind === 'module' && !agentNode ? <ModuleConcepts map={map} module={node.id} onSelect={onSelect} /> : null}
       {inGroups.length ? (
         <div className="mt-2.5 flex flex-wrap items-center gap-1 text-xs">
           <span className="text-muted-foreground">in</span>
@@ -849,6 +982,31 @@ function NodePanel({ node, map, repo, agent, onSelect, onOpenFile, authorName, o
           ))}
         </div>
       ) : null}
+    </div>
+  )
+}
+
+/** A module's concepts, every one (a big map's cards fold most of them away). */
+function ModuleConcepts({ map, module, onSelect }: { map: SpecMapResponse; module: string; onSelect: (id: string) => void }) {
+  const list = useMemo(() => (map.nodes ?? []).filter((n) => n.kind === 'concept' && n.module === module).sort((a, b) => (a.at?.line ?? 0) - (b.at?.line ?? 0)), [map, module])
+  if (!list.length) return null
+  return (
+    <div className="mt-3 border-t pt-2.5">
+      <div className="mb-0.5 text-[0.6875rem] font-semibold tracking-wider text-muted-foreground uppercase">
+        Defines <span className="font-normal">{list.length}</span>
+      </div>
+      <ul className="flex flex-wrap gap-1">
+        {list.map((n) => (
+          <li key={n.id}>
+            <button type="button" onClick={() => onSelect(n.id)} title={n.text} className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs hover:bg-muted">
+              <svg className="size-2 shrink-0" viewBox="0 0 8 8" aria-hidden>
+                <circle cx="4" cy="4" r="4" className={STATUS_FILL[n.status]} />
+              </svg>
+              <span className={cn('truncate', n.status === 'removed' && 'line-through')}>{n.name}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }
@@ -919,6 +1077,7 @@ function EdgePanel({ edge, map, onSelect, onOpenFile, ...author }: { edge: SpecM
             <span className={cn(agentEdge && 'text-agent')}>{agentEdge ? 'link' : `${edge.kind} link`}</span>
             {edge.status !== 'same' ? <span className={cn('ml-2', STATUS_TEXT[edge.status])}>{edge.status}</span> : null}
             {edge.crossRepo ? <span className="ml-2 text-primary">across repos</span> : null}
+            {edge.broken ? <span className="ml-2 text-destructive">broken</span> : null}
             {agentEdge ? <span className="ml-2 text-agent">added by the agent</span> : null}
           </div>
           <div className="mt-0.5 font-semibold [overflow-wrap:anywhere]">{agentEdge ? (edge.label ?? 'linked') : KIND_LABEL[edge.kind]}</div>
@@ -932,6 +1091,7 @@ function EdgePanel({ edge, map, onSelect, onOpenFile, ...author }: { edge: SpecM
         <ArrowRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
         {end(edge.to)}
       </div>
+      {edge.broken ? <p className="mt-2 text-xs text-destructive">Broken: the change removed the module this points at, but the head still names it.</p> : null}
       {edge.via?.length ? <p className="mt-2 text-xs text-muted-foreground">via {edge.via.join(', ')}</p> : null}
       {agentEdge ? <AgentBy author={edge.author} why={edge.why} {...author} /> : null}
       {edge.at ? (

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { SpecMapEdge, SpecMapNode, SpecMapResponse } from '@/api/types'
 
-import { CARD_HEAD, CARD_W, ENRICH_MARK, FOCUS_MARK, MAX_ROWS, ROW_H, TALK_MARK, edgePath, edgeShown, enrichBrief, freshAgentItems, layoutMap, mapFocus, mapTalkBrief, neighbours, splitMapTalk, stripMapTalk, visibleIds, withMapTalk } from './specMap'
+import { CARD_HEAD, CARD_W, COMPACT_AT, ENRICH_MARK, FOCUS_MARK, MAX_COLS, MAX_ROWS, ROW_H, TALK_MARK, edgePath, edgeShown, enrichBrief, freshAgentItems, layoutMap, mapFocus, mapTalkBrief, neighbours, splitMapTalk, stripMapTalk, visibleIds, withMapTalk } from './specMap'
 
 const at = { path: 'x.plain', line: 1, side: 'head' as const }
 const mod = (repo: string, name: string, status: SpecMapNode['status'] = 'same'): SpecMapNode => ({ id: `m:${repo}:${name}`, kind: 'module', repo, name, status, source: 'spec', at, text: '', stats: { concepts: 0, specs: 0 } })
@@ -285,5 +285,47 @@ describe('spec map: a sent message in the chat', () => {
     expect(m.body).toBe('why?')
     expect(splitMapTalk('[map focus: edge "A uses B"]\nhm')!.brief).toBeNull()
     expect(splitMapTalk('plain text')).toBeNull()
+  })
+})
+
+describe('spec map: a big map stays usable', () => {
+  // One repo, a chain of 14 modules (each requires the one before), 12 concepts each.
+  function chain(): SpecMapResponse {
+    const nodes: SpecMapNode[] = []
+    const edges: SpecMapEdge[] = []
+    for (let i = 0; i < 14; i++) {
+      nodes.push(mod('r', `m${String(i).padStart(2, '0')}`))
+      for (let k = 0; k < 12; k++) nodes.push(concept('r', `C${i}x${k}`, `m${String(i).padStart(2, '0')}`, i === 3 && k === 7 ? 'changed' : 'same', k + 1))
+      if (i) edges.push(edge('requires', `m:r:m${String(i).padStart(2, '0')}`, `m:r:m${String(i - 1).padStart(2, '0')}`))
+    }
+    return { host: 'h', id: 'i', version: 1, fingerprint: 'f', unchanged: false, repos: [{ id: 'r', label: 'r', remote: null, branch: null, base: null, pr: null }], nodes, edges }
+  }
+  it('wraps deep chains into rows of at most MAX_COLS columns', () => {
+    const map = chain()
+    const l = layoutMap(map, visibleIds(map, { changedOnly: false, hidden: new Set() }))
+    const xs = new Set(l.cards.map((c) => c.x))
+    expect(xs.size).toBe(MAX_COLS)
+    expect(l.width).toBeLessThan((MAX_COLS + 1) * (CARD_W + 104))
+    const m0 = l.cards.find((c) => c.node.name === 'm00')!
+    const m6 = l.cards.find((c) => c.node.name === 'm06')!
+    expect(m6.x).toBe(m0.x)
+    expect(m6.y).toBeGreaterThan(m0.y + m0.h)
+  })
+  it('lists only what something points at past COMPACT_AT concepts; a card opens and folds', () => {
+    const map = chain() // 168 concepts > COMPACT_AT
+    expect(168).toBeGreaterThan(COMPACT_AT)
+    const v = visibleIds(map, { changedOnly: false, hidden: new Set() })
+    const l = layoutMap(map, v)
+    const m3 = l.cards.find((c) => c.node.name === 'm03')!
+    expect(m3.rows.map((r) => r.node.name)).toEqual(['C3x7'])
+    expect(m3.more).toBe(11)
+    expect(l.cards.find((c) => c.node.name === 'm05')!.rows).toEqual([])
+    // The selection is always listed.
+    expect(layoutMap(map, v, 'c:r:C5x2').cards.find((c) => c.node.name === 'm05')!.rows.map((r) => r.node.id)).toEqual(['c:r:C5x2'])
+    const open = layoutMap(map, v, null, { expanded: new Set(['m:r:m03']) }).cards.find((c) => c.node.name === 'm03')!
+    expect(open.rows).toHaveLength(12)
+    expect(open.more).toBe(0)
+    expect(open.expanded).toBe(true)
+    expect(open.h).toBeGreaterThan(m3.h)
   })
 })

@@ -972,8 +972,10 @@ unique prefix (≥ 8 chars).
 
 | form | does |
 | --- | --- |
-| `fleet spec-map <session>` | the map as text: repos, every node (`id · kind · status — text`, agent items with their author, `why` and notes), every edge but `defines`, the agent's groups, and the agent items that point at ids the map no longer has |
+| `fleet spec-map <session>` | the map as text (a big change gives hundreds of KB: read it in parts with `--changed` / `--node`): repos (with skipped files), every node (`id · kind · status — text`, agent items with their author, `why` and notes), every edge but `defines`, the agent's groups, and the agent items that point at ids the map no longer has |
 | `--json` | the `GET …/sessions/:id/spec-map` body |
+| `--changed` | only what the change touched: changed nodes, both ends of changed edges, the modules of those concepts and the agent items on them (`filtered` added to `--json`) |
+| `--node <id> [--depth n]` | only that node (an id, or a name / path that names one node; several → exit 1 with candidates) and its neighbours `n` steps out (default 1) over every edge; with `--changed`, of those only what changed (the node always) |
 | `--root <checkout>` / `--pr <owner/repo#n>` | only that checkout / PR of the session (the reviewer's per-worktree / per-PR scope) |
 | `--annotate <file\|->` | POST the JSON patch in the file (`-`: stdin) to `…/spec-map/annotations` → prints the new `rev`, how many items changed, the layer's counts and the items that do not resolve. `author` defaults to this session (found from its tmux pane, like `fleet done`); `--author <id>` or an `author` key in the patch overrides it. Exit 1 with the server's reason on a refused patch (400 invalid, 409 another author's item, 413 over a limit) |
 
@@ -988,6 +990,9 @@ The patch (full rules in [architecture.md](architecture.md#spec-map)):
   "remove": { "nodes": ["an-old-id"] },
   "replace": false }
 ```
+
+`fleet spec-map --help` prints this shape and the limits. Output into a closed pipe (`| head`)
+ends quietly.
 
 ## Scheduled sessions
 

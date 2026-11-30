@@ -1245,7 +1245,7 @@ export function createApi({
   /** The merged spec map of a session (graph + agent layer) → the …/spec-map body. */
   async function specMapBody(session, cwd, url, layer) {
     const g = await specGraph(session, cwd, url);
-    const fingerprint = createHash('sha1').update(`${g.fingerprint}\nannotations/${layer?.rev ?? 0}`).digest('hex');
+    const fingerprint = createHash('sha1').update(`${g.fingerprint}\nannotations/${layer?.rev ?? 0}/${layer?.corrupt?.mtime ?? ''}`).digest('hex');
     const head = { host: config.self, id: session.session_id, version: SPEC_MAP_VERSION, fingerprint };
     if (url.searchParams.get('since') === fingerprint) return { ...head, unchanged: true };
     const merged = mergeAnnotations(g.map, layer);

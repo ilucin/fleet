@@ -2069,8 +2069,19 @@ export interface SpecMapRepo {
   modules?: number
   concepts?: number
   truncated?: boolean
+  /** `.plain` files left out (over 512 KB, or past 2000 modules), at most 50 */
+  skipped?: { path: string; bytes: number | null; reason: 'size' | 'count'; side: 'base' | 'head' }[]
   error?: string
   pending?: boolean
+}
+
+/** An import / requires a module names that no module has (at the head). */
+export interface SpecMapBroken {
+  kind: 'imports' | 'requires'
+  name: string
+  line: number
+  /** the module it meant when the base had it (removed by the change); null: never existed */
+  target: string | null
 }
 
 /** An agent's note on a spec map node or edge (the agent layer). */
@@ -2112,6 +2123,8 @@ export interface SpecMapNode {
   updatedAt?: number
   /** the agent layer's notes on it */
   notes?: SpecMapNote[]
+  /** a module: imports / requires that point at no module */
+  broken?: SpecMapBroken[]
 }
 
 export type SpecMapEdgeKind = 'defines' | 'refers' | 'uses' | 'imports' | 'requires' | 'agent'
@@ -2134,6 +2147,8 @@ export interface SpecMapEdge {
   author?: string
   updatedAt?: number
   notes?: SpecMapNote[]
+  /** an imports / requires whose target the change removed while the head still names it */
+  broken?: boolean
 }
 
 /** A labelled region of the agent layer (a bounded context, a subsystem). */
@@ -2179,6 +2194,8 @@ export interface SpecMapAnnotations {
   counts: { groups: number; nodes: number; edges: number; notes: number }
   authors: string[]
   dangling: SpecMapDangling[]
+  /** the layer's file is broken: shown empty; the next write sets it aside */
+  corrupt?: { error: string; mtime: number | null }
 }
 
 export interface SpecMapResponse {
@@ -2190,7 +2207,7 @@ export interface SpecMapResponse {
   repos?: SpecMapRepo[]
   nodes?: SpecMapNode[]
   edges?: SpecMapEdge[]
-  stats?: { modules: number; concepts: number; edges: number; changed: number; crossRepo: number }
+  stats?: { modules: number; concepts: number; edges: number; changed: number; crossRepo: number; broken?: number }
   /** the agent layer's groups (older servers: absent) */
   groups?: SpecMapGroup[]
   annotations?: SpecMapAnnotations

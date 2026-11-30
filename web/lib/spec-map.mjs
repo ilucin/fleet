@@ -17,8 +17,9 @@ export const SPEC_MAP_VERSION = 1;
 export const MAX_TEXT = 600;
 
 const BUILTIN = new Set(['UnitTests', 'ConformanceTests', 'AcceptanceTest', 'AcceptanceTests', 'Implementation']);
-const MENTION_RE = /:([A-Za-z][A-Za-z0-9+.\-_]*):/g;
-const DEF_RE = /^:([A-Za-z][A-Za-z0-9+.\-_]*):\s*/;
+// Names may use any letters (Croatian specs: :Čvor:), digits and + . - _ after the first letter.
+const MENTION_RE = /:(\p{L}[\p{L}\p{N}+.\-_]*):/gu;
+const DEF_RE = /^:(\p{L}[\p{L}\p{N}+.\-_]*):\s*/u;
 const SPEC_SECTION = 'functional specs';
 
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -193,6 +194,7 @@ function buildSide(repos) {
         body: m.text.replace(/\s+/g, ' ').trim(),
         stats: { concepts: m.mod.concepts.length, specs: m.mod.specs.length },
         exported: m.mod.exported.slice().sort(cmp),
+        broken: [],
       });
       for (const c of m.mod.concepts) {
         const cid = conceptId(p.id, c.name);
@@ -233,11 +235,12 @@ function buildSide(repos) {
             }
           }
           if (target && !(repo === p.id && target === m.name)) edge(kind === 'import' ? 'imports' : 'requires', mid, moduleId(repo, target), repo !== p.id, { path: m.path, line: it.line });
+          else if (!target) nodes.get(mid).broken.push({ kind: kind === 'import' ? 'imports' : 'requires', name: it.name, line: it.line });
         }
       }
     }
   }
-  return { nodes, edges };
+  return { nodes, edges, parsed };
 }
 
 const sameList = (a, b) => (a ?? []).length === (b ?? []).length && (a ?? []).every((x, i) => x === b[i]);
@@ -277,9 +280,24 @@ export function buildSpecMap(repos) {
     } else {
       node.stats = n.stats;
       node.exported = n.exported;
+      // Imports / requires the head names but no module has: a module the change removed (its
+      // id, which the base still has) or one that never existed (target null).
+      if (h?.broken.length)
+        node.broken = h.broken.map((x) => {
+          let target = null;
+          for (const o of [base.parsed.find((q) => q.id === n.repo), ...base.parsed.filter((q) => q.id !== n.repo)]) {
+            const t = o && resolveModule(x.name, n.name, o.byName);
+            if (t) {
+              target = `m:${o.id}:${t}`;
+              break;
+            }
+          }
+          return { kind: x.kind, name: x.name, line: x.line, target };
+        });
     }
     nodes.push(node);
   }
+  const brokenEdges = new Set(nodes.flatMap((n) => (n.broken ?? []).filter((x) => x.target && x.target !== n.id).map((x) => `${x.kind}:${n.id}>${x.target}`)));
   const edges = [];
   for (const id of [...new Set([...base.edges.keys(), ...head.edges.keys()])].sort(cmp)) {
     const b = base.edges.get(id);
@@ -289,6 +307,7 @@ export function buildSpecMap(repos) {
     const status = !b ? 'added' : !h ? 'removed' : e.via && !sameList(b.via.slice().sort(cmp), via) ? 'changed' : 'same';
     const edge = { id, kind: e.kind, from: e.from, to: e.to, status, source: 'spec', crossRepo: e.crossRepo, at: { ...e.at, side: h ? 'head' : 'base' } };
     if (via) edge.via = via;
+    if (brokenEdges.has(id)) edge.broken = true;
     edges.push(edge);
   }
   const count = (kind) => nodes.filter((n) => n.kind === kind).length;
@@ -299,7 +318,9 @@ export function buildSpecMap(repos) {
       if (r.error) return { ...out, error: r.error };
       if (r.pending) return { ...out, pending: true };
       const mine = nodes.filter((n) => n.repo === r.id);
-      return { ...out, modules: mine.filter((n) => n.kind === 'module').length, concepts: mine.filter((n) => n.kind === 'concept').length, truncated: !!r.truncated };
+      const res = { ...out, modules: mine.filter((n) => n.kind === 'module').length, concepts: mine.filter((n) => n.kind === 'concept').length, truncated: !!r.truncated };
+      if (r.skipped?.length) res.skipped = r.skipped.slice(0, 50).map((x) => ({ path: x.path, bytes: x.bytes, reason: x.reason, side: x.side }));
+      return res;
     }),
     nodes,
     edges,
@@ -309,6 +330,7 @@ export function buildSpecMap(repos) {
       edges: edges.length,
       changed: nodes.filter((n) => n.status !== 'same').length + edges.filter((e) => e.status !== 'same').length,
       crossRepo: edges.filter((e) => e.crossRepo).length,
+      broken: nodes.reduce((k, n) => k + (n.broken?.length ?? 0), 0),
     },
   };
 }

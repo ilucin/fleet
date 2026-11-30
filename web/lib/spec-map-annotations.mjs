@@ -17,7 +17,9 @@ import path from 'node:path';
 
 export const ANNOTATIONS_VERSION = 1;
 /** A patch body at most (the route's read limit). */
-export const MAX_PATCH_BYTES = 256 * 1024;
+// A patch can carry the whole layer (every limit below at its longest is ~3 MB), so the body
+// limit sits above that: what limits a layer is LIMITS and the per-field lengths, not this.
+export const MAX_PATCH_BYTES = 4 * 1024 * 1024;
 /** Items per kind a session's layer holds at most. */
 export const LIMITS = { groups: 100, nodes: 300, edges: 600, notes: 600 };
 export const NODE_KINDS = ['service', 'table', 'external', 'queue', 'actor', 'ui', 'job', 'concept', 'other'];
@@ -221,6 +223,7 @@ export function createSpecMapAnnotations({ dir, now = () => Date.now() }) {
   async function read(sid) {
     try {
       const data = JSON.parse(await fsp.readFile(fileOf(sid), 'utf8'));
+      if (!isObj(data)) throw new SyntaxError('not an object');
       const layer = emptyLayer(sid);
       if (Number.isInteger(data.rev)) layer.rev = data.rev;
       if (Number.isFinite(data.updatedAt)) layer.updatedAt = data.updatedAt;
@@ -229,14 +232,20 @@ export function createSpecMapAnnotations({ dir, now = () => Date.now() }) {
       return layer;
     } catch (err) {
       if (err?.code === 'ENOENT') return emptyLayer(sid);
-      if (err instanceof SyntaxError) throw new AnnotationError(`the annotations file of ${sid} is not valid JSON — fix or delete it`, 500);
+      // A broken file (a bad hand edit, a full disk) must not take the map down: an empty layer
+      // that says so; the next write moves the file aside (…json.corrupt-<ms>) and starts anew.
+      if (err instanceof SyntaxError) {
+        const st = await fsp.stat(fileOf(sid)).catch(() => null);
+        return { ...emptyLayer(sid), corrupt: { error: `the annotations file is not valid JSON (${String(err.message).slice(0, 160)})`, mtime: st ? Math.round(st.mtimeMs) : null } };
+      }
       throw err;
     }
   }
 
-  async function write(sid, layer) {
+  async function write(sid, layer, corrupt = null) {
     await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
     const file = fileOf(sid);
+    if (corrupt) await fsp.rename(file, `${file}.corrupt-${now()}`).catch(() => {});
     const tmp = `${file}.${process.pid}.${++seq}.tmp`;
     await fsp.writeFile(tmp, `${JSON.stringify(layer, null, 2)}\n`, { mode: 0o600 });
     await fsp.rename(tmp, file);
@@ -246,9 +255,10 @@ export function createSpecMapAnnotations({ dir, now = () => Date.now() }) {
     const prev = locks.get(sid) ?? Promise.resolve();
     const run = prev.then(async () => {
       const layer = await read(sid);
-      const r = fn(layer);
-      if (r.write) await write(sid, r.layer);
-      return r.layer;
+      const { corrupt, ...clean } = layer;
+      const r = fn(clean);
+      if (r.write) await write(sid, r.layer, corrupt);
+      return r.write || !corrupt ? r.layer : layer;
     });
     const tail = run.catch(() => {});
     locks.set(sid, tail);
@@ -346,6 +356,6 @@ export function mergeAnnotations(map, layer) {
     nodes: [...specNodes, ...agentNodes].map(withNotes).sort((a, b) => cmp(a.id, b.id)),
     edges: [...specEdges, ...agentEdges].map(withNotes).sort((a, b) => cmp(a.id, b.id)),
     groups: groups.sort((a, b) => cmp(a.id, b.id)),
-    annotations: { version: ANNOTATIONS_VERSION, rev: L.rev ?? 0, updatedAt: L.updatedAt ?? null, enrich: L.enrich ?? null, counts, authors, dangling: dangling.sort((a, b) => cmp(a.id, b.id)) },
+    annotations: { version: ANNOTATIONS_VERSION, rev: L.rev ?? 0, updatedAt: L.updatedAt ?? null, enrich: L.enrich ?? null, counts, authors, dangling: dangling.sort((a, b) => cmp(a.id, b.id)), ...(L.corrupt ? { corrupt: L.corrupt } : {}) },
   };
 }

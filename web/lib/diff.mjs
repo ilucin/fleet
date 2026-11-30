@@ -398,10 +398,11 @@ export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir(), n
    * (`blobs`: sha → text) are reused — the base and head sides share their unchanged files.
    */
   async function plainFilesAt(root, rev, blobs) {
-    if (rev === EMPTY_TREE) return { files: [], truncated: false };
+    if (rev === EMPTY_TREE) return { files: [], truncated: false, skipped: [] };
     const { stdout } = await git(root, ['ls-tree', '-r', '-l', '-z', '--full-tree', rev]);
     let truncated = false;
     const want = [];
+    const skipped = [];
     for (const rec of stdout.split('\0')) {
       const tab = rec.indexOf('\t');
       if (tab < 0) continue;
@@ -411,12 +412,14 @@ export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir(), n
       if (type !== 'blob') continue;
       if (Number(size) > MAX_PLAIN_BYTES) {
         truncated = true;
+        skipped.push({ path: p, bytes: Number(size), reason: 'size' });
         continue;
       }
       want.push({ path: p, sha });
     }
     want.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
     if (want.length > MAX_PLAIN_MODULES) {
+      for (const w of want.slice(MAX_PLAIN_MODULES)) skipped.push({ path: w.path, bytes: null, reason: 'count' });
       want.length = MAX_PLAIN_MODULES;
       truncated = true;
     }
@@ -425,7 +428,7 @@ export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir(), n
       const { stdout: out } = await git(root, ['cat-file', '--batch'], { input: `${missing.join('\n')}\n`, encoding: 'buffer' });
       for (const [sha, text] of parseCatFileBatch(out)) blobs.set(sha, text);
     }
-    return { files: want.filter((w) => blobs.has(w.sha)).map((w) => ({ path: w.path, text: blobs.get(w.sha) })), truncated };
+    return { files: want.filter((w) => blobs.has(w.sha)).map((w) => ({ path: w.path, text: blobs.get(w.sha) })), truncated, skipped };
   }
 
   /**
@@ -445,7 +448,10 @@ export function createDiffer({ run, tmpDir = os.tmpdir(), home = os.homedir(), n
         const blobs = new Map();
         const base = await plainFilesAt(m.root, m.base.sha, blobs);
         const head = await plainFilesAt(m.root, m.tree, blobs);
-        return { ...m, plain: { base: base.files, head: head.files }, truncated: base.truncated || head.truncated };
+        // A file skipped on both sides is listed once (its head size).
+        const skipped = new Map(base.skipped.map((x) => [x.path, { ...x, side: 'base' }]));
+        for (const x of head.skipped) skipped.set(x.path, { ...x, side: 'head' });
+        return { ...m, plain: { base: base.files, head: head.files }, truncated: base.truncated || head.truncated, skipped: [...skipped.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) };
       } catch (err) {
         return { ...m, error: err.message || String(err) };
       }

@@ -21,7 +21,7 @@ export const isAgent = (x: { source: string }) => x.source === 'agent'
 export const CARD_W = 248
 export const CARD_HEAD = 46
 export const ROW_H = 22
-const CARD_PAD = 8
+export const CARD_PAD = 8
 const COL_GAP = 104
 const CARD_GAP = 22
 const BAND_HEAD = 40
@@ -29,6 +29,11 @@ const BAND_PAD = 20
 const BAND_GAP = 56
 /** A card lists at most this many concepts (changed ones first); the rest is "+N more". */
 export const MAX_ROWS = 30
+/** A band shows at most this many import-depth columns side by side; deeper ones wrap below. */
+export const MAX_COLS = 6
+const WRAP_GAP = 72
+/** More concepts than this on the map: cards list only the concepts something points at. */
+export const COMPACT_AT = 150
 /** An agent node's box. */
 export const AGENT_W = 200
 export const AGENT_H = 46
@@ -55,8 +60,10 @@ export interface RowLayout extends Box {
 export interface CardLayout extends Box {
   node: SpecMapNode
   rows: RowLayout[]
-  /** concepts of the module not listed */
+  /** concepts of the module not listed (a "+N more" row opens the card) */
   more: number
+  /** opened: every concept listed, a "fewer" row folds it again */
+  expanded?: boolean
 }
 
 export interface BandLayout extends Box {
@@ -235,6 +242,20 @@ function primaryGroups(map: SpecMapResponse, agent: boolean): Map<string, string
   return out
 }
 
+/** What a compact card still lists: concepts that changed, are selected (or an end of the selected edge), sit in a group, carry notes, or end an agent, cross-repo or changed edge. */
+export function salientConcepts(map: SpecMapResponse, selected: string | null, agent = true): Set<string> {
+  const out = new Set<string>()
+  for (const n of map.nodes ?? []) if (n.kind === 'concept' && (n.status !== 'same' || n.id === selected || (agent && n.notes?.length))) out.add(n.id)
+  for (const e of map.edges ?? []) {
+    if (e.id === selected || (e.kind !== 'defines' && ((agent && isAgent(e)) || e.crossRepo || e.status !== 'same'))) {
+      out.add(e.from)
+      out.add(e.to)
+    }
+  }
+  if (agent) for (const g of map.groups ?? []) for (const m of g.members) out.add(m)
+  return out
+}
+
 /** Stable reorder: items of one group follow each other, at the place of the group's first item. */
 function clusterBy<T>(items: T[], key: (t: T) => string | null | undefined): T[] {
   const first = new Map<string, number>()
@@ -251,9 +272,16 @@ function clusterBy<T>(items: T[], key: (t: T) => string | null | undefined): T[]
 }
 
 /** Lay the visible part of the map out. `selected` is always listed on its card. `agent`: draw the agent layer's groups. */
-export function layoutMap(map: SpecMapResponse, visible: Set<string>, selected: string | null = null, { agent = true }: { agent?: boolean } = {}): MapLayout {
+export function layoutMap(
+  map: SpecMapResponse,
+  visible: Set<string>,
+  selected: string | null = null,
+  { agent = true, expanded = new Set<string>(), compact: compactOpt }: { agent?: boolean; expanded?: ReadonlySet<string>; compact?: boolean } = {},
+): MapLayout {
   const nodes = (map.nodes ?? []).filter((n) => visible.has(n.id))
   const edges = map.edges ?? []
+  const compact = compactOpt ?? nodes.filter((n) => n.kind === 'concept').length > COMPACT_AT
+  const salient = compact ? salientConcepts(map, selected, agent) : new Set<string>()
   const bands: BandLayout[] = []
   const cards: CardLayout[] = []
   const agents: AgentLayout[] = []
@@ -334,12 +362,23 @@ export function layoutMap(map: SpecMapResponse, visible: Set<string>, selected: 
     })
     const top = y + BAND_HEAD
     let bottom = top
+    // Deep import chains wrap: at most MAX_COLS columns side by side, the next ones below.
+    let rowTop = top
+    let rowBottom = top
     columns.forEach((col, ci) => {
-      const x = BAND_PAD + ci * (CARD_W + COL_GAP)
+      if (ci > 0 && ci % MAX_COLS === 0) {
+        rowTop = rowBottom + WRAP_GAP
+        rowBottom = rowTop
+      }
+      const x = BAND_PAD + (ci % MAX_COLS) * (CARD_W + COL_GAP)
       // Each card's rows first (their height depends on the group heads among them).
       const planned = (col ?? []).map((m) => {
-        let concepts = (conceptsOf.get(m.id) ?? []).slice().sort((a, b) => (a.at?.line ?? 0) - (b.at?.line ?? 0) || cmp(a.name, b.name))
-        if (concepts.length > MAX_ROWS) {
+        const all = (conceptsOf.get(m.id) ?? []).slice().sort((a, b) => (a.at?.line ?? 0) - (b.at?.line ?? 0) || cmp(a.name, b.name))
+        let concepts = all
+        const open = expanded.has(m.id)
+        // Compact (a big map): only the concepts something points at; the rest behind "+N more".
+        if (compact && !open) concepts = concepts.filter((c) => salient.has(c.id))
+        if (!open && concepts.length > MAX_ROWS) {
           const keep = new Set(
             concepts
               .slice()
@@ -357,27 +396,30 @@ export function layoutMap(map: SpecMapResponse, visible: Set<string>, selected: 
         }
         concepts = clusterBy(concepts, rowGroup)
         const more = (allConcepts.get(m.id) ?? 0) - concepts.length
-        return { m, concepts, more, rowGroup }
+        // An opened card that would fold some away gets a "fewer" row instead.
+        const fold = open && ((compact && all.some((c) => !salient.has(c.id))) || all.length > MAX_ROWS)
+        return { m, concepts, more, rowGroup, footer: more > 0 || fold }
       })
       // A card's height counts the group heads among its rows.
-      const heights = planned.map((p) => CARD_HEAD + (stack(p.concepts, 0, 0, CARD_W, () => ROW_H, 0, p.rowGroup, true).end) + (p.more > 0 ? ROW_H : 0) + CARD_PAD)
-      const placed = stack(planned, top, x, CARD_W, (_p, i) => heights[i], CARD_GAP, (p) => groupOf(p.m.id), false)
+      const heights = planned.map((p) => CARD_HEAD + (stack(p.concepts, 0, 0, CARD_W, () => ROW_H, 0, p.rowGroup, true).end) + (p.footer ? ROW_H : 0) + CARD_PAD)
+      const placed = stack(planned, rowTop, x, CARD_W, (_p, i) => heights[i], CARD_GAP, (p) => groupOf(p.m.id), false)
       keep(placed)
       planned.forEach((p, i) => {
         const cy = placed.ys[i]
         const rowsAt = stack(p.concepts, cy + CARD_HEAD, x, CARD_W, () => ROW_H, 0, p.rowGroup, true)
         keep(rowsAt)
         const rows: RowLayout[] = p.concepts.map((c, ri) => ({ node: c, x, y: rowsAt.ys[ri], w: CARD_W, h: ROW_H }))
-        const card: CardLayout = { node: p.m, x, y: cy, w: CARD_W, h: heights[i], rows, more: p.more }
+        const card: CardLayout = { node: p.m, x, y: cy, w: CARD_W, h: heights[i], rows, more: p.more, expanded: expanded.has(p.m.id) && p.footer && p.more === 0 }
         cards.push(card)
         boxes.set(p.m.id, { x, y: cy, w: CARD_W, h: CARD_HEAD })
         for (const r of rows) boxes.set(r.node.id, r)
         for (const c of conceptsOf.get(p.m.id) ?? []) if (!boxes.has(c.id)) boxes.set(c.id, { x, y: cy, w: CARD_W, h: CARD_HEAD })
       })
+      rowBottom = Math.max(rowBottom, placed.end)
       bottom = Math.max(bottom, placed.end)
     })
     // The agent's nodes of this repo: one more column on the right.
-    let w = BAND_PAD * 2 + columns.length * (CARD_W + COL_GAP) - COL_GAP
+    let w = BAND_PAD * 2 + Math.min(columns.length, MAX_COLS) * (CARD_W + COL_GAP) - COL_GAP
     if (extra.length) {
       const x = columns.length ? w - BAND_PAD + COL_GAP : BAND_PAD
       const placed = stack(extra, top, x, AGENT_W, () => AGENT_H, AGENT_GAP, (n) => groupOf(n.id), false)
@@ -485,7 +527,7 @@ Goal: someone reviewing this change should understand the whole solution from th
 The change:
 ${change}
 
-Read the map: \`fleet spec-map ${id}${scope}\` (text; add --json for every field). Ids: modules m:<repo>:<path>, concepts c:<repo>:<Name>, your own nodes a:<id>.
+Read the map: \`fleet spec-map ${id}${scope} --changed\` (what the change touched, start there), \`--node <id>\` (one item and its neighbours), no flag for all of it (large on a big change); add --json for every field. Ids: modules m:<repo>:<path>, concepts c:<repo>:<Name>, your own nodes a:<id>.
 
 Write the agent layer with a JSON patch on stdin:
 fleet spec-map ${id}${scope} --annotate - <<'JSON'
@@ -586,7 +628,7 @@ export const TALK_MARK = '[spec map talk]'
  */
 export function mapTalkBrief({ id, root = null, pr = null }: { id: string; root?: string | null; pr?: string | null }): string {
   const scope = root ? ` --root '${root.replace(/'/g, `'\\''`)}'` : pr ? ` --pr ${pr}` : ''
-  return `${TALK_MARK} I'm looking at the spec map of session ${id} in Fleet's review (the PlainLang specs of the change as a graph, plus the agent layer) and talk to you about it. A message may start with ${FOCUS_MARK} …] — the item I selected on the map (its id, kind, repo, file:line); "this", "here", "it" mean that item. Look it up with \`fleet spec-map ${id}${scope}\` (add --json for every field) and the files it points at. Answer briefly, as in a conversation. When I ask to add, change or remove something on the map (a node, a labelled edge, a group, a note), do it yourself right away with \`fleet spec-map ${id}${scope} --annotate -\` and a JSON patch on stdin ({"upsert": {"nodes"|"edges"|"groups"|"notes": [...]}, "remove": {...}}; run \`fleet spec-map --help\` for the shape; add "force": true to change an item another session wrote); the map shows it within seconds. Never edit specs or code for a map request unless I say so.`
+  return `${TALK_MARK} I'm looking at the spec map of session ${id} in Fleet's review (the PlainLang specs of the change as a graph, plus the agent layer) and talk to you about it. A message may start with ${FOCUS_MARK} …] — the item I selected on the map (its id, kind, repo, file:line); "this", "here", "it" mean that item. Look it up with \`fleet spec-map ${id}${scope} --node <its id>\` (it and its neighbours; --depth 2 for more, --changed for what the change touched, no flag for the whole map, which can be large; --json for every field) and the files it points at. Answer briefly, as in a conversation. When I ask to add, change or remove something on the map (a node, a labelled edge, a group, a note), do it yourself right away with \`fleet spec-map ${id}${scope} --annotate -\` and a JSON patch on stdin ({"upsert": {"nodes"|"edges"|"groups"|"notes": [...]}, "remove": {...}}; \`fleet spec-map --help\` shows the shape; add "force": true to change an item another session wrote); the map shows it within seconds. Never edit specs or code for a map request unless I say so.`
 }
 
 /** `text` as sent from the Map view: the focus line first (not on slash commands), the brief before it when still owed. */

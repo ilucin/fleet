@@ -287,7 +287,7 @@ export interface PlainDiff {
 }
 
 const markAll = (nodes: Clause[], state: ClauseState) => flatClauses(nodes).forEach((x) => (x.c.state = state))
-const DEF_RE = /^:([A-Za-z0-9+.\-_]+):/
+const DEF_RE = /^:([\p{L}\p{N}+.\-_]+):/u
 
 /**
  * The new module diffed against the old one, clause by clause. `old` null: the file is new —
@@ -509,7 +509,7 @@ export function inlineParts(text: string): InlinePart[] {
       out.push({ k: 'code', t: piece.slice(1, -1) })
       continue
     }
-    const re = /:([A-Z][A-Za-z0-9+.\-_]*):|(§\d+(?:\.\d+)*)/g
+    const re = /:(\p{Lu}[\p{L}\p{N}+.\-_]*):|(§\d+(?:\.\d+)*)/gu
     let at = 0
     for (const m of piece.matchAll(re)) {
       if (m.index! > at) out.push({ k: 'text', t: piece.slice(at, m.index) })

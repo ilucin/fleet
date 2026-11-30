@@ -671,7 +671,8 @@ sorted and keys come in a fixed order. Contract version 1 (`version`); adding fi
 anything else bumps it.
 
 - `repos: [{ id, label, remote, branch, base: { ref, sha }, pr, root, key, source, modules, concepts, truncated }]` (`root`, `key`, `source` as the entry in `…/diffs`),
-  in the reviewer's order. `id` is the GitHub `owner/name`, else the entry's label, with `#2`, `#3` …
+  in the reviewer's order; `skipped: [{ path, bytes, reason: "size" | "count", side }]` (at most 50)
+  lists the files left out when `truncated`. `id` is the GitHub `owner/name`, else the entry's label, with `#2`, `#3` …
   when two entries share it (two branches of one repo). An entry that failed carries `error` (and no
   counts); a PR whose refs are still being fetched carries `pending: true`. `truncated`: some file
   was over 512 KB or the entry had more than 2000 modules.
@@ -702,7 +703,12 @@ anything else bumps it.
     every other repo that defines it, with `crossRepo: true` (the same for an import that only
     another repo has). A name defined nowhere and PlainLang's predefined concepts (`:UnitTests:`, …)
     make no edge.
-- `stats: { modules, concepts, edges, changed, crossRepo }`.
+- **Broken references.** A module whose head `import` / `requires` names a module no repo has carries
+  `broken: [{ kind: "imports" | "requires", name, line, target }]`: `target` is the module the base
+  had (the change removed it while something still names it), or null (it never existed). The
+  `imports` / `requires` edge to a removed target (status `removed`) carries `broken: true`.
+- Concept names are letters of any script (`:Čvor:`), then letters, digits, `+ . - _`.
+- `stats: { modules, concepts, edges, changed, crossRepo, broken }`.
 - `source` is `"spec"` on every item built from the files. Items from other layers (agent
   annotations, later) keep the same shapes with their own `source`, so a view can tell them apart.
 
@@ -730,7 +736,8 @@ the merged form `a:x` is accepted too), `replace: true` (drop all of the author'
 - edge: `from`, `to` (node ids, not the same), `label` (≤ 60), `status?`.
 - note: `on` (a node id or an edge id, spec or agent), `text` (≤ 600).
 
-At most 100 groups, 300 nodes, 600 edges and 600 notes per session. The store adds `author`,
+At most 100 groups, 300 nodes, 600 edges and 600 notes per session; a patch body may be up to 4 MB, so
+a whole layer at its limits fits in one. The store adds `author`,
 `source: "agent"`, `createdAt`, `updatedAt` (ms) to each item; the file is `{ version: 1, session,
 rev, updatedAt, enrich, groups, nodes, edges, notes }`. An item belongs to its author: another
 author's upsert or remove is a 409 unless `force`.
@@ -746,7 +753,10 @@ author's upsert or remove is a 409 unless `force`.
 - `groups: [{ id: "g:<id>", label, kind, members (those in the map, sorted), missing, status,
   source: "agent", why?, author, updatedAt }]` (a group with no member left is not listed).
 - `annotations: { version, rev, updatedAt, enrich, counts: { groups, nodes, edges, notes },
-  authors, dangling: [{ type: edge|note|group, id, missing, author, label?|text? }] }`. An edge or
+  authors, dangling: [{ type: edge|note|group, id, missing, author, label?|text? }], corrupt? }`.
+- A layer file that is not valid JSON does not take the map down: it reads as an empty layer with
+  `annotations.corrupt: { error, mtime }` (the UI and `fleet spec-map` warn), and the next write that
+  changes something moves it aside to `<id>.json.corrupt-<ms>` and starts anew. An edge or
   note whose ends are not in the map (a typo, a concept the change removed, another scope) is kept
   in the file and listed here instead of drawn; it comes back when its ends do.
 - `stats` stay the specs' own.
@@ -770,7 +780,7 @@ each defines as rows, coloured by status; imports / requires between cards, `ref
 concept rows, cross-repo edges always. Pan (drag), zoom (wheel, pinch, buttons), Fit. A filter
 shows what changed (nodes and both ends of changed edges) plus the neighbours of changed concepts
 and of added / removed modules (the default when anything changed), or everything; a click on
-a card or row selects it and opens its text, status, source and neighbours (each chip shows the
+a card or row selects it and opens its text, status, source, neighbours and (a module) every concept it defines (each chip shows the
 other node's status; a link that changed itself says `link added` / … apart); "Open in diff" jumps
 to the file when it is in the diff. The agent layer is drawn in its own tint and dashed: its nodes
 in a column on the right of their repo's band (or a band "Outside the specs"), its edges with their
@@ -778,6 +788,19 @@ label, groups as labelled regions around their members, a dot on nodes with note
 shows an agent item's `why` and author (a link to that session when live) and a node's notes. The
 **Agent** toggle hides the layer; "N not drawn" lists the dangling items; **Enrich** starts or opens
 the enrich session.
+
+**Size.** Columns deeper than six wrap into a further row of columns below. With more than 150
+concepts shown, cards list only the concepts something points at (changed, selected, in a group,
+noted, or an end of an agent, cross-repo or changed edge); "+N more" opens a card ("Show fewer"
+folds it). Zoom goes down to 0.04, so a map of 80+ modules fits whole; when that whole would be
+too small to read, the first view frames what changed instead (Fit shows everything).
+
+**Notices** under the toolbar: an entry that failed (`error`) or waits for its PR's commits
+(`pending`), files left out (`skipped`), broken references (a click selects the first such module;
+the card says "⚠ N broken", the edge is drawn red and labelled), a broken agent layer file.
+
+**Open in diff** (and a click in the file tree) keeps the file aligned at the top while the cards
+above it load their lines and grow (lib/settleScroll.ts), until it stays put or you scroll.
 
 Groups are drawn where their members are, not as one box over everything between them: the layout
 keeps a group's members together (its cards next to each other in a column, its concept rows next
@@ -805,7 +828,7 @@ two additions (web/ui `hooks/useMapTalk.tsx`, `lib/specMap.ts`):
 - **Brief.** Ahead of the first message to a session from the Map (once per session, on this
   device: localStorage `fleet.mapTalk.<host>/<id>`), the message carries `mapTalkBrief`, marked
   `[spec map talk]`: how to read the focus line, the map's read / write commands with the review's
-  scope, answer briefly, write map changes asked for at once with `--annotate` (`force` for another
+  scope (`--node <id>` for the item and its neighbours, `--changed`), answer briefly, write map changes asked for at once with `--annotate` (`force` for another
   session's item), never edit specs or code for a map request. An enrich session has it in its first
   prompt already (and is marked when it shows up).
 

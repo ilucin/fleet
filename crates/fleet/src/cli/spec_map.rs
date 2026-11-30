@@ -21,6 +21,21 @@ pub struct Args {
     /// a file with the patch, `-` for stdin
     pub annotate: Option<String>,
     pub author: Option<String>,
+    /// only what the change touched
+    pub changed: bool,
+    /// only this node and its neighbourhood
+    pub node: Option<String>,
+    pub depth: usize,
+}
+
+/// Print, but a closed pipe (`| head`) ends quietly instead of panicking.
+fn out(text: &str) -> Result<()> {
+    use std::io::Write;
+    let mut so = std::io::stdout().lock();
+    match so.write_all(text.as_bytes()).and_then(|()| so.flush()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        r => Ok(r?),
+    }
 }
 
 /// This process's own session id (the pane it runs in), for `author`.
@@ -88,7 +103,7 @@ pub fn run(a: Args) -> Result<()> {
         h.apply(&mut c);
     }
     if hosts::dry_run() {
-        println!("{}", hosts::display_command(&c));
+        out(&format!("{}\n", hosts::display_command(&c)))?;
         return Ok(());
     }
     let got = hosts::capture_input(
@@ -119,11 +134,16 @@ pub fn run(a: Args) -> Result<()> {
         let err = v["error"].as_str().unwrap_or(body.trim());
         return Err(Error::Other(format!("spec map ({status}): {err}")));
     }
+    let v = if write {
+        v
+    } else {
+        spec_map::filter(&v, a.changed, a.node.as_deref(), a.depth).map_err(Error::Other)?
+    };
     if a.json {
-        println!("{}", serde_json::to_string_pretty(&v)?);
+        out(&format!("{}\n", serde_json::to_string_pretty(&v)?))?;
     } else if write {
         let c = &v["counts"];
-        println!(
+        let mut o = format!(
             "saved (rev {}, {} changed): the layer holds {} groups, {} nodes, {} edges, {} notes",
             v["rev"].as_u64().unwrap_or(0),
             v["changed"].as_u64().unwrap_or(0),
@@ -132,6 +152,7 @@ pub fn run(a: Args) -> Result<()> {
             c["edges"].as_u64().unwrap_or(0),
             c["notes"].as_u64().unwrap_or(0),
         );
+        o.push('\n');
         for d in v["dangling"].as_array().into_iter().flatten() {
             let missing: Vec<&str> = d["missing"]
                 .as_array()
@@ -139,15 +160,16 @@ pub fn run(a: Args) -> Result<()> {
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
-            println!(
-                "  not drawn: {} {} points at {} — not in the map",
+            o.push_str(&format!(
+                "  not drawn: {} {} points at {} — not in the map\n",
                 d["type"].as_str().unwrap_or(""),
                 d["id"].as_str().unwrap_or(""),
                 missing.join(", ")
-            );
+            ));
         }
+        out(&o)?;
     } else {
-        print!("{}", spec_map::render(&v));
+        out(&spec_map::render(&v))?;
     }
     Ok(())
 }
