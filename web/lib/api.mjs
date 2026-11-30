@@ -396,7 +396,7 @@ export function createApi({
     const withEditors = (body) => ({ ...body, hosts: body.hosts.map((h) => withSessionEditors(h, ec)) });
     if (url.searchParams.get('local') === '1') {
       // Peers poll this: the local host (2s TTL cache), never the merged snapshot.
-      const selfHost = stampOperator({ ...(await fleet.localHost()), ...spawnDirsInfo(), ...loadInfo(), home: os.homedir(), ...notesInfo(), ...stacksInfo() });
+      const selfHost = stampOperator({ ...(await fleet.localHost()), ...spawnDirsInfo(), ...loadInfo(), home: os.homedir(), ...notesInfo(), ...stacksInfo(), ...(await archInfo()) });
       return { status: 200, body: withEditors({ self: config.self, hosts: [selfHost] }) };
     }
     if (snapshot) return { status: 200, body: withEditors(await snapshot.get()) };
