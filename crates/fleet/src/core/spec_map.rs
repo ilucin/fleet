@@ -120,9 +120,14 @@ pub fn filter(
             Some(id) => id,
             None => {
                 let tail = format!(":{want}");
+                let base = format!("/{want}");
                 let hits: BTreeSet<String> = nodes
                     .iter()
-                    .filter(|n| s(n, "name") == want || s(n, "id").ends_with(&tail))
+                    .filter(|n| {
+                        s(n, "name") == want
+                            || s(n, "id").ends_with(&tail)
+                            || (s(n, "kind") == "module" && s(n, "name").ends_with(&base))
+                    })
                     .map(id_of)
                     .collect();
                 match hits.len() {
@@ -505,6 +510,15 @@ mod tests {
         );
         assert_eq!(ids(&filter(&map, false, Some("C"), 0).unwrap()), ["c:r:C"]);
         assert!(filter(&map, false, Some("Nope"), 1).is_err());
+        // A module by the end of its path.
+        let m = json!({ "nodes": [{ "id": "m:r:plain/billing/ledger", "kind": "module", "name": "plain/billing/ledger", "status": "same" }], "edges": [] });
+        assert_eq!(
+            filter(&m, false, Some("billing/ledger"), 1).unwrap()["nodes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         // Both: the neighbourhood, of it what changed, the node itself always.
         assert_eq!(
             ids(&filter(&map, true, Some("c:r:B"), 1).unwrap()),
