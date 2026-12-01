@@ -447,7 +447,16 @@ function ReviewView({ layout, source }: { layout: Layout; source: ReviewSource }
   const [showTree, setShowTree] = usePersistentState<boolean>('fleet.reviewTree', true, parseBool)
   const [showChat, setShowChat] = usePersistentState<boolean>('fleet.reviewChat', true, parseBool)
   // Files (the diff) or Map (the specs' graph): Map only for a session whose change has .plain files.
-  const [modeRaw, setMode] = usePersistentState<ReviewMode>('fleet.reviewMode', 'files', parseMode)
+  // Files and Map are remembered across reviews; Architecture is not: it builds a diff on its host,
+  // so it starts only when chosen in this review, never because an earlier review used it.
+  const [savedMode, setSavedMode] = usePersistentState<ReviewMode>('fleet.reviewMode', 'files', parseMode)
+  const [archFor, setArchFor] = useState<string | null>(null)
+  const archOn = archFor === source.storageKey
+  const modeRaw: ReviewMode = archOn ? 'arch' : savedMode === 'arch' ? 'files' : savedMode
+  const setMode = (m: ReviewMode) => {
+    setArchFor(m === 'arch' ? source.storageKey : null)
+    if (m !== 'arch') setSavedMode(m)
+  }
   const hasPlain = useMemo(() => (data?.repos ?? []).some((r) => r.files?.some((f) => PLAIN_RE.test(f.path) || PLAIN_RE.test(f.oldPath ?? ''))), [data])
   const canMap = !!source.specMap && hasPlain
   const canArch = !!source.arch
