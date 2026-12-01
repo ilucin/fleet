@@ -1,0 +1,5 @@
+A copy, made by scripts/sync-arch-viewer.sh. Don't edit these files here: change the viewer at its
+source, commit it there, and sync again.
+path:   architecture/app/viewer
+commit: cee3e255f8791ea706d9e9f505e8133e4fc4aac2
+date:   2026-12-01

@@ -1,4 +1,4 @@
-// Expansion-state layout, shared by lib.mjs (Node: the first view, laid out at build time) and template.html (the
+// Expansion-state layout, shared by index.mjs (Node: the first view, laid out at build time) and template.html (the
 // browser: every other state, laid out on demand with the same code; render() inlines this file).
 //
 // The model is never laid out as a whole. A state is a set of open boxes (and, in drill mode, the one box that fills the
@@ -19,7 +19,10 @@ const SPACE = [[22, 40], [18, 32], [14, 26], [12, 22], [10, 20], [10, 20]]; // [
 const lv = (n) => Math.min(n.lvl, CLOSED.length - 1);
 export const closedSize = (n) => ({w: CLOSED[lv(n)][0], h: CLOSED[lv(n)][1]});
 export const padTop = (n) => PAD_TOP[lv(n)];
-export const isFrameKind = (k) => k === 'group' || k === 'system' || k === 'root';
+// A frame is a labelled region, open unless closed: a group, or a system that is not a repo's container (the landscape's
+// system box). A system with a repo (an infra repo, a store of reports) is a container box like a service.
+export const isSystem = (n) => n.kind === 'system' && !n.container;
+export const isFrame = (n) => n.kind === 'group' || n.kind === 'root' || isSystem(n);
 
 // The state's key: what it shows, nothing else (layouts are cached by it).
 export const stateKey = (st) => `${st.drill ?? ''}#${[...st.open].sort().join(',')}`;
@@ -30,7 +33,7 @@ export const stateKey = (st) => `${st.drill ?? ''}#${[...st.open].sort().join(',
 export function visible(byId, edges, st) {
   const open = st.open instanceof Set ? st.open : new Set(st.open);
   const drill = st.drill && byId.get(st.drill) ? byId.get(st.drill) : null;
-  const isOpen = (n) => n.children.length > 0 && (n.id === '__root' || n === drill || open.has(n.id) || (drill ? false : n.kind === 'system'));
+  const isOpen = (n) => n.children.length > 0 && (n.id === '__root' || n === drill || open.has(n.id) || (drill ? false : isSystem(n)));
   const shown = new Map();
   const walk = (n) => {
     const o = isOpen(n);
@@ -49,7 +52,7 @@ export function visible(byId, edges, st) {
   const drillChain = drill ? new Set(chain(drill)) : null;
   const ctxOf = (n) => {
     const c = chain(n).filter((x) => x.id !== '__root' && !drillChain.has(x));
-    return (c.find((x) => !isFrameKind(x.kind)) ?? c[c.length - 1])?.id ?? null;
+    return (c.find((x) => !isFrame(x)) ?? c[c.length - 1])?.id ?? null;
   };
   const ctx = new Set();
   if (drill)
@@ -221,7 +224,7 @@ export async function layoutState(elk, byId, edges, st, textW, memo = null) {
     if (vis.shown.get(id) === 'closed') return closedSize(n);
     const l = lv(n);
     const min = closedSize(n);
-    const titleW = !textW ? 0 : isFrameKind(n.kind) && !n.lvl ? textW(n.title.toUpperCase(), HEAD_FONT) * 1.1 + 50 : textW(n.title, FONT[l]) + 60;
+    const titleW = !textW ? 0 : isFrame(n) && !n.lvl ? textW(n.title.toUpperCase(), HEAD_FONT) * 1.1 + 50 : textW(n.title, FONT[l]) + 60;
     return layoutBox(id, n.children.filter((c) => vis.shown.has(c)), l, PAD_TOP[l], PAD_SIDE[l], Math.max(min.w, titleW), min.h, false);
   };
   const top = vis.drill ? [vis.drill, ...vis.ctx] : byId.get('__root').children.filter((c) => vis.shown.has(c));
@@ -286,9 +289,12 @@ export async function layoutState(elk, byId, edges, st, textW, memo = null) {
 
 // The first view: the landscape's groups open, so every service-level box shows at the same size. Groups inside a box
 // (the api's domains, the entity groups of a store) stay closed until opened. In a diff, also every box that holds a change.
+// The first view opens the system and its groups, so every repo's container shows; a group that holds only external
+// systems (the vendors around the system) stays closed: it is context, and open it would take half the canvas.
+export const opensFirst = (byId, n) => isFrame(n) && n.id !== '__root' && n.children.length > 0 && !n.lvl && !n.children.every((c) => byId.get(c).kind === 'external');
 export function defaultOpen(byId, edges) {
   const open = new Set();
-  for (const n of byId.values()) if (isFrameKind(n.kind) && n.id !== '__root' && n.children.length && !n.lvl) open.add(n.id);
+  for (const n of byId.values()) if (opensFirst(byId, n)) open.add(n.id);
   const touch = (id) => { for (let x = byId.get(byId.get(id)?.parent); x && x.id !== '__root'; x = byId.get(x.parent)) open.add(x.id); };
   for (const n of byId.values()) if (n.diff) touch(n.id);
   for (const e of edges) if (e.diff) { touch(e.source); touch(e.target); }
@@ -300,8 +306,8 @@ export function defaultOpen(byId, edges) {
 export function levels(byId) {
   const lvl = (n) => {
     if (n.id === '__root') return 0;
-    const above = [...ancestors(byId, n)].filter((a) => !isFrameKind(a.kind)).length;
-    return isFrameKind(n.kind) ? (above ? above + 1 : 0) : above + 1;
+    const above = [...ancestors(byId, n)].filter((a) => !isFrame(a)).length;
+    return isFrame(n) ? (above ? above + 1 : 0) : above + 1;
   };
   for (const n of byId.values()) n.lvl = lvl(n);
 }

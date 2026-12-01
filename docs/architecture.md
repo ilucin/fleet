@@ -861,6 +861,9 @@ the first); nothing glows on the first load.
 
 A map of a system that spans several repos, drawn by Fleet's viewer
 ([`web/arch-viewer`](../web/arch-viewer/README.md)). Fleet doesn't model architecture itself.
+The viewer is a copy: it is developed next to the tool that writes the models, and
+`scripts/sync-arch-viewer.sh <checkout>` copies it in and stamps the source commit in
+`web/arch-viewer/SOURCE`. Don't edit it here.
 Each configured architecture (config `architectures`, on the host that has its checkouts) names
 two commands that write [architecture model JSON](architecture-model.md):
 

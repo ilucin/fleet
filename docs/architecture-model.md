@@ -33,7 +33,7 @@ Renaming, removing or retyping a field is a breaking change.
   ],
   "flows": [                      // optional: use cases, step by step
     { "id": "Checkout", "title": "A shopper checks out", "steps": [{ "n": 1, "source": "User", "target": "Api.Orders", "label": "POST /orders" }] }
-  ],
+  ],                              // a flow whose id starts with a container's id and a dot (Api.Refund) is that repo's own
   "contracts": {                  // optional: what a relation's `contract` points at
     "providers/api/orders": { "repo": "api", "path": "docs/orders.md", "branch": "main" }   // or { "url": "…" }
   },
@@ -52,6 +52,13 @@ Renaming, removing or retyping a field is a breaking change.
   plain box.
 - Optional: `description`, `tech`, `code` (paths in the repo), `owner`, `evidence`, `file` and
   `line` (where it is stated; shown in the side panel).
+- A `system` with a `repo` (an infra repo, say) is drawn as a box like a service; a `system`
+  without one is the labelled region around the system.
+- The groups that hold repos' containers are the system's domains: the viewer's landing lists them
+  with their `description` and their repos. A group that holds only `external` elements starts
+  closed.
+- Optional `deploy` (a string): where the element runs when no deployment node in the model runs it
+  (`"installers on a download site"`).
 
 ### Edges
 
@@ -60,6 +67,10 @@ Renaming, removing or retyping a field is a breaking change.
 - Optional: `title`, `via`, `tags`, `evidence`, `contract` (a key of `contracts`, or several
   separated by commas), `file`, `line`.
 - An entity's `links` become edges between entities, which the Entities perspective shows.
+- Optional `deploy`: `"runs"` (a deployment node, such as an ECS service or a Lambda, runs the
+  target: a container, one of its parts, or an external product the system hosts) or `"backs"` (a
+  managed store or queue is the target store or queue). These edges are drawn only in the viewer's
+  Deployment perspective, which shows when the model has any.
 
 ### Contract links
 

@@ -19,7 +19,7 @@ export function canvasData(model) {
   for (const e of model.elements)
     add({
       id: e.id, kind: e.kind, title: e.title, description: e.description ?? '', repo: e.repo ?? e.repoOf ?? null, tech: e.tech ?? null,
-      code: e.code ?? null, evidence: e.evidence ?? null, owner: e.owner ?? null, ...(e.repo && e.scope === 'central' ? {container: true} : {}), file: e.file, line: e.line, _parent: e.group ?? e.parent, ...dx(e),
+      code: e.code ?? null, evidence: e.evidence ?? null, owner: e.owner ?? null, deploy: e.deploy ?? null, ...(e.repo && e.scope === 'central' ? {container: true} : {}), file: e.file, line: e.line, _parent: e.group ?? e.parent, ...dx(e),
     });
   for (const en of model.entities)
     add({
@@ -40,7 +40,7 @@ export function canvasData(model) {
   model.relations.forEach((r, i) =>
     edges.push({
       id: `r${i}`, layer: 'rel', source: r.source, target: r.target, kind: r.kind, title: r.title, via: r.via ?? null,
-      contract: r.contract ?? null, evidence: r.evidence ?? null, tags: r.tags ?? [], file: r.file, line: r.line, ...dx(r),
+      contract: r.contract ?? null, evidence: r.evidence ?? null, tags: r.tags ?? [], deploy: r.deploy ?? null, file: r.file, line: r.line, ...dx(r),
     }),
   );
   for (const en of model.entities)
