@@ -4,7 +4,14 @@
 // freezing. Idle sessions go first, heaviest first; a busy one only once the host has been
 // critical for `reliefBusySeconds` and no idle one is left. Never: the voice operator, a resident
 // bot's session, a stack's lead, a session waiting on you, one without a session id.
+//
+// Restore (docs/architecture.md → Host load → Restore): what relief deactivated is kept in
+// `<fleet state>/relief.json` (a restart keeps it). Once the host is `ok` again, the ones with an
+// active connection (a Slack, GitHub or Productive link: someone may be waiting on them) are
+// restored, one per round, oldest first, while it stays ok; the others stay in Inactive.
+import { promises as fsp } from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 
 /** At most one round per this long: a slept session's memory shows up in the next samples. */
 export const RELIEF_EVERY_MS = 30 * 1000;
@@ -13,6 +20,10 @@ export const RELIEF_MAX_PER_ROUND = 5;
 /** Kept for the UI and the owner's DM. */
 const KEEP = 20;
 export const RECENT_MS = 60 * 60 * 1000;
+/** What relief deactivated is restored for this long at most (older: left in Inactive). */
+export const SLEPT_MAX_MS = 7 * 24 * 60 * 60 * 1000;
+/** A restore that fails (not "under heavy load", not "not dormant") is tried this many times. */
+const RESTORE_TRIES = 3;
 
 /** Is the critical verdict about memory (sleeping idle sessions helps) or only CPU (it does not)? */
 export function memoryBound(sample, s) {
@@ -64,6 +75,26 @@ export function planRelief({ verdict, settings: s, sessions = [], use = [], prot
 }
 
 /**
+ * Which deactivated session to restore now. Pure.
+ *   slept      [{ id, at, … }] relief deactivated, oldest first
+ *   sessions   this host's rows now
+ *   connected  Set of session ids with an active connection (null: unknown — wait)
+ * → { restore: entry | null, drop: [{ entry, why }] }
+ */
+export function planRestore({ slept = [], sessions = [], connected = null, now = Date.now() }) {
+  const live = new Set(sessions.map((r) => r?.session_id).filter(Boolean));
+  const drop = [];
+  let restore = null;
+  for (const e of slept) {
+    if (live.has(e.id)) drop.push({ entry: e, why: 'running again' });
+    else if (now - e.at > SLEPT_MAX_MS) drop.push({ entry: e, why: 'too old' });
+    else if (connected && !connected.has(e.id)) drop.push({ entry: e, why: 'no connection' });
+    else if (connected && !restore) restore = e;
+  }
+  return { restore, drop };
+}
+
+/**
  * @param deps
  *   settings      () → the `resources` settings (live)
  *   listSessions  async () → this host's rows, fresh (null when discovery failed)
@@ -71,11 +102,43 @@ export function planRelief({ verdict, settings: s, sessions = [], use = [], prot
  *   sleepSession  async (row) → void (`fleet sleep`, and the iTerm tab)
  *   residents     async () → Set of resident bot names (`on.slack`); their sessions stay
  *   isOperator    (row) → true for the voice operator
+ *   file          where what it deactivated is kept until restored (null: memory only)
+ *   restoreSession async (id) → `fleet restore` report; throws with `overloaded` under heavy load,
+ *                 `exitCode` 3 / `status` 404 when not dormant (null: nothing is restored)
+ *   connected     async () → Set of this host's session ids with an active connection, or null
+ *                 when a bridge cannot be asked (then nothing is decided this round)
  */
-export function createRelief({ settings, listSessions, readUse, sleepSession, residents = async () => new Set(), isOperator = () => false, totalMb = Math.round(os.totalmem() / 1024 / 1024), now = Date.now, log = () => {} }) {
+export function createRelief({ settings, listSessions, readUse, sleepSession, residents = async () => new Set(), isOperator = () => false, file = null, restoreSession = null, connected = async () => null, totalMb = Math.round(os.totalmem() / 1024 / 1024), now = Date.now, log = () => {} }) {
   let last = -Infinity;
+  let lastRestore = -Infinity;
   let running = false;
   const done = [];
+  let slept = null; // [{ id, name, at, tries? }], oldest first — loaded from `file` on first use
+
+  async function loadSlept() {
+    if (slept) return slept;
+    slept = [];
+    if (!file) return slept;
+    try {
+      const data = JSON.parse(await fsp.readFile(file, 'utf8'));
+      if (Array.isArray(data?.slept)) slept = data.slept.filter((e) => typeof e?.id === 'string' && typeof e.at === 'number');
+    } catch (err) {
+      if (err?.code !== 'ENOENT') log(`[load] relief: cannot read ${file}: ${err.message}`);
+    }
+    return slept;
+  }
+
+  async function saveSlept() {
+    if (!file) return;
+    try {
+      await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      const tmp = `${file}.${process.pid}.tmp`;
+      await fsp.writeFile(tmp, JSON.stringify({ slept }, null, 2), { mode: 0o600 });
+      await fsp.rename(tmp, file);
+    } catch (err) {
+      log(`[load] relief: cannot write ${file}: ${err.message}`);
+    }
+  }
 
   async function check(verdict) {
     const s = settings();
@@ -95,26 +158,84 @@ export function createRelief({ settings, listSessions, readUse, sleepSession, re
       }
       last = now();
       const out = [];
+      await loadSlept();
       for (const p of pick) {
         try {
           await sleepSession(p.session);
           const rec = { at: now(), id: p.id, name: p.name, status: p.status, rssMb: p.rssMb, cpu: p.cpu };
           done.push(rec);
           out.push(rec);
+          slept = [...slept.filter((e) => e.id !== p.id), { id: p.id, name: p.name, at: rec.at }];
           log(`[load] relief: deactivated ${p.status} session "${p.name}" (${p.rssMb} MB, ${p.cpu}% CPU)`);
         } catch (err) {
           log(`[load] relief: could not deactivate "${p.name}": ${err?.message ?? err}`);
         }
       }
       while (done.length > KEEP) done.shift();
+      if (out.length) await saveSlept();
       return out;
     } finally {
       running = false;
     }
   }
 
+  /**
+   * Once the host is `ok` again (not merely overridden): restore one deactivated session with an
+   * active connection per RELIEF_EVERY_MS — its memory shows in the next samples, and a host that
+   * goes hot again stops it. Resolves what it restored ([] or [entry]).
+   */
+  async function recover(verdict) {
+    const s = settings();
+    const state = verdict?.override?.held ?? verdict?.state;
+    if (running || !restoreSession || (s?.enabled && state !== 'ok')) return [];
+    if (now() - lastRestore < RELIEF_EVERY_MS) return [];
+    await loadSlept();
+    if (!slept.length) return [];
+    running = true;
+    try {
+      const sessions = await listSessions();
+      if (!sessions) return [];
+      const conn = await connected().catch(() => null);
+      const { restore, drop } = planRestore({ slept, sessions, connected: conn, now: now() });
+      for (const { entry, why } of drop) {
+        if (why === 'no connection') log(`[load] relief: "${entry.name ?? entry.id}" stays inactive (no connection) — resume it from Inactive`);
+        else if (why === 'too old') log(`[load] relief: "${entry.name ?? entry.id}" not restored, deactivated too long ago`);
+      }
+      slept = slept.filter((e) => !drop.some((d) => d.entry === e));
+      if (!restore) {
+        if (drop.length) await saveSlept();
+        return [];
+      }
+      lastRestore = now();
+      try {
+        await restoreSession(restore.id);
+        slept = slept.filter((e) => e !== restore);
+        log(`[load] relief: restored "${restore.name ?? restore.id}" (it has a connection), the host has recovered`);
+        return [restore];
+      } catch (err) {
+        if (err?.overloaded) return []; // hot again: the next ok round
+        if (err?.exitCode === 3 || err?.status === 404) {
+          slept = slept.filter((e) => e !== restore);
+          log(`[load] relief: "${restore.name ?? restore.id}" is no longer dormant — nothing to restore`);
+        } else {
+          restore.tries = (restore.tries ?? 0) + 1;
+          log(`[load] relief: could not restore "${restore.name ?? restore.id}": ${err?.message ?? err}`);
+          if (restore.tries >= RESTORE_TRIES) slept = slept.filter((e) => e !== restore);
+        }
+        return [];
+      } finally {
+        await saveSlept();
+      }
+    } finally {
+      running = false;
+    }
+  }
+
+  /** What it deactivated and has not restored or let go yet (oldest first). */
+  const pending = async () => [...(await loadSlept())];
+
   /** What it deactivated in the last hour, oldest first. */
   const recent = () => done.filter((d) => now() - d.at < RECENT_MS);
 
-  return { check, recent };
+  return { check, recent, recover, pending };
 }

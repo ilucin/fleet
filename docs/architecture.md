@@ -565,14 +565,14 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 | POST | `/api/hosts/:host/sessions/:id/kill` | `{}` → SIGTERM (then SIGKILL) Claude, then kill its tmux session (or just its window when the session has others) / close its iTerm tab |
 | GET | `/api/groups` | the Board view's groups: `{ enabled, host, intervalMinutes, running, updatedAt, lastRun, groups: [{ id, label, description, source, members: [{ host, id, dormant? }] }] }` (`dormant: true` only on a member that is dormant on its host; never set from stored groups, so the UI also cross-references `GET …/dormant`); served by the grouping host, proxied by every other server (`enabled: false` when nobody runs it) |
 | GET | `/api/inbox` | the [inbox](#inbox): `{ enabled, host, error?, updatedAt, brief: { text, at, model } \| null, settings: { scanMinutes, workHours, workDays, model, briefModel, briefMinutes, comms, language, scanRules, slackMinutes, slackModel, slackRules, defaultScanRules }, usage: { today, week, month: { scan, brief, total: { runs, input, output, cacheRead, cacheWrite, costUsd } }, runs: [{ kind, at, model, ok, costUsd, turns, durationMs, input, output, cacheRead, cacheWrite }] }, sources: { github?, productive?, sessions?, slack?, comms? : { at, ok, error, count, nextAt?, running? } }, items: [{ id, source, kind, section, title, ask, url, href, from, at, firstSeen, effort, meta }] }` — served by `inbox.host`, proxied by every other server (`enabled: false` when none is set) |
-| GET | `/api/github` | [GitHub connections](#github-connections): `{ enabled, host, login, since, lastPollAt, error, spawn, links: [GhLink], ended: [GhLink] }` — GhLink = `{ id, host, session, sessionName, repo, number, url, title, login, task, keep \| null (minutes), createdAt, startedBy: { login, at } \| null, pending, waking, delivered, asleep, endedAt, endReason, retired }` (`endReason`: `merged`, `closed`, `unlinked`; `retired`: a session the bridge started was put to sleep after its PR ended); served by `github.host`, proxied by the others (`enabled: false` when none is set); with `github.bridges`: `links` / `ended` of every bridge, each with its `bridge`, and `bridges: [{ host, enabled, error?, login }]`. Connect and comment go to the bridge of the session's host, disconnect to `body.bridge` (default `github.host`) |
+| GET | `/api/github` | [GitHub connections](#github-connections): `{ enabled, host, login, since, lastPollAt, error, spawn, links: [GhLink], ended: [GhLink] }` — GhLink = `{ id, host, session, sessionName, repo, number, url, title, login, task, keep \| null (minutes), createdAt, startedBy: { login, at } \| null, pending, waking, delivered, asleep, heldSince, endedAt, endReason, retired }` (`heldSince`: ms since its resume waits for a host under heavy load, else null) (`endReason`: `merged`, `closed`, `unlinked`; `retired`: a session the bridge started was put to sleep after its PR ended); served by `github.host`, proxied by the others (`enabled: false` when none is set); with `github.bridges`: `links` / `ended` of every bridge, each with its `bridge`, and `bridges: [{ host, enabled, error?, login }]`. Connect and comment go to the bridge of the session's host, disconnect to `body.bridge` (default `github.host`) |
 | POST | `/api/github/link` | `{ url, host, session \| pane \| tmuxSession, task?, keep? }` → GhLink (`renewed: true` when that session already followed that PR). 400: not a PR URL, a host that is not a peer, a bad `keep`; 404: no such session or PR; 409: the PR is not open, or another session follows it |
 | POST | `/api/github/links/:id/unlink` | end the connection now → GhLink |
-| GET | `/api/productive` | [Productive connections](#productive-connections): `{ enabled, host, me: { id, name }, since, lastPollAt, error, spawn, links: [PLink], ended: [PLink] }` — PLink = `{ id, host, session, sessionName, taskId, number, url, title, me, task, keep \| null (minutes), createdAt, startedBy: { id, name, at } \| null, pending, waking, delivered, asleep, endedAt, endReason }` (`endReason`: `closed`, `gone`, `unlinked`); served by `productive.host`, proxied by the others (`enabled: false` when none is set); with `productive.bridges` merged like `/api/github` (`bridges: [{ host, enabled, error?, me }]`) |
+| GET | `/api/productive` | [Productive connections](#productive-connections): `{ enabled, host, me: { id, name }, since, lastPollAt, error, spawn, links: [PLink], ended: [PLink] }` — PLink = `{ id, host, session, sessionName, taskId, number, url, title, me, task, keep \| null (minutes), createdAt, startedBy: { id, name, at } \| null, pending, waking, delivered, asleep, heldSince, endedAt, endReason }` (`endReason`: `closed`, `gone`, `unlinked`); served by `productive.host`, proxied by the others (`enabled: false` when none is set); with `productive.bridges` merged like `/api/github` (`bridges: [{ host, enabled, error?, me }]`) |
 | POST | `/api/productive/link` | `{ url (a task URL or id), host, session \| pane \| tmuxSession, task?, keep? }` → PLink (`renewed: true` when that session already followed that task). 400: not a task, a host that is not a peer, a bad `keep`; 404: no such session or task; 409: the task is closed, or another session follows it |
 | POST | `/api/productive/comment` | `{ host, link? \| session \| pane \| tmuxSession, body }` → `{ ok, link, taskId, url, comment }`: a comment on the connected task as the account (`body`: text with a little Markdown, `@[Person:<id>:<Name>]` mentions). 404: the session follows no task; 409: it follows several (name the connection in `link`) |
 | POST | `/api/productive/links/:id/unlink` | end the connection now → PLink |
-| GET | `/api/slack` | [Slack connections](#slack-connections): `{ enabled, host, error?, socket: { connected, error }, bot: { userId, team, url }, owner, links: [Link], ended: [Link], bridges? }` (with `slack.bridges`: `links` / `ended` of every bridge, `bridges: [{ host, enabled, error?, socket, bot }]`; `host`, `socket`, `bot` stay `slack.host`'s) — Link = `{ id, host, session, sessionName, channel, threadTs \| null, permalink, task, mode, createdAt, until \| null, minutes \| null, pending, delivered, replies, endedAt, endReason, startedBy, blocked }` (`blocked`: `{ at, what }` while its session waits on the owner and the thread was told, else null; `until: null`: no end, it lasts until disconnected; `minutes`: the duration it was connected for, null = no end; `startedBy`: `{ user, name, owner }` when a mention started its session, else null); `spawn`: this bridge's `slack.spawn` (`{ host, dir, model, harness, ghIdentity, mode, task, minutes, from }`, `host` resolved) when it opens sessions on a mention, else null; `bot.name`: the app's bot user name; with `slack.bridges` each of `bridges` carries its own `spawn`; served by `slack.host`, proxied by the others (`enabled: false` when none is set) |
+| GET | `/api/slack` | [Slack connections](#slack-connections): `{ enabled, host, error?, socket: { connected, error }, bot: { userId, team, url }, owner, links: [Link], ended: [Link], bridges? }` (with `slack.bridges`: `links` / `ended` of every bridge, `bridges: [{ host, enabled, error?, socket, bot }]`; `host`, `socket`, `bot` stay `slack.host`'s) — Link = `{ id, host, session, sessionName, channel, threadTs \| null, permalink, task, mode, createdAt, until \| null, minutes \| null, pending, delivered, replies, endedAt, endReason, startedBy, blocked, waking }` (`waking`: `{ since, tries, why }` while its session is gone and being restored (`why`: what holds it, e.g. heavy load), else null; `blocked`: `{ at, what }` while its session waits on the owner and the thread was told, else null; `until: null`: no end, it lasts until disconnected; `minutes`: the duration it was connected for, null = no end; `startedBy`: `{ user, name, owner }` when a mention started its session, else null); `spawn`: this bridge's `slack.spawn` (`{ host, dir, model, harness, ghIdentity, mode, task, minutes, from }`, `host` resolved) when it opens sessions on a mention, else null; `bot.name`: the app's bot user name; with `slack.bridges` each of `bridges` carries its own `spawn`; served by `slack.host`, proxied by the others (`enabled: false` when none is set) |
 | POST | `/api/slack/link` | `{ host, session \| pane \| tmuxSession, url \| user, minutes (1–10080, or like `2h`, `2d`, `1w`, or `forever`: no end), task?, mode?: mention \| proactive, first? }` (`user`, or a `url` that is not `http…`: a person — `@name` / name / `U…` — and the connection is the app's DM with them; the Link then has `dm: { user, name }`) → Link (`renewed: true` when that session already followed that thread). 400: a bad link or duration, a session on another host, a conversation the app cannot see; 404: no such session |
 | PUT | `/api/slack/spawn` | `{ bridge? (default `slack.host`), spawn: { host?, dir?, model?, harness?, ghIdentity?, minutes?, mode?, task?, from? } \| null }` → that bridge's `/api/slack` status: changes only the fields given of its `slack.spawn` (the rest keep their current values; a field given as `null` goes back to its default: `minutes` 1d, `from` the owner only, the others unset), saves it (`fleet config set`) and applies it at once, no restart; `spawn: null` turns it off (Settings → Slack). Served by the bridge, proxied there once. 400: a bad duration / mode / `from`, a `host` that is neither the bridge nor a peer; 404: an unknown bridge |
 | POST | `/api/slack/links/:id/unlink` | end the connection now → Link |
@@ -1230,7 +1230,11 @@ server's name as `host`, and the reply's pane is checked on that host.
   reacts 👀 and spawns on `slack.spawn.host` (`POST /api/hosts/:host/spawn` with `slack: { url,
   minutes, mode, task, from }`), the message without the mention as the prompt. The intro says who
   asked; a colleague's request stays a colleague's (the rules above hold). A failed spawn is said
-  in the thread. One spawn per thread at a time; an event Slack sends twice opens one session.
+  in the thread; one the host holds (heavy load) is said once and kept until it starts (see
+  [Restore](#restore)). One spawn per thread at a time; an event Slack sends twice opens one session.
+- **Asleep**: a message for a connection whose session is gone wakes it (`fleet restore` on its
+  host), or a new session takes the connection over — see [Restore](#restore). A channel-wide
+  connection still covers its channel: a mention there goes to its (woken) session, not a new one.
   The session runs as the host's user — with `from: "anyone"`, everyone in those channels can make
   it act on that host. The app needs the `message.channels` (and, for private channels,
   `message.groups`) events. Settings → Slack (`PUT /api/slack/spawn`) turns it on or off per bridge
@@ -1240,7 +1244,8 @@ server's name as `host`, and the reply's pane is checked on that host.
   are read at start: changing them needs a web server restart (`fleet config set` says so).
   A connection's `sessionName` follows the session's name (`/rename`) whenever the bridge lists it.
 - **State** (`<fleet state>/slack-links.json`, 0600): the active connections with their undelivered
-  messages and the last 20 ended ones.
+  messages (and `wake` while their session is being brought back), the last 20 ended ones, and
+  the mentions held for a host under heavy load (`held`).
 
 ## Veranda connections
 
@@ -1356,7 +1361,9 @@ last line. Each request event starts at most one session (`started`). A connecti
 session to sleep (`fleet sleep`) after that long idle with nothing waiting; when an event comes
 and the session is not listed, the bridge resumes it (`fleet restore <id>`, then `--closed`), at
 most every 3 minutes; after two failed tries a new session takes the connection over (same connection, new
-session id) with an intro that says to read the PR first.
+session id) with an intro that says to read the PR first. A try the host refuses because it is
+under heavy load does not count: the connection waits (`heldSince`) until it recovers, and a
+review request held there is kept in the state file (`held`) — see [Restore](#restore).
 
 State (`<fleet state>/github-links.json`, 0600): `since`, the connections (with their seen keys and
 pending events), the last 20 ended, the started request keys and the handled notification
@@ -1752,9 +1759,10 @@ sessions, because the load average sees a burst (a stack starting its siblings) 
     recovers", overloaded: true }`; the UI asks "Start anyway?" and sends the same request with
     `ignoreLoad: true`. The CLI refuses the same way unless `--ignore-load`;
   - started by the system — the Slack bridge's mention spawn (it says so once in the thread), the
-    GitHub bridge's review-request spawn — is retried every 30 s and starts once the host
-    recovers (gives up after an hour); `schedule tick` and `bots tick` hold the round, so due
-    entries fire after it (a bot's slot within its 6 h catch-up);
+    GitHub bridge's review-request spawn, the Productive bridge's mention spawn — is kept in the
+    bridge's state file (`held`; a restart keeps it), retried every 30 s and starts once the host
+    recovers (never given up while the host is only busy); `schedule tick` and `bots tick` hold
+    the round, so due entries fire after it (a bot's slot within its 6 h catch-up);
   - the voice operator and the embed view's panel are not held (the operator forces; the
     embed view asks like the UI).
   Nothing else is gated — send, peek, keys, kill, tmux and the prompt queue keep working, since
@@ -1775,7 +1783,30 @@ sessions, because the load average sees a burst (a stack starting its siblings) 
   the voice operator, a resident bot's session (`on.slack`), a stack's lead, a session waiting
   on you, one without a session id. Not during an override. What it did in the last hour is in
   the verdict (`relief: [{ at, id, name, status, rssMb, cpu }]`), in the log, in Settings →
-  Host load, and in one DM to the owner per round (the alerts below).
+  Host load, and in one DM to the owner per round (the alerts below). What it deactivated is
+  also kept, until restored, in `<fleet state>/relief.json` (`{ slept: [{ id, name, at }] }`, 0600).
+- <a id="restore"></a>**Restore.** Nothing a connection brings in is lost while a host is hot or
+  critical, nor after it recovers:
+  - *relief, undone*: once the host is `ok` again (an override does not count), the server
+    restores (`fleet restore <id>`) what relief deactivated that has an **active connection** — a
+    Slack, GitHub or Productive link to it, asked of the bridge that links this host's sessions
+    for each (`<kind>.bridges[<host>]`, else `<kind>.host`; a peer's `GET /api/{slack,github,productive}?local=1`;
+    one that does not answer: nothing is decided that round) — one per 30 s, oldest first,
+    and stops as soon as the host is hot again. The others stay in Inactive (logged), as does one
+    deactivated more than 7 days ago; one that is running again is dropped from the record.
+  - *a message for an asleep session*: a link whose session its host no longer lists (relief,
+    Deactivate, `keep`, a reboot) is woken by the next message for it: `fleet restore <id>`, else
+    `--closed <id>`. A restore the host refuses because it is under heavy load (`overloaded`)
+    never counts as a failure: the link waits and tries again (Slack every minute, GitHub and
+    Productive every 3 min) until the host recovers. Slack says so once in the thread (":zzz: … is
+    asleep while its host is under heavy load…") and marks the waiting messages ⏳; the link's
+    `waking: { since, tries, why }` (Slack) / `heldSince` (GitHub, Productive) shows it in the
+    API. After two real failures (not in either list, or the restore fails) a **new session takes
+    the link over** on the same host — Slack: in the old session's directory (else
+    `slack.spawn.dir`), its intro says to catch up with `fleet slack history` first, the waiting
+    messages follow; GitHub / Productive: as before (it reads the PR / task first). A message is
+    never left pending for a session that will not come back.
+  - *a mention or review request that would open a session*: held as above (What waits).
 - **Fail-open.** A sample that cannot be read counts as `ok`; the CLI ignores a `load.json` older
   than 90 s (the server is down, the machine slept); with `resources` off the server removes the
   file at start.
@@ -1822,7 +1853,7 @@ server's spawner through the CLI.
   | | primary below its limit | at its limit, fallback usable | both at the limit / no usable fallback |
   |---|---|---|---|
   | `manual`: CLI spawns, the web's new-session form | primary | fallback (the form marks it and offers *Keep &lt;harness&gt;* → `noFallback`) | primary, with a warning |
-  | `auto`: Slack mentions, GitHub review requests | primary | fallback | **held**: 409 `overloaded` + `usage`, retried like a busy host (Slack: one note in the thread, then every 30 s for up to 1 h; GitHub: the next polls) |
+  | `auto`: Slack mentions, GitHub review requests | primary | fallback | **held**: 409 `overloaded` + `usage`, retried like a busy host (Slack: one note in the thread, then every 30 s until it starts; GitHub: the next polls) |
   | `bot`: bots (`bots tick` / `run`), scheduled sessions | primary (also paced) | fallback | **held**: the tick skips it; a due slot stays due (`jobs::CATCH_UP_SECS`), a schedule entry stays pending |
 
   Restoring or resuming a session never switches (its transcript belongs to its harness), and the

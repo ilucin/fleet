@@ -243,6 +243,8 @@ export function createLoadMonitor({ settings: initial, self, file, run, sample =
     }
     // Critical: deactivate sessions until it recovers (in the background; it has its own pace).
     if (relief && settings.enabled) relief.check(current()).catch((err) => log(`[load] relief: ${err?.message ?? err}`));
+    // Recovered: bring back what relief deactivated that someone may be waiting on.
+    if (relief?.recover) relief.recover(current()).catch((err) => log(`[load] relief restore: ${err?.message ?? err}`));
     return current();
   }
 
@@ -388,31 +390,6 @@ export function freshState(x, now = Date.now()) {
 }
 
 /**
- * Run `fn` (an automatic spawn); while the host answers busy, wait and try again — `onHold` once
- * with the message — for up to `maxMs`, then give up with the last error.
- */
-export async function retryWhileBusy(fn, { onHold = () => {}, everyMs = 30 * 1000, maxMs = 60 * 60 * 1000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now } = {}) {
-  const start = now();
-  let held = false;
-  for (;;) {
-    try {
-      return await fn();
-    } catch (err) {
-      if (!err?.overloaded || now() - start >= maxMs) throw err;
-      if (!held) {
-        held = true;
-        try {
-          await onHold(err.message);
-        } catch {
-          /* a note that does not post holds nothing up */
-        }
-      }
-    }
-    await sleep(everyMs);
-  }
-}
-
-/**
  * On the Slack bridge's server: watch every host's load (this one's monitor, the peers'
  * `/api/load`) and DM the owner when one goes up, gets worse or recovers. A peer that does not
  * answer is skipped (a sleeping laptop is not an alert). What was last told is kept in `file`, so
@@ -469,7 +446,7 @@ export function createLoadAlerts({ hosts, fetchLoad, notify, file, now = Date.no
       const fresh = (st.relief ?? []).filter((d) => typeof d?.at === 'number' && d.at > (prev.reliefAt ?? 0));
       if (fresh.length) {
         try {
-          await notify(`:zzz: Fleet deactivated ${fresh.length === 1 ? 'a session' : `${fresh.length} sessions`} on *${host}* to bring it back from critical: ${named(fresh)}. Resume them from Inactive once it has recovered.`);
+          await notify(`:zzz: Fleet deactivated ${fresh.length === 1 ? 'a session' : `${fresh.length} sessions`} on *${host}* to bring it back from critical: ${named(fresh)}. Once it has recovered, the ones with a Slack, GitHub or Productive connection come back by themselves; resume the others from Inactive.`);
           log(`[load] told the owner: relief on ${host} (${fresh.length})`);
           told[host] = { ...(told[host] ?? prev), reliefAt: Math.max(...fresh.map((d) => d.at)) };
           changed = true;

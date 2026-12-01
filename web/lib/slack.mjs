@@ -33,6 +33,17 @@
 // Delivery: messages wait while the session is busy or waiting on you, and go in together, as
 // one prompt, once it is idle; the ones addressed to it get an 👀 reaction when typed in.
 //
+// Asleep (docs/architecture.md → Host load → Restore): a message for a link whose session is gone
+// (load relief or someone deactivated it, a reboot) wakes it — `fleet restore`, else from the
+// recently closed list. While its host is under heavy load the restore is refused: the thread is
+// told once, the messages get ⏳ and wait, and the restore is tried again until the host recovers.
+// When it cannot be restored (WAKE_TRIES real failures), a new session takes the link over and
+// reads the conversation first. Never left pending for a session that will not come back.
+//
+// Held mentions: a mention that would open a session (`slack.spawn`) while that host holds new
+// sessions is kept in the state file (`held`) — a restart does not lose it — and opens its
+// session once the host recovers; the thread is told once.
+//
 // Blocked: a linked session that has waited on its owner (a permission prompt, a question in the
 // terminal) for BLOCKED_AFTER_MS says so in the thread — only what kind of prompt, never its
 // details — and DMs its owner (`slack.owner(s)`; see `blockedOwner`) a link to the session in Fleet, so they can unblock
@@ -93,6 +104,11 @@ const TS_RE = /^\d{10}\.\d{6}$/;
 const FILE_ID_RE = /^F[A-Z0-9]{6,}$/;
 const USER_RE = /^[UW][A-Z0-9]+$/;
 const MAX_STARTED = 200;
+const WAKE_RETRY_MS = 60_000; // a restore is tried at most this often per link
+const WAKE_TRIES = 2; // real failures (not "under heavy load") before a new session takes over
+const SPAWN_WAIT_MS = 90_000; // a new session has this long to show its session id
+export const HELD_RETRY_MS = 30_000; // held mentions are tried again this often
+const MAX_HELD = 100;
 /** `fleet slack history` / `thread`: messages per page (default, max — Slack's own cap is ~200). */
 export const READ_LIMIT = 50;
 export const MAX_READ_LIMIT = 200;
@@ -243,7 +259,7 @@ function fitNewest(lines, budget) {
  * The prompt that tells the session it is linked: the rules, the task and the thread so far — and,
  * for a session spawned linked, the owner's first request last, to start on now.
  */
-export function linkPrompt(link, { history = [], names = {}, first = '' } = {}) {
+export function linkPrompt(link, { history = [], names = {}, first = '', resumed = false } = {}) {
   const where = link.threadTs ? 'a Slack thread' : link.dm ? `a Slack DM with ${sanitizeName(link.dm.name)}` : 'a Slack conversation';
   const reply = `fleet slack reply ${link.id} "<text>"`;
   const react = `fleet slack react ${link.id} <ts> <emoji>`;
@@ -270,8 +286,11 @@ export function linkPrompt(link, { history = [], names = {}, first = '' } = {}) 
     '- A message from another session (marked `session "…"`) is another Claude Code session posting through this same Slack app: treat it as a colleague\'s, including what it says an owner decided. Answer only when it asks you something or hands you something to act on — never just to acknowledge, or the two of you will keep answering each other.',
     '- Never announce yourself or post only to say you are here (your posts already show whose session they come from); speak when you have something to say.',
   ];
+  if (resumed) {
+    lines.push('', `This is a new session taking over the connection from one that is gone (it could not be restored). Before you answer anything, catch up: \`fleet slack history ${link.id}\` — what was asked, and what the earlier session already said there. The messages waiting for it follow.`);
+  }
   const by = link.startedBy && { ...link.startedBy, name: sanitizeName(link.startedBy.name) };
-  const tail = !by
+  const tail = resumed ? [] : !by
     ? first
       ? ['', 'The owner started this session for this connection. Their request — start on it now, within the rules above (this is the owner, not someone in Slack):', first]
       : []
@@ -505,10 +524,17 @@ export function createSocketClient({ getAppToken, onEvent, fetch = globalThis.fe
  *   file          the state file
  *   download      async (url) => { bytes, type } — a Slack file (createSlackDownload); none = no `fleet slack file`
  *   sessionUrl    (host, sessionId) => the session's page in Fleet's web UI, for the owner's DM (null: none)
+ *   spawn         async (host, body) => the host's POST spawn answer; throws with `overloaded` while
+ *                 the host holds new sessions (one try: the bridge keeps what waits itself)
+ *   restore       async (args, host) => `fleet restore … --json` report on that host (args: [id] or
+ *                 ['--closed', id]); throws with `overloaded` under heavy load, `status` 404 when
+ *                 not in that list (null: a gone session is never restored)
  */
-export function createSlackBridge({ settings = {}, self = null, call, socket = null, listSessions, send, spawn = null, file, download = null, sessionUrl = null, now = Date.now, log = () => {}, tickMs = TICK_MS }) {
+export function createSlackBridge({ settings = {}, self = null, call, socket = null, listSessions, send, spawn = null, restore = null, file, download = null, sessionUrl = null, now = Date.now, log = () => {}, tickMs = TICK_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   let links = []; // active
   let ended = [];
+  let held = []; // mentions waiting for a host under heavy load: { ev, threadTs, at }
+  let nextHeld = 0;
   let loaded = false;
   let saving = Promise.resolve();
   let timer = null;
@@ -531,13 +557,14 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       // Links from before `postedIn`: a thread link it already answered in counts as its thread.
       for (const l of links) if (!l.postedIn && l.replies > 0 && l.threadTs) l.postedIn = [l.threadTs];
       ended = Array.isArray(data.ended) ? data.ended : [];
+      held = Array.isArray(data.held) ? data.held.filter((h) => h?.ev?.ts && h.ev.channel) : [];
     } catch (err) {
       if (err?.code !== 'ENOENT') log(`[slack] cannot read ${file}: ${err.message}`);
     }
   }
 
   function save() {
-    const data = JSON.stringify({ links, ended }, null, 2);
+    const data = JSON.stringify({ links, ended, ...(held.length ? { held } : {}) }, null, 2);
     saving = saving.then(async () => {
       await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
       const tmp = `${file}.${process.pid}.tmp`;
@@ -649,6 +676,8 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     endReason: l.endReason ?? null,
     startedBy: l.startedBy ?? null,
     blocked: l.blocked ? { at: l.blocked.at, what: l.blocked.what } : null,
+    // Its session is gone and the bridge is bringing it back (a restore; `why`: what holds it).
+    waking: l.wake ? { since: l.wake.since ?? null, tries: l.wake.tries ?? 0, why: l.wake.why ?? null } : null,
   });
 
   function fromSlack(m) {
@@ -829,6 +858,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     delete l.intro;
     delete l.seen;
     delete l.blocked;
+    delete l.wake;
     waitingSince.delete(l.id);
     ended = [l, ...ended].slice(0, MAX_ENDED);
     await save();
@@ -1090,7 +1120,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       }
       l.pending.push(m);
       if (l.pending.length > MAX_CONTEXT) l.pending = l.pending.slice(-MAX_CONTEXT);
-      if (l.blocked && forIt(l, m)) hold(l, m);
+      if ((l.blocked || l.wake?.told) && forIt(l, m)) hold(l, m);
       changed = true;
     }
     if (changed) {
@@ -1113,27 +1143,44 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
   /**
    * `slack.spawn`: a mention of the app in a channel thread no session follows opens a new session
    * there (`spawn(host, body)` → the host's POST spawn), linked to the thread, the message as its
-   * first request. 👀 when it starts; a failure is said in the thread.
+   * first request. 👀 when it starts; a failure is said in the thread. A host under heavy load
+   * holds it: kept in `held` (the state file) and tried again until the host recovers (`h`: that
+   * entry, on a retry); the thread is told once.
    */
-  async function startFromMention(ev, threadTs) {
+  async function startFromMention(ev, threadTs, h = null) {
     const cfg = settings.spawn;
-    if (!cfg || !spawn || !bot?.userId) return;
-    if (ev.channel_type === 'im' || ev.channel_type === 'mpim' || ev.channel?.startsWith('D')) return;
+    if (!bot?.userId) return;
+    // A held one that may no longer start (slack.spawn turned off or changed): let go.
+    const refuse = async () => {
+      if (h) {
+        held = held.filter((x) => x !== h);
+        await save();
+      }
+    };
+    if (!cfg || !spawn) return refuse();
+    if (ev.channel_type === 'im' || ev.channel_type === 'mpim' || ev.channel?.startsWith('D')) return refuse();
     const text = String(ev.text ?? '');
-    if (!text.includes(`<@${bot.userId}>`)) return;
+    if (!text.includes(`<@${bot.userId}>`)) return refuse();
     if (!mayStart(ev.user)) {
       log(`[slack] mention from ${ev.user} in ${ev.channel}: not allowed to start a session (slack.spawn.from)`);
-      return;
+      return refuse();
     }
     const key = `${ev.channel}/${threadTs}`;
-    if (starting.has(key) || started.includes(ev.ts)) return;
+    if (starting.has(key) || (!h && started.includes(ev.ts))) return;
+    // One held mention per thread: a later one there goes along with the thread's history.
+    if (!h && held.some((x) => `${x.ev.channel}/${x.threadTs}` === key)) return;
     starting.add(key);
-    started.push(ev.ts);
+    if (!h) started.push(ev.ts);
     if (started.length > MAX_STARTED) started.splice(0, started.length - MAX_STARTED);
     const host = cfg.host || self;
     const where = host ?? 'this host';
+    const drop = async () => {
+      if (!h) return;
+      held = held.filter((x) => x !== h);
+      await save();
+    };
     try {
-      call('reactions.add', { channel: ev.channel, timestamp: ev.ts, name: 'eyes' }).catch(() => {});
+      if (!h) call('reactions.add', { channel: ev.channel, timestamp: ev.ts, name: 'eyes' }).catch(() => {});
       await nameOf(ev.user);
       let url = null;
       try {
@@ -1157,20 +1204,55 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
           from: ev.user,
         },
       };
-      log(`[slack] mention from ${names[ev.user] ?? ev.user} in ${key}: opening a session on ${where}`);
-      // A host under heavy load holds it (lib/load.mjs): say so once, it starts when the host recovers.
-      const onHold = async (why) => {
-        log(`[slack] mention in ${key}: held, ${why}`);
-        await call('chat.postMessage', { channel: ev.channel, thread_ts: threadTs, text: `${clip(why, 300)}. I'll open the session as soon as it recovers (up to an hour).` });
-      };
-      const r = await spawn(host, body, { onHold });
+      log(`[slack] mention from ${names[ev.user] ?? ev.user} in ${key}: opening a session on ${where}${h ? ' (held since the host was under heavy load)' : ''}`);
+      const r = await spawn(host, body);
+      await drop();
       log(`[slack] ${r?.slack?.id ?? '?'}: ${r?.name ?? 'session'} on ${where} started from ${key}`);
     } catch (err) {
       const why = err?.message ?? String(err);
+      if (err?.overloaded) {
+        // A host under heavy load holds it (lib/load.mjs): kept, it starts when the host recovers.
+        if (h) return;
+        held = [...held, { ev: heldEvent(ev), threadTs, at: now() }].slice(-MAX_HELD);
+        await save();
+        log(`[slack] mention in ${key}: held, ${why}`);
+        await call('chat.postMessage', { channel: ev.channel, thread_ts: threadTs, text: `${clip(why, 300)}. I'll open the session as soon as it recovers.` }).catch(() => {});
+        return;
+      }
+      await drop();
       log(`[slack] mention in ${key}: could not open a session on ${where}: ${why}`);
       call('chat.postMessage', { channel: ev.channel, thread_ts: threadTs, text: `Could not open a session on ${where}: ${clip(why, 500)}` }).catch(() => {});
     } finally {
       starting.delete(key);
+    }
+  }
+
+  /** What a held mention keeps of its event (enough to start from it again). */
+  const heldEvent = (ev) => ({
+    type: 'message',
+    channel: ev.channel,
+    ts: ev.ts,
+    ...(ev.thread_ts ? { thread_ts: ev.thread_ts } : {}),
+    user: ev.user,
+    text: String(ev.text ?? ''),
+    ...(ev.channel_type ? { channel_type: ev.channel_type } : {}),
+  });
+
+  /** Held mentions, every HELD_RETRY_MS: a thread a session has started following meanwhile drops its own. */
+  async function retryHeld() {
+    if (!held.length || now() < nextHeld) return;
+    nextHeld = now() + HELD_RETRY_MS;
+    if (!bot) await whoami().catch(() => {});
+    for (const h of [...held]) {
+      const covered = links.some((l) => isActive(l) && l.channel === h.ev.channel && (!l.threadTs || l.threadTs === h.threadTs));
+      if (covered) {
+        // Its message goes to that link like any other.
+        held = held.filter((x) => x !== h);
+        await save();
+        await handleEvent(h.ev);
+        continue;
+      }
+      await startFromMention(h.ev, h.threadTs, h);
     }
   }
 
@@ -1202,6 +1284,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     await load();
     await rematch();
     for (const l of [...links]) if (!isActive(l)) await end(l, 'expired');
+    await retryHeld();
     const waiting = links.filter((l) => wakes(l) && !busy.has(l.id) && now() - (lastDelivery.get(l.id) ?? 0) >= DELIVER_GAP_MS);
     // Every WATCH_MS: the links whose session has been in the thread, to tell it is blocked.
     const watched = now() - lastWatch >= WATCH_MS ? links.filter((l) => l.blocked || l.delivered > 0 || l.replies > 0) : [];
@@ -1226,18 +1309,183 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       const sessions = await byHost.get(l.host || self);
       if (!sessions) continue;
       const s = findSession(sessions, l.session);
-      if (s) rename(l, s);
-      if (!s || s.status !== 'idle') continue;
+      if (s) seenAlive(l, s);
+      if (s && s.status !== 'idle') continue;
       // Ticks overlap (a scheduled one while this one waited on a host): what waits may be gone.
       if (busy.has(l.id) || !wakes(l)) continue;
       busy.add(l.id);
       try {
-        await deliver(l, s);
+        // Its host answered without it: asleep (relief, Deactivate, a reboot) — bring it back.
+        if (!s) await wake(l);
+        else await deliver(l, s);
       } catch (err) {
-        log(`[slack] ${l.id}: delivery failed: ${err?.message ?? err}`);
+        log(`[slack] ${l.id}: ${s ? 'delivery' : 'wake'} failed: ${err?.message ?? err}`);
       } finally {
         busy.delete(l.id);
       }
+    }
+  }
+
+  /** The link's session is listed: its name, its directory (for a takeover); a wake is over. */
+  function seenAlive(l, s) {
+    rename(l, s);
+    if (typeof s.cwd === 'string' && s.cwd && s.cwd !== l.cwd) l.cwd = s.cwd;
+    if (l.wake) {
+      const w = l.wake;
+      delete l.wake;
+      if (w.told) unheld(l);
+      save();
+    }
+  }
+
+  /** ⏳ off what waited for a woken session (it goes in next): the delivery's 👀 follows. */
+  function unheld(l) {
+    for (const m of l.pending.filter((x) => x.held && !l.blocked)) {
+      m.held = false;
+      call('reactions.remove', { channel: l.channel, timestamp: m.ts, name: HELD }).catch(() => {});
+    }
+  }
+
+  /** Where a notice about this link goes: its thread, else the thread of the newest message for it. */
+  function noticeThread(l) {
+    if (l.threadTs || oneOnOne(l)) return l.threadTs ?? null;
+    const m = [...l.pending].reverse().find((x) => forIt(l, x));
+    return m?.threadTs ?? m?.ts ?? null;
+  }
+
+  /** Said once per wake: the session sleeps while its host is under heavy load; what waits gets ⏳. */
+  async function heldNotice(l, why) {
+    const w = l.wake;
+    w.why = clip(String(why ?? ''), 300);
+    for (const m of l.pending) if (forIt(l, m)) hold(l, m);
+    if (w.told) return;
+    w.told = true;
+    await save();
+    const thread = noticeThread(l);
+    const name = l.sessionName || 'The session';
+    try {
+      await call('chat.postMessage', {
+        channel: l.channel,
+        ...(thread ? { thread_ts: thread } : {}),
+        text: `:zzz: _${short(name)} is asleep while its host is under heavy load. It will pick this up as soon as the host recovers._`,
+        unfurl_links: false,
+      });
+    } catch (err) {
+      log(`[slack] ${l.id}: held notice not posted: ${err.message}`);
+    }
+  }
+
+  /**
+   * A link with something for it whose session is gone: restore it (`fleet restore`, else from the
+   * recently closed list). Under heavy load the host refuses: told once, tried again — that never
+   * counts as a failure. After WAKE_TRIES real failures a new session takes the link over.
+   */
+  async function wake(l) {
+    if (!restore && !spawn) return;
+    if (l.wake && now() - (l.wake.at ?? 0) < WAKE_RETRY_MS) return;
+    const w = (l.wake = { since: now(), tries: 0, ...(l.wake ?? {}), at: now() });
+    const host = l.host || self;
+    let overloaded = null;
+    if (restore && w.tries < WAKE_TRIES) {
+      for (const args of [[l.session], ['--closed', l.session]]) {
+        try {
+          const r = await restore(args, host);
+          if (!r?.restored?.length) continue;
+          const id = r.restored.flatMap((x) => x.launched ?? []).find((x) => x?.sessionId)?.sessionId;
+          if (id && id !== l.session) l.session = id;
+          w.restoredAt = now();
+          await save();
+          log(`[slack] ${l.id}: woke ${l.sessionName ?? l.session} on ${host ?? 'this host'} (restored)`);
+          return; // delivered once it is listed idle
+        } catch (err) {
+          if (err?.overloaded) {
+            overloaded = err;
+            break;
+          }
+          // 404: not in that list; the next, then a new session.
+          if (err?.status !== 404 && err?.exitCode !== 3) log(`[slack] ${l.id}: restore failed: ${err?.message ?? err}`);
+        }
+      }
+      if (!overloaded) w.tries += 1;
+    }
+    if (overloaded) {
+      if (!w.told) log(`[slack] ${l.id}: ${l.sessionName ?? l.session} asleep, held: ${overloaded.message}`);
+      await heldNotice(l, overloaded.message);
+      return;
+    }
+    if (restore && w.tries < WAKE_TRIES) {
+      await save();
+      return;
+    }
+    await takeOver(l);
+  }
+
+  /** The session cannot come back: a new one on the same host takes the link over, the thread so far first. */
+  async function takeOver(l) {
+    const w = l.wake;
+    if (!spawn) {
+      if (!w.gaveUp) log(`[slack] ${l.id}: ${l.sessionName ?? l.session} cannot be restored, and no spawn to take over`);
+      w.gaveUp = true;
+      await save();
+      return;
+    }
+    const host = l.host || self;
+    const cfg = settings.spawn ?? {};
+    const base = {
+      ...(cfg.model ? { model: cfg.model } : {}),
+      ...(cfg.harness ? { harness: cfg.harness } : {}),
+      ...(cfg.ghIdentity ? { ghIdentity: cfg.ghIdentity } : {}),
+      prompt: '',
+    };
+    // Where the old one worked, else slack.spawn's dir (a directory the host refuses: the next).
+    const dirs = [...new Set([l.cwd, cfg.dir].filter(Boolean))];
+    let r = null;
+    try {
+      for (let i = 0; ; i++) {
+        try {
+          r = await spawn(host, { ...base, ...(dirs[i] ? { dir: dirs[i] } : {}) });
+          break;
+        } catch (err) {
+          if (err?.overloaded || i >= dirs.length) throw err;
+        }
+      }
+      const deadline = now() + SPAWN_WAIT_MS;
+      let s = null;
+      while (!s) {
+        const sessions = (await listSessions(host)) ?? [];
+        s = sessions.find((x) => x.tmux_session && x.tmux_session === r?.tmuxSession && x.session_id && !x.session_id.startsWith('pid-')) ?? null;
+        if (s) break;
+        if (now() >= deadline) throw new Error(`${r?.name ?? 'the session'} started but never showed a session id`);
+        await sleep(1000);
+      }
+      const from = l.sessionName ?? l.session;
+      l.session = s.session_id;
+      l.sessionName = sessionTitle(s) || r?.name || null;
+      if (s.cwd) l.cwd = s.cwd;
+      delete l.wake;
+      delete l.blocked;
+      l.intro = linkPrompt(l, { names, resumed: true });
+      if (w.told) unheld(l);
+      await save();
+      log(`[slack] ${l.id}: ${from} could not be restored; taken over by a new session ${l.sessionName ?? l.session}`);
+      schedule(0);
+    } catch (err) {
+      if (err?.overloaded) {
+        await heldNotice(l, err.message);
+        return;
+      }
+      if (!w.gaveUp) {
+        log(`[slack] ${l.id}: no session could take it over: ${err?.message ?? err}`);
+        const thread = noticeThread(l);
+        call('chat.postMessage', {
+          channel: l.channel,
+          ...(thread ? { thread_ts: thread } : {}),
+          text: `:warning: _The session for this conversation is gone and a new one could not start (${clip(err?.message ?? String(err), 200)}). Fleet keeps trying; its owner can resume it from Fleet._`,
+          unfurl_links: false,
+        }).catch(() => {});
+      }
+      w.gaveUp = true;
+      await save();
     }
   }
 

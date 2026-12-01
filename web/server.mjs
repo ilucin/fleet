@@ -51,7 +51,7 @@ import { createProductiveApi, createProductiveBridge } from './lib/productive.mj
 import { fetchPeerHost, proxyToPeer, setPeerConnects, setPeerProxies, setPeerTokens } from './lib/peers.mjs';
 import { createRelay } from './lib/relay.mjs';
 import { createDormant } from './lib/dormant.mjs';
-import { createLoadAlerts, createLoadMonitor, readProcessUse, retryWhileBusy } from './lib/load.mjs';
+import { BUSY_MARK, createLoadAlerts, createLoadMonitor, readProcessUse } from './lib/load.mjs';
 import { createRelief } from './lib/relief.mjs';
 import { createUsageAlerts } from './lib/usage.mjs';
 import { createMemos } from './lib/memos.mjs';
@@ -96,7 +96,7 @@ const loadMonitor = createLoadMonitor({
   file: loadFile,
   run,
   sessions: () => fleet.localSessions(),
-  relief: { check: (v) => relief.check(v), recent: () => relief.recent() },
+  relief: { check: (v) => relief.check(v), recover: (v) => relief.recover(v), recent: () => relief.recent() },
   log,
 });
 /** A failed spawn POST → an Error that keeps `overloaded` (the host holds new sessions). */
@@ -231,9 +231,20 @@ async function sleepLinked(sessionId, host) {
   if (r.status !== 200) throw new Error(r.body?.error ?? `HTTP ${r.status} from ${host}`);
   return r.body;
 }
+/** A restore the host refused because it is under heavy load: `overloaded`, so a bridge waits instead of giving up. */
+const restoreFailure = (err) => {
+  if (err && (err.overloaded || String(err.message ?? '').includes(BUSY_MARK))) err.overloaded = true;
+  return err;
+};
 // `args` as for `fleet restore`: [id] or ['--closed', id].
 async function restoreLinked(args, host) {
-  if (!host || host === config.self) return cli.restore(args);
+  if (!host || host === config.self) {
+    try {
+      return await cli.restore(args);
+    } catch (err) {
+      throw restoreFailure(err);
+    }
+  }
   const peerUrl = config.peers[host];
   if (!peerUrl) throw new Error(`${host} is not a peer with a web url`);
   const closed = args[0] === '--closed';
@@ -246,7 +257,8 @@ async function restoreLinked(args, host) {
   if (r.status !== 200) {
     const err = new Error(r.body?.error ?? `HTTP ${r.status} from ${host}`);
     err.status = r.status;
-    throw err;
+    if (r.body?.overloaded === true) err.overloaded = true;
+    throw restoreFailure(err);
   }
   return r.body;
 }
@@ -269,10 +281,10 @@ if (config.slack.enabled) {
     listSessions: linkedSessions,
     send: sendToLinked,
     // slack.spawn: a mention opens a session on `host` — this server, else that peer's (a spawn
-    // linked to Slack answers once the session is linked, ≤ ~1 min).
-    // A host under heavy load holds the spawn: `onHold` tells the thread once, it starts when the
-    // host recovers (lib/load.mjs#retryWhileBusy).
-    spawn: (host, body, { onHold } = {}) => retryWhileBusy(async () => {
+    // linked to Slack answers once the session is linked, ≤ ~1 min). One try: a host under heavy
+    // load answers `overloaded`, and the bridge keeps the mention until it recovers.
+    // Also a new session that takes over a link whose session cannot be restored.
+    spawn: async (host, body) => {
       const local = !host || host === config.self;
       const loopback = loopbackFor(config.bind);
       const base = local ? `http://${loopback.includes(':') ? `[${loopback}]` : loopback}:${config.port}` : config.peers[host];
@@ -285,7 +297,9 @@ if (config.slack.enabled) {
       });
       if (r.status !== 200) throw spawnFailure(r, `HTTP ${r.status} from ${host}`);
       return r.body;
-    }, { onHold }),
+    },
+    // A message for a link whose session is asleep wakes it (`fleet restore` on its host).
+    restore: restoreLinked,
     file: path.join(fleetStateDir(process.env), 'slack-links.json'),
     download: createSlackDownload({ getToken: getBotToken }),
     // The owner's DM about a blocked session links to it in the web UI of the session's host.
@@ -420,8 +434,49 @@ const relief = createRelief({
   },
   residents: async () => new Set((await cli.jobs()).filter((j) => j?.on?.slack).map((j) => j.name)),
   isOperator: (s) => operator.isOperator(s),
+  // Once the host recovers, what it deactivated that has a connection comes back.
+  file: path.join(fleetStateDir(process.env), 'relief.json'),
+  restoreSession: async (id) => {
+    try {
+      const r = await cli.restore([id]);
+      fleet.invalidate?.();
+      return r;
+    } catch (err) {
+      throw restoreFailure(err);
+    }
+  },
+  connected: () => connectedHere(),
   log,
 });
+/**
+ * This host's session ids with an active Slack, GitHub or Productive link, from the bridge that
+ * links this host's sessions for each (`<kind>.bridges[self]`, else `<kind>.host`): this server's
+ * own, or that peer's (`?local=1`, never chained). Null when one cannot be asked: relief decides
+ * nothing then.
+ */
+async function connectedHere() {
+  const kinds = [
+    [config.slack, '/api/slack', () => slack?.list()],
+    [config.github, '/api/github', () => github?.status()],
+    [config.productive, '/api/productive', () => productive?.status()],
+  ];
+  const ids = new Set();
+  for (const [cfg, pathname, here] of kinds) {
+    const b = cfg?.bridges?.[config.self] ?? cfg?.host ?? null;
+    if (!b) continue;
+    let links;
+    if (b === config.self) {
+      links = (await here())?.links ?? []; // off on this server: none
+    } else {
+      if (!config.peers[b]) continue; // a bridge with no web url cannot link sessions here either
+      const r = await proxyToPeer(config.peers[b], { pathname, timeoutMs: 8000 });
+      if (r.status !== 200) return null;
+      links = r.body?.links ?? [];
+    }
+    for (const l of links) if ((l.host || b) === config.self && typeof l.session === 'string') ids.add(l.session);
+  }
+  return ids;
+}
 // One transcript reader: the chat and the review threads (their replies) share its cache.
 const transcripts = createTranscriptReader();
 // Files each session worked on: file links resolve against them, the diff reviewer finds the checkouts it edits.

@@ -25,12 +25,15 @@
 // Lifetime: a link ends when its PR is merged or closed (or by `unlink`). A link with `keep`
 // (spawned ones: `spawn.keep`, default 1d) puts its session to sleep (`fleet sleep`: closed,
 // kept dormant) once it has been idle that long; the next event resumes it (`fleet restore`),
-// and when that fails a new session takes the link over and reads the PR's history first.
+// and when that fails a new session takes the link over and reads the PR's history first. A
+// restore the host refuses because it is under heavy load (lib/load.mjs) is not a failure: the
+// link waits and tries again until the host recovers (docs/architecture.md → Host load → Restore).
 // A session the bridge started itself (`startedBy`) is put to sleep once its PR is merged or
 // closed and it is idle (after a short grace): nothing will ever be typed into it again.
 //
 // State (`<fleet state>/github-links.json`, 0600): the links, what each has seen, the ended
-// ones, the review requests that started a session, and when the bridge first ran.
+// ones, the review requests that started a session, the ones held for a host under heavy load
+// (`held`: started once it recovers, a restart keeps them), and when the bridge first ran.
 import { sanitizeName, sanitizeText } from './untrusted.mjs';
 import { randomBytes } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
@@ -324,10 +327,9 @@ const tmuxName = (repo, number) => `review-${String(repo).split('/').pop()}-${nu
  *   file          the state file
  */
 const HELD_RETRY_MS = 30 * 1000;
-const HELD_MAX_MS = 60 * 60 * 1000;
 
 export function createGithubBridge({ settings = {}, self = null, gh, listSessions, send, spawn = null, sleep = null, restore = null, file, now = Date.now, log = () => {}, tickMs = TICK_MS }) {
-  let state = { since: null, links: [], ended: [], started: [], handled: {} };
+  let state = { since: null, links: [], ended: [], started: [], handled: {}, held: [] };
   let loaded = false;
   let saving = Promise.resolve();
   let login = null;
@@ -342,9 +344,8 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
   const busy = new Set(); // link ids being delivered / woken
   const lastDelivery = new Map();
   const starting = new Set(); // PR keys a session is being started for
-  // Review requests held while the host is under heavy load (lib/load.mjs): PR key → { pr, at }.
-  // Tried again every HELD_RETRY_MS, given up after HELD_MAX_MS.
-  const held = new Map();
+  // Review requests held while the host is under heavy load (lib/load.mjs): `state.held`, one
+  // `{ repo, number, at }` per PR, tried again every HELD_RETRY_MS until the host recovers.
   let nextHeld = 0;
   const prCache = new Map(); // PR key → the last state read (for prompts)
   let ticking = false;
@@ -360,6 +361,7 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
         ended: Array.isArray(data.ended) ? data.ended : [],
         started: Array.isArray(data.started) ? data.started : [],
         handled: data.handled && typeof data.handled === 'object' ? data.handled : {},
+        held: Array.isArray(data.held) ? data.held.filter((h) => typeof h?.repo === 'string' && Number.isInteger(h.number)) : [],
       };
     } catch (err) {
       if (err?.code !== 'ENOENT') log(`[github] cannot read ${file}: ${err.message}`);
@@ -426,6 +428,8 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
     waking: l.pending.some(wakes) || Boolean(l.intro),
     delivered: l.delivered ?? 0,
     asleep: Boolean(l.asleep),
+    // Asleep and waiting for its host to recover from heavy load before it can be resumed.
+    heldSince: l.heldSince ?? null,
     endedAt: l.endedAt ?? null,
     endReason: l.endReason ?? null,
     retired: Boolean(l.retired),
@@ -634,8 +638,11 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
         // The host holds new sessions (lib/load.mjs): not consumed, the tick tries it again.
         state.started = state.started.filter((k) => k !== req.key);
         await save();
-        if (!held.has(key)) log(`[github] ${pr.repo}#${pr.number}: held, ${err.message}`);
-        held.set(key, { pr, at: held.get(key)?.at ?? now() });
+        if (!state.held.some((h) => prKey(h.repo, h.number) === key)) {
+          state.held.push({ repo: pr.repo, number: pr.number, at: now() });
+          log(`[github] ${pr.repo}#${pr.number}: held, ${err.message}`);
+        }
+        await save();
         return;
       }
       log(`[github] ${pr.repo}#${pr.number}: could not start a session: ${err?.message ?? err}`);
@@ -726,11 +733,14 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
           if (r?.restored?.length) {
             l.asleep = false;
             l.lastActive = now();
+            delete l.heldSince;
             await save();
             log(`[github] ${l.id}: resumed ${l.sessionName ?? l.session}`);
             return;
           }
         } catch (err) {
+          // Under heavy load: not a failure — it waits, and is tried again until the host recovers.
+          if (err?.overloaded) return holdWake(l, err);
           // 404: not in that list; try the next, then a new session.
           if (err?.status !== 404 && err?.exitCode !== 3) log(`[github] ${l.id}: resume failed: ${err?.message ?? err}`);
         }
@@ -740,10 +750,23 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
     try {
       const pr = prCache.get(prKey(l.repo, l.number)) ?? (await readPr(l.repo, l.number));
       await startSession(pr, { takeOver: l });
+      delete l.heldSince;
+      await save();
       log(`[github] ${l.id}: taken over by a new session ${l.sessionName}`);
     } catch (err) {
+      if (err?.overloaded) return holdWake(l, err);
       log(`[github] ${l.id}: no session could take it over: ${err?.message ?? err}`);
     }
+  }
+
+  /** A wake the host refused (heavy load): the try does not count; logged once per wait. */
+  async function holdWake(l, err) {
+    l.wakeTries = Math.max(0, (l.wakeTries ?? 1) - 1);
+    if (!l.heldSince) {
+      l.heldSince = now();
+      log(`[github] ${l.id}: ${l.sessionName ?? l.session} asleep, held: ${err.message}`);
+    }
+    await save();
   }
 
   /** Sessions idle longer than their link's `keep` go to sleep; the next event resumes them. */
@@ -813,18 +836,22 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
           log(`[github] poll failed: ${lastError}`);
         }
       }
-      // Review requests held for a busy host: try again, or give up after an hour.
-      if (held.size && now() >= nextHeld) {
+      // Review requests held for a busy host: tried again until it recovers (never given up).
+      if (state.held.length && now() >= nextHeld) {
         nextHeld = now() + HELD_RETRY_MS;
-        for (const [key, h] of [...held]) {
-          held.delete(key);
-          if (now() - h.at >= HELD_MAX_MS) {
-            log(`[github] ${h.pr.repo}#${h.pr.number}: gave up, the host stayed under heavy load for an hour`);
-            continue;
-          }
-          if (!starting.has(key)) {
-            await maybeStart(h.pr);
-            if (held.has(key)) held.set(key, { ...held.get(key), at: h.at });
+        for (const h of [...state.held]) {
+          const key = prKey(h.repo, h.number);
+          if (starting.has(key)) continue;
+          try {
+            const pr = await readPr(h.repo, h.number);
+            // Still held (overloaded again) → maybeStart keeps it; anything else lets it go.
+            state.held = state.held.filter((x) => x !== h);
+            if (pr && pr.state === 'OPEN' && !linkFor(pr.repo, pr.number)) await maybeStart(pr);
+            if (!state.held.some((x) => prKey(x.repo, x.number) === key)) log(`[github] ${h.repo}#${h.number}: no longer held (${Math.round((now() - h.at) / 60000)} min)`);
+            else state.held = state.held.map((x) => (prKey(x.repo, x.number) === key ? { ...x, at: h.at } : x));
+            await save();
+          } catch (err) {
+            log(`[github] ${h.repo}#${h.number}: held, cannot read it: ${err?.message ?? err}`);
           }
         }
       }

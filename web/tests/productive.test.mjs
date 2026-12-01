@@ -123,8 +123,12 @@ function fakeProductive() {
   };
 }
 
+const overloaded = () => Object.assign(new Error('shed is under heavy load (memory pressure critical) — new sessions wait until it recovers'), { status: 409, overloaded: true });
+
 function setup({ spawnCfg = { from: ['alex@example.com'], keep: 24 * 60 }, startAt = Date.parse('2026-01-01T00:00:00Z'), person = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-productive-'));
+  let busyHost = false;
+  const restored = [];
   const pr = fakeProductive();
   let t = startAt;
   const sessions = [];
@@ -132,6 +136,7 @@ function setup({ spawnCfg = { from: ['alex@example.com'], keep: 24 * 60 }, start
   const spawned = [];
   // Another host's sessions (a peer); null: it does not answer.
   const remote = { laptop: [] };
+  const asleep = [];
   const on = (host) => (!host || host === 'shed' ? sessions : remote[host]);
   const bridge = createProductiveBridge({
     settings: { org: '109', spawn: spawnCfg, ...(person ? { person: true } : {}) },
@@ -144,12 +149,22 @@ function setup({ spawnCfg = { from: ['alex@example.com'], keep: 24 * 60 }, start
       if (live) live.status = 'busy';
     },
     spawn: async (body) => {
+      if (busyHost) throw overloaded();
       spawned.push(body);
       sessions.push({ session_id: SID, tmux_session: body.name, name: body.name, status: 'idle', handle: '%1' });
       return { name: body.name, tmuxSession: body.name };
     },
     sleep: async () => {},
-    restore: async () => ({ restored: [] }),
+    // A session that is asleep (`asleep`, set by the test) comes back; anything else is not dormant.
+    restore: async (args) => {
+      restored.push(args);
+      if (busyHost) throw overloaded();
+      const back = asleep.find((x) => x.session_id === args[0] && args.length === 1);
+      if (!back) throw Object.assign(new Error('no match'), { exitCode: 3 });
+      asleep.splice(asleep.indexOf(back), 1);
+      sessions.push(back);
+      return { restored: [{ launched: [{ sessionId: back.session_id }] }] };
+    },
     file: path.join(dir, 'productive-links.json'),
     now: () => t,
   });
@@ -160,11 +175,18 @@ function setup({ spawnCfg = { from: ['alex@example.com'], keep: 24 * 60 }, start
     remote,
     sent,
     spawned,
+    restored,
     advance: (ms) => {
       t += ms;
     },
     at: (offsetMs = 0) => new Date(t + offsetMs).toISOString(),
     idle: () => sessions.forEach((s) => (s.status = 'idle')),
+    /** The host under heavy load: spawn and restore answer `overloaded`. */
+    busy: (v) => {
+      busyHost = v;
+    },
+    /** Deactivate the session (relief): gone from the list, dormant for a restore. */
+    sleepNow: () => asleep.push(...sessions.splice(0)),
     async tick(ms = 61_000) {
       t += ms;
       await bridge.tick();
@@ -267,7 +289,7 @@ test('a mention by an allowed person starts one linked session; its intro carrie
   assert.equal(s.spawned[0].name, 'task-42');
   assert.equal(s.sent.length, 1);
   const intro = s.sent[0].text;
-  assert.match(intro, /\[productive pl-[0-9a-f]{6}\] This session is linked to the Productive task #42 "Task 7" \(project Acme\): https:\/\/app\.productive\.io\/109-productive\/tasks\/7/);
+  assert.match(intro, /\[productive pl-[0-9a-f]{6}\] This session is connected to the Productive task #42 "Task 7" \(project Acme\): https:\/\/app\.productive\.io\/109-productive\/tasks\/7/);
   assert.match(intro, /You act on it as Bo Bott \(person 900\)/);
   assert.match(intro, /Alex Ant \(person 11\) mentioned you on this task:\n {4}@Bo Bott can you look at this\?/);
   assert.match(intro, /The task description:\n {4}Do the thing\./);
@@ -333,6 +355,46 @@ test('on a linked task: comments come in one throttled batch, a stranger only as
   assert.match(s.sent[2].text, /Sam Stranger changed the task: workflow status: Open → Review/);
 });
 
+test('a mention held for a busy host is kept past an hour and starts the session once it recovers', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.busy(true);
+  s.pr.task(7, { number: 42 });
+  s.pr.comment(7, ALEX, `<p>${mention(ME, 'Bo Bott')} can you look at this?</p>`, s.at(1000));
+  s.pr.notify(7, { mention: true });
+  await s.tick();
+  assert.equal(s.spawned.length, 0);
+  assert.equal((await s.bridge.status()).links.length, 0);
+  for (let i = 0; i < 4; i++) await s.tick(30 * 60_000); // two hours
+  assert.equal(s.spawned.length, 0);
+  s.busy(false);
+  await s.tick();
+  assert.equal(s.spawned.length, 1);
+  assert.equal((await s.bridge.status()).links.length, 1);
+  await s.tick();
+  assert.match(s.sent[0].text, /can you look at this\?/);
+});
+
+test('a linked session put to sleep: a comment for it waits out heavy load (no take-over), then restores it and goes in', async () => {
+  const s = await linked();
+  s.sleepNow();
+  s.busy(true);
+  s.pr.comment(7, ALEX, `<p>${mention(ME, 'Bo Bott')} still on it?</p>`, s.at());
+  s.pr.notify(7);
+  for (let i = 0; i < 10; i++) await s.tick(3 * 60_000);
+  assert.ok(s.restored.length >= 2, 'tried again and again');
+  assert.equal(s.spawned.length, 1, 'never taken over while the host is only busy');
+  assert.ok((await s.bridge.status()).links[0].heldSince > 0);
+  assert.equal(s.sent.length, 1);
+  s.busy(false);
+  await s.tick(3 * 60_000);
+  assert.equal((await s.bridge.status()).links[0].heldSince, null);
+  await s.tick();
+  assert.equal(s.sent.length, 2);
+  assert.equal(s.sent[1].session, SID);
+  assert.match(s.sent[1].text, /still on it\?/);
+});
+
 test('a closed task ends its link', async () => {
   const s = await linked();
   s.pr.close(7);
@@ -356,7 +418,7 @@ test('comment: posts on the session\'s linked task as the account; an unlinked s
   await s.tick(5 * 60_000);
   assert.equal(s.sent.length, 1);
   s.sessions.push({ session_id: 'other', handle: '%9', status: 'idle' });
-  await assert.rejects(s.bridge.comment({ pane: '%9', body: 'x' }), /not linked to a Productive task/);
+  await assert.rejects(s.bridge.comment({ pane: '%9', body: 'x' }), /not connected to a Productive task/);
   await assert.rejects(s.bridge.comment({ pane: '%1', body: '  ' }), /body is required/);
 });
 

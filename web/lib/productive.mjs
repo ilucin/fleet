@@ -26,10 +26,14 @@
 //
 // Lifetime: a link ends when its task is closed (or by `unlink`). `keep` (spawned ones:
 // `spawn.keep`, default 1d) puts its session to sleep once idle that long; the next event resumes
-// it, and when that fails a new session takes the link over and reads the task first.
+// it, and when that fails a new session takes the link over and reads the task first. A restore
+// the host refuses because it is under heavy load is not a failure: the link waits and tries
+// again until the host recovers (docs/architecture.md → Host load → Restore).
 //
 // State (`<fleet state>/productive-links.json`, 0600): the links, the newest activity each has
-// seen, the ended ones, the mentions that started a session, and when the bridge first ran.
+// seen, the ended ones, the mentions that started a session, the tasks whose mention waits for a
+// host under heavy load (`held`: started once it recovers, a restart keeps them), and when the
+// bridge first ran.
 import { randomBytes } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
@@ -57,7 +61,6 @@ const WAKE_TRIES = 2;
 const SPAWN_WAIT_MS = 90_000;
 const ERROR_BACKOFF_MS = 5 * 60_000;
 const HELD_RETRY_MS = 30_000;
-const HELD_MAX_MS = 60 * 60_000;
 const MAX_ENDED = 20;
 const MAX_STARTED = 300;
 const MAX_HANDLED = 500;
@@ -346,7 +349,7 @@ const tmuxName = (task) => `task-${task.number ?? task.id}`.replace(/[^A-Za-z0-9
  *   file          the state file
  */
 export function createProductiveBridge({ settings = {}, self = null, api, listSessions, send, spawn = null, sleep = null, restore = null, file, now = Date.now, log = () => {}, tickMs = TICK_MS }) {
-  let state = { since: null, links: [], ended: [], started: [], handled: {} };
+  let state = { since: null, links: [], ended: [], started: [], handled: {}, held: [] };
   let loaded = false;
   let saving = Promise.resolve();
   let me = null; // { id, name }
@@ -362,8 +365,7 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
   const busy = new Set();
   const lastDelivery = new Map();
   const starting = new Set();
-  const held = new Map();
-  let nextHeld = 0;
+  let nextHeld = 0; // `state.held`: [{ taskId, at }], tried again every HELD_RETRY_MS
   const taskCache = new Map();
   let ticking = false;
 
@@ -378,6 +380,7 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
         ended: Array.isArray(data.ended) ? data.ended : [],
         started: Array.isArray(data.started) ? data.started : [],
         handled: data.handled && typeof data.handled === 'object' ? data.handled : {},
+        held: Array.isArray(data.held) ? data.held.filter((h) => typeof h?.taskId === 'string' && h.taskId) : [],
       };
     } catch (err) {
       if (err?.code !== 'ENOENT') log(`[productive] cannot read ${file}: ${err.message}`);
@@ -487,6 +490,8 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
     waking: l.pending.some(wakes) || Boolean(l.intro),
     delivered: l.delivered ?? 0,
     asleep: Boolean(l.asleep),
+    // Asleep and waiting for its host to recover from heavy load before it can be resumed.
+    heldSince: l.heldSince ?? null,
     endedAt: l.endedAt ?? null,
     endReason: l.endReason ?? null,
     retired: Boolean(l.retired),
@@ -710,8 +715,11 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
       if (err?.overloaded) {
         state.started = state.started.filter((k) => k !== mention.key);
         await save();
-        if (!held.has(taskId)) log(`[productive] task ${taskId}: held, ${err.message}`);
-        held.set(taskId, { at: held.get(taskId)?.at ?? now() });
+        if (!state.held.some((h) => h.taskId === String(taskId))) {
+          state.held.push({ taskId: String(taskId), at: now() });
+          log(`[productive] task ${taskId}: held, ${err.message}`);
+        }
+        await save();
         return;
       }
       log(`[productive] task ${taskId}: could not start a session: ${err?.message ?? err}`);
@@ -792,11 +800,14 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
           if (r?.restored?.length) {
             l.asleep = false;
             l.lastActive = now();
+            delete l.heldSince;
             await save();
             log(`[productive] ${l.id}: resumed ${l.sessionName ?? l.session}`);
             return;
           }
         } catch (err) {
+          // Under heavy load: not a failure — it waits, and is tried again until the host recovers.
+          if (err?.overloaded) return holdWake(l, err);
           if (err?.status !== 404 && err?.exitCode !== 3) log(`[productive] ${l.id}: resume failed: ${err?.message ?? err}`);
         }
       }
@@ -805,10 +816,23 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
     try {
       const t = taskCache.get(l.taskId) ?? (await readTask(l.taskId));
       await startSession(t, { takeOver: l });
+      delete l.heldSince;
+      await save();
       log(`[productive] ${l.id}: taken over by a new session ${l.sessionName}`);
     } catch (err) {
+      if (err?.overloaded) return holdWake(l, err);
       log(`[productive] ${l.id}: no session could take it over: ${err?.message ?? err}`);
     }
+  }
+
+  /** A wake the host refused (heavy load): the try does not count; logged once per wait. */
+  async function holdWake(l, err) {
+    l.wakeTries = Math.max(0, (l.wakeTries ?? 1) - 1);
+    if (!l.heldSince) {
+      l.heldSince = now();
+      log(`[productive] ${l.id}: ${l.sessionName ?? l.session} asleep, held: ${err.message}`);
+    }
+    await save();
   }
 
   async function rest(l, s) {
@@ -851,18 +875,23 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
           log(`[productive] poll failed: ${lastError}`);
         }
       }
-      if (held.size && now() >= nextHeld) {
+      // Mentions held for a busy host: tried again until it recovers (never given up).
+      if (state.held.length && now() >= nextHeld) {
         nextHeld = now() + HELD_RETRY_MS;
-        for (const [taskId, h] of [...held]) {
-          held.delete(taskId);
-          if (now() - h.at >= HELD_MAX_MS) {
-            log(`[productive] task ${taskId}: gave up, the host stayed under heavy load for an hour`);
-            continue;
+        for (const h of [...state.held]) {
+          if (starting.has(h.taskId)) continue;
+          state.held = state.held.filter((x) => x !== h);
+          try {
+            if (!linkFor(h.taskId)) await maybeStart(h.taskId);
+          } catch (err) {
+            // Not read this time: kept for the next round.
+            if (!state.held.some((x) => x.taskId === h.taskId)) state.held.push(h);
+            log(`[productive] task ${h.taskId}: held, cannot read it: ${err?.message ?? err}`);
           }
-          if (!starting.has(taskId)) {
-            await maybeStart(taskId);
-            if (held.has(taskId)) held.set(taskId, { at: h.at });
-          }
+          const again = state.held.find((x) => x.taskId === h.taskId);
+          if (again) again.at = h.at;
+          else log(`[productive] task ${h.taskId}: no longer held (${Math.round((now() - h.at) / 60000)} min)`);
+          await save();
         }
       }
       if (now() - lastRefresh >= REFRESH_MS && state.links.length) {
