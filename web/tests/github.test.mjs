@@ -129,8 +129,11 @@ function fakeGithub() {
   };
 }
 
-function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.parse('2026-01-01T00:00:00Z'), extra = {} } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-github-'));
+const overloaded = () => Object.assign(new Error('shed is under heavy load (memory pressure critical) — new sessions wait until it recovers'), { status: 409, overloaded: true });
+
+function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.parse('2026-01-01T00:00:00Z'), extra = {}, dir: reuse = null } = {}) {
+  const dir = reuse ?? fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-github-'));
+  let busyHost = false;
   const gh = fakeGithub();
   let t = startAt;
   const sessions = [];
@@ -149,6 +152,7 @@ function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.pa
       if (live) live.status = 'busy';
     },
     spawn: async (body) => {
+      if (busyHost) throw overloaded();
       spawned.push(body);
       const id = spawned.length === 1 ? SID : SID2;
       sessions.push({ session_id: id, tmux_session: body.name, name: body.name, status: 'idle', handle: `%${spawned.length}` });
@@ -161,6 +165,7 @@ function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.pa
     },
     restore: async (args) => {
       restored.push(args);
+      if (busyHost) throw overloaded();
       if (args[0] === '--closed') {
         const e = new Error('no match');
         e.exitCode = 3;
@@ -186,6 +191,10 @@ function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.pa
     },
     at: (offsetMs = 0) => new Date(t + offsetMs).toISOString(),
     idle: () => sessions.forEach((s) => (s.status = 'idle')),
+    /** The host under heavy load: spawn and restore answer `overloaded`. */
+    busy: (v) => {
+      busyHost = v;
+    },
     /** A full tick, past the poll interval and the delivery gap. */
     async tick() {
       t += 61_000;
@@ -396,6 +405,72 @@ test('an idle session sleeps after keep; the next event resumes it and is delive
   assert.equal(s.sent[1].session, SID);
   assert.match(s.sent[1].text, /@alex mentioned you in a PR comment/);
   assert.deepEqual(s.gh.reactions, [`repos/${REPO}/issues/comments/300/reactions`]);
+});
+
+test('a resume refused under heavy load waits — it never counts, no new session takes over — and resumes once the host recovers', async () => {
+  const s = setup({ spawnCfg: { from: ['alex'], keep: 60 } });
+  await s.bridge.tick();
+  const pr = s.gh.pr(10, { requested: true });
+  pr.requests.push({ id: 'R1', at: s.at(1000), actor: 'alex' });
+  s.gh.notify(10, 'review_requested');
+  await s.tick();
+  await s.tick();
+  s.idle();
+  s.advance(61 * 60_000);
+  await s.tick();
+  assert.deepEqual(s.slept, [SID]);
+  // Relief, or keep: asleep. The host goes critical; a mention comes.
+  s.busy(true);
+  pr.comments.push({ id: 301, body: '@mak still there?', at: s.at(), author: user('alex') });
+  s.gh.notify(10, 'mention');
+  await s.tick();
+  assert.deepEqual(s.restored, [[SID]], 'tried, refused: not the closed list, not a takeover');
+  assert.ok((await s.bridge.status()).links[0].heldSince > 0);
+  for (let i = 0; i < 6; i++) {
+    s.advance(3 * 60_000);
+    await s.tick();
+  }
+  assert.equal(s.spawned.length, 1, 'never taken over while the host is only busy');
+  assert.equal(s.sent.length, 1);
+  // Recovered: resumed, and the mention goes in.
+  s.busy(false);
+  s.advance(3 * 60_000);
+  await s.tick();
+  assert.deepEqual(s.restored.at(-1), [SID]);
+  assert.equal((await s.bridge.status()).links[0].heldSince, null);
+  await s.tick();
+  assert.equal(s.sent.length, 2);
+  assert.equal(s.sent[1].session, SID);
+  assert.match(s.sent[1].text, /still there\?/);
+});
+
+test('a review request held for a busy host is kept (a restart too) and starts once it recovers, however long it takes', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.busy(true);
+  const pr = s.gh.pr(12, { requested: true });
+  pr.requests.push({ id: 'R1', at: s.at(1000), actor: 'alex' });
+  s.gh.notify(12, 'review_requested');
+  await s.tick();
+  assert.equal(s.spawned.length, 0);
+  assert.deepEqual(s.bridge._state().held.map((h) => [h.repo, h.number]), [[REPO, 12]]);
+  // Two hours under heavy load: still held (it used to give up after one).
+  for (let i = 0; i < 4; i++) {
+    s.advance(30 * 60_000);
+    await s.tick();
+  }
+  assert.equal(s.bridge._state().held.length, 1);
+  // A restart: the held request is in the state file.
+  const again = setup({ dir: s.dir, startAt: Date.parse(s.at()) });
+  again.gh.pr(12, { requested: true }).requests.push(...pr.requests);
+  again.busy(true);
+  await again.bridge.tick();
+  assert.equal(again.bridge._state().held.length, 1);
+  again.busy(false);
+  await again.tick();
+  assert.equal(again.spawned.length, 1);
+  assert.equal(again.bridge._state().held.length, 0);
+  assert.equal((await again.bridge.status()).links.length, 1);
 });
 
 test('a session it started is closed once its PR is merged and it is idle; a linked one is not', async () => {

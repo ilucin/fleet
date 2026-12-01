@@ -59,12 +59,12 @@ function fakeSlack() {
   return { call, calls, handlers };
 }
 
-function fixture(t, { status = 'idle', download = null, settings = { owner: 'UOWNER' }, spawn = null, self = null, sessionUrl = null } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-slack-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+function fixture(t, { status = 'idle', download = null, settings = { owner: 'UOWNER' }, spawn = null, restore = null, self = null, sessionUrl = null, dir: reuse = null } = {}) {
+  const dir = reuse ?? fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-slack-'));
+  if (!reuse) t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const slack = fakeSlack();
   const sessions = [
-    { session_id: SID, name: 'artifacts-demo', status, handle: '%5', backend: 'tmux' },
+    { session_id: SID, name: 'artifacts-demo', status, handle: '%5', backend: 'tmux', cwd: '/home/tester/Code/app' },
     { session_id: OTHER, name: 'other', status: 'idle', handle: '%6', backend: 'tmux' },
   ];
   const sent = [];
@@ -76,10 +76,12 @@ function fixture(t, { status = 'idle', download = null, settings = { owner: 'UOW
     listSessions: async () => sessions,
     send: async (s, text) => void sent.push({ id: s.session_id, text }),
     spawn,
+    restore,
     file: path.join(dir, 'slack-links.json'),
     download,
     sessionUrl,
     now: () => clock,
+    sleep: async () => {},
   });
   return { bridge, slack, sessions, sent, dir, advance: (ms) => (clock += ms) };
 }
@@ -1203,4 +1205,156 @@ test('Slack text reaches the prompt without control characters, escapes or paste
   assert.match(text, /attached: ab\.png/);
   const intro = linkPrompt(link, { history: [msg], names: {} });
   assert.doesNotMatch(intro, /[\x00-\x08\x0b-\x1f\x7f-\x9f]|\[20[01]~/);
+});
+
+const overloaded = () => Object.assign(new Error('h is under heavy load (memory pressure critical) — new sessions wait until it recovers'), { status: 409, overloaded: true });
+const notDormant = () => Object.assign(new Error('no dormant session matches'), { status: 404 });
+
+test('asleep: a message for a link whose session is gone waits out heavy load (said once, ⏳), then restores it and goes in', async (t) => {
+  let busy = true;
+  const restores = [];
+  let fx = null;
+  let asleep = null;
+  fx = fixture(t, {
+    restore: async (args, host) => {
+      restores.push({ args, host });
+      if (busy) throw overloaded();
+      if (args[0] !== SID || !asleep) throw notDormant();
+      fx.sessions.unshift(asleep);
+      asleep = null;
+      return { restored: [{ session: 'artifacts-demo', launched: [{ sessionId: SID }] }], failed: [] };
+    },
+  });
+  const link = await fx.bridge.link({ session: SID, url: URL_, minutes: '1d', host: 'h' });
+  await fx.bridge.tick();
+  assert.equal(fx.sent.length, 1, 'the intro');
+  fx.advance(10_000);
+  // Load relief deactivates it.
+  asleep = fx.sessions.shift();
+  // Chatter alone wakes nothing (and restores nothing).
+  await fx.bridge.handleEvent(msg(1, 'just chatting'));
+  await fx.bridge.tick();
+  assert.equal(restores.length, 0);
+  await fx.bridge.handleEvent(msg(2, '<@UBOT> are you there?'));
+  await settle(); // the tick the event schedules
+  await fx.bridge.tick();
+  assert.deepEqual(restores, [{ args: [SID], host: 'h' }], 'refused under heavy load: not the closed list, not a new session');
+  const notices = () => fx.slack.calls.filter((c) => c.method === 'chat.postMessage' && /asleep while its host is under heavy load/.test(c.params.text));
+  assert.equal(notices().length, 1);
+  assert.equal(notices()[0].params.thread_ts, THREAD);
+  assert.ok(fx.slack.calls.some((c) => c.method === 'reactions.add' && c.params.name === 'hourglass_flowing_sand' && c.params.timestamp === msg(2).ts));
+  const v = (await fx.bridge.list()).links[0];
+  assert.match(v.waking.why, /under heavy load/);
+  assert.equal(v.waking.tries, 0, 'a refusal is no failure');
+  assert.equal(v.pending, 2);
+  // Paced, and said only once however long it lasts.
+  await fx.bridge.tick();
+  assert.equal(restores.length, 1);
+  for (let i = 0; i < 5; i++) {
+    fx.advance(61_000);
+    await fx.bridge.tick();
+  }
+  assert.equal(restores.length, 6);
+  assert.equal(notices().length, 1);
+  assert.equal((await fx.bridge.list()).links[0].waking.tries, 0);
+  // Recovered: restored, then delivered — the chatter as context, ⏳ off, 👀 on.
+  busy = false;
+  fx.advance(61_000);
+  await fx.bridge.tick();
+  assert.equal(restores.at(-1).args[0], SID);
+  fx.advance(10_000);
+  await fx.bridge.tick();
+  assert.equal(fx.sent.length, 2);
+  assert.equal(fx.sent[1].id, SID);
+  assert.match(fx.sent[1].text, /just chatting[\s\S]*are you there\?/);
+  await settle();
+  assert.ok(fx.slack.calls.some((c) => c.method === 'reactions.remove' && c.params.name === 'hourglass_flowing_sand' && c.params.timestamp === msg(2).ts));
+  const after = (await fx.bridge.list()).links[0];
+  assert.equal(after.waking, null);
+  assert.equal(after.pending, 0);
+  assert.equal(after.id, link.id);
+});
+
+test('asleep: a session that cannot be restored is taken over by a new one in its directory, which catches up first', async (t) => {
+  const restores = [];
+  const spawns = [];
+  let fx = null;
+  fx = fixture(t, {
+    restore: async (args) => {
+      restores.push(args);
+      throw notDormant();
+    },
+    spawn: async (host, body) => {
+      spawns.push({ host, body });
+      fx.sessions.push({ session_id: 'cccccccc-0000-0000-0000-000000000003', name: 'slack-takeover', tmux_session: 'fleet-x', status: 'idle', handle: '%9', backend: 'tmux', cwd: body.dir });
+      return { name: 'fleet-x', tmuxSession: 'fleet-x' };
+    },
+  });
+  const link = await fx.bridge.link({ session: SID, url: URL_, minutes: '1d', host: 'h' });
+  await fx.bridge.tick();
+  fx.advance(10_000);
+  fx.sessions.shift(); // gone for good (forgotten)
+  await fx.bridge.handleEvent(msg(1, '<@UBOT> what broke?'));
+  await settle(); // the tick the event schedules
+  await fx.bridge.tick();
+  assert.deepEqual(restores, [[SID], ['--closed', SID]]);
+  assert.equal(spawns.length, 0, 'one failure is not enough');
+  assert.equal((await fx.bridge.list()).links[0].waking.tries, 1);
+  fx.advance(61_000);
+  await fx.bridge.tick();
+  await settle(); // the take-over schedules a tick: the intro goes in
+  assert.equal(restores.length, 4);
+  assert.equal(spawns.length, 1);
+  assert.equal(spawns[0].host, 'h');
+  assert.equal(spawns[0].body.dir, '/home/tester/Code/app', 'where the old one worked');
+  assert.equal(spawns[0].body.prompt, '');
+  const v = (await fx.bridge.list()).links[0];
+  assert.equal(v.id, link.id, 'the same link');
+  assert.equal(v.session, 'cccccccc-0000-0000-0000-000000000003');
+  assert.equal(v.waking, null);
+  // The intro first (it says to catch up), then what waited.
+  for (let i = 0; i < 2; i++) {
+    fx.advance(10_000);
+    await fx.bridge.tick();
+  }
+  const fresh = fx.sent.filter((x) => x.id === 'cccccccc-0000-0000-0000-000000000003');
+  assert.equal(fresh.length, 2);
+  assert.match(fresh[0].text, /new session taking over the connection[^\n]*fleet slack history/);
+  assert.match(fresh[1].text, /what broke\?/);
+});
+
+test('slack.spawn under heavy load: the mention is held in the state file (a restart keeps it) and opens its session once the host recovers', async (t) => {
+  const spawns = [];
+  const settings = { owner: 'UOWNER', spawn: { minutes: '2h', from: 'anyone' } };
+  const fx = fixture(t, {
+    self: 'workstation',
+    settings,
+    spawn: async () => {
+      throw overloaded();
+    },
+  });
+  await fx.bridge.handleEvent({ type: 'message', channel: 'C0123ABCDEF', ts: '1792778400.000001', user: 'U1', text: '<@UBOT> look at this' });
+  await settle();
+  const said = fx.slack.calls.filter((c) => c.method === 'chat.postMessage');
+  assert.equal(said.length, 1);
+  assert.match(said[0].params.text, /under heavy load[^]*open the session as soon as it recovers/);
+  assert.equal(said[0].params.thread_ts, '1792778400.000001');
+  const saved = JSON.parse(fs.readFileSync(path.join(fx.dir, 'slack-links.json'), 'utf8'));
+  assert.equal(saved.held.length, 1);
+  // A second mention in the same thread while held: no second note.
+  await fx.bridge.handleEvent({ type: 'message', channel: 'C0123ABCDEF', ts: '1792778400.000002', thread_ts: '1792778400.000001', user: 'U1', text: '<@UBOT> hello?' });
+  await settle();
+  assert.equal(fx.slack.calls.filter((c) => c.method === 'chat.postMessage').length, 1);
+
+  // A restart, hours later; the host has recovered.
+  const again = fixture(t, { self: 'workstation', settings, dir: fx.dir, spawn: async (host, body) => (spawns.push({ host, body }), { name: 'job', slack: { id: 'sl-abcdef' } }) });
+  again.advance(3 * 60 * 60 * 1000);
+  await again.bridge.tick();
+  assert.equal(spawns.length, 1);
+  assert.equal(spawns[0].host, 'workstation');
+  assert.equal(spawns[0].body.prompt, 'look at this');
+  assert.equal(spawns[0].body.slack.from, 'U1');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(fx.dir, 'slack-links.json'), 'utf8')).held, undefined);
+  await again.bridge.tick();
+  assert.equal(spawns.length, 1, 'once');
 });

@@ -15,7 +15,6 @@ import {
   parsePs,
   parsePsi,
   processUse,
-  retryWhileBusy,
   step,
 } from '../lib/load.mjs';
 import { createSpawner } from '../lib/spawn.mjs';
@@ -126,30 +125,6 @@ test('spawner: answers 409 overloaded while busy, unless forced', async () => {
   await assert.rejects(s.spawn({ name: 'x', dir: '/nonexistent-fleet-test' }), (err) => err.status === 409 && err.overloaded === true && /under heavy load/.test(err.message));
   // forced: past the gate (it then fails on the dir, which shows the gate let it through)
   await assert.rejects(s.spawn({ name: 'x', dir: '/nonexistent-fleet-test', force: true }), (err) => err.status === 400);
-});
-
-test('retryWhileBusy: holds while overloaded (onHold once), then runs; other errors pass at once', async () => {
-  let t = 0;
-  let calls = 0;
-  const holds = [];
-  const r = await retryWhileBusy(
-    async () => {
-      calls++;
-      if (calls < 3) throw Object.assign(new Error('busy'), { overloaded: true });
-      return 'started';
-    },
-    { onHold: (w) => holds.push(w), sleep: async (ms) => { t += ms; }, now: () => t },
-  );
-  assert.equal(r, 'started');
-  assert.equal(calls, 3);
-  assert.deepEqual(holds, ['busy']);
-  await assert.rejects(retryWhileBusy(async () => { throw new Error('boom'); }, { sleep: async () => {} }), /boom/);
-  // gives up after maxMs
-  t = 0;
-  await assert.rejects(
-    retryWhileBusy(async () => { throw Object.assign(new Error('still busy'), { overloaded: true }); }, { maxMs: 60_000, sleep: async (ms) => { t += ms; }, now: () => t }),
-    /still busy/,
-  );
 });
 
 test('alerts: DM only on critical and when it leaves critical — not for hot, not twice, not for silent hosts', async () => {
