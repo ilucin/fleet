@@ -22,6 +22,13 @@
 // the person who requested it is in `spawn.from` (a list of GitHub logins; none = nobody).
 // Requests made before the bridge first ran never start one.
 //
+// Notifications can be late or lost (GitHub's own incidents), so a sweep backs them up: every
+// 10 minutes one search (`is:pr is:open user-review-requested:<account>` — asked of the account
+// itself, not of a team it is in) lists the open PRs that wait for its review, and each one no
+// session follows and not read since its last change goes through the same start as a
+// notification. A late notification for a request the sweep already started finds the link and
+// starts nothing (and the other way round): the request's key is in `started`.
+//
 // Lifetime: a link ends when its PR is merged or closed (or by `unlink`). A link with `keep`
 // (spawned ones: `spawn.keep`, default 1d) puts its session to sleep (`fleet sleep`: closed,
 // kept dormant) once it has been idle that long; the next event resumes it (`fleet restore`),
@@ -327,6 +334,16 @@ const tmuxName = (repo, number) => `review-${String(repo).split('/').pop()}-${nu
  *   file          the state file
  */
 const HELD_RETRY_MS = 30 * 1000;
+const SWEEP_MS = 10 * 60_000; // review requests are also searched for this often (notifications can be lost)
+const SWEEP_MAX = 100; // PRs one sweep reads (one search page)
+
+/** A search hit (`GET search/issues`) → `{ repo, number, updatedAt }` of its PR; null otherwise. */
+export function searchPr(item) {
+  if (!item?.pull_request) return null;
+  const m = /\/repos\/([^/]+\/[^/]+)$/.exec(String(item.repository_url ?? ''));
+  if (!m || !Number.isSafeInteger(item.number)) return null;
+  return { repo: m[1], number: item.number, updatedAt: item.updated_at ?? null };
+}
 
 export function createGithubBridge({ settings = {}, self = null, gh, listSessions, send, spawn = null, sleep = null, restore = null, file, now = Date.now, log = () => {}, tickMs = TICK_MS }) {
   let state = { since: null, links: [], ended: [], started: [], handled: {}, held: [] };
@@ -347,6 +364,10 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
   // Review requests held while the host is under heavy load (lib/load.mjs): `state.held`, one
   // `{ repo, number, at }` per PR, tried again every HELD_RETRY_MS until the host recovers.
   let nextHeld = 0;
+  let nextSweep = 0;
+  let lastSweepAt = null;
+  let sweepError = null;
+  const swept = new Map(); // PR key → its updated_at when the sweep last read it
   const prCache = new Map(); // PR key → the last state read (for prompts)
   let ticking = false;
 
@@ -548,6 +569,8 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
       login,
       since: state.since,
       lastPollAt,
+      lastSweepAt,
+      sweepError,
       error: lastError,
       spawn: settings.spawn ? { ...settings.spawn } : null,
       links: state.links.map(view),
@@ -686,6 +709,32 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
     await save();
     schedule(0);
     return l;
+  }
+
+  /**
+   * The backup for lost notifications: the open PRs that ask the account for a review, each one
+   * no session follows (and not unchanged since the last sweep read it) read and started as a
+   * notification would. Only when the bridge starts sessions.
+   */
+  async function sweep() {
+    const q = `is:pr is:open archived:false user-review-requested:${bare(login)}`;
+    const res = await ghJson(['api', '-X', 'GET', 'search/issues', '-f', `q=${q}`, '-f', `per_page=${SWEEP_MAX}`, '-f', 'sort=updated']);
+    const hits = (Array.isArray(res?.items) ? res.items : []).map(searchPr).filter(Boolean);
+    const live = new Set();
+    for (const h of hits) {
+      const key = prKey(h.repo, h.number);
+      live.add(key);
+      if (linkFor(h.repo, h.number) || starting.has(key) || state.held.some((x) => prKey(x.repo, x.number) === key)) continue;
+      if (h.updatedAt && swept.get(key) === h.updatedAt) continue; // read since its last change
+      const pr = await readPr(h.repo, h.number);
+      swept.set(key, h.updatedAt);
+      if (!pr || pr.state !== 'OPEN' || !pr.requested || linkFor(pr.repo, pr.number)) continue;
+      const req = pr.requests.at(-1);
+      const fresh = req && !state.started.includes(req.key) && req.at && req.at >= state.since;
+      await maybeStart(pr);
+      if (fresh && linkFor(pr.repo, pr.number)) log(`[github] ${ref(pr)}: its review request came by the sweep, not a notification`);
+    }
+    for (const k of swept.keys()) if (!live.has(k)) swept.delete(k);
   }
 
   // --- delivery --------------------------------------------------------------------------
@@ -834,6 +883,18 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
           lastModified = null; // the whole list again next time
           nextPoll = now() + ERROR_BACKOFF_MS;
           log(`[github] poll failed: ${lastError}`);
+        }
+      }
+      // Review requests, searched for now and then: a notification GitHub delayed or lost.
+      if (settings.spawn && spawn && now() >= nextSweep) {
+        nextSweep = now() + SWEEP_MS;
+        try {
+          await sweep();
+          lastSweepAt = now();
+          sweepError = null;
+        } catch (err) {
+          sweepError = err?.message ?? String(err);
+          log(`[github] sweep failed: ${sweepError}`);
         }
       }
       // Review requests held for a busy host: tried again until it recovers (never given up).
