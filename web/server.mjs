@@ -34,6 +34,7 @@ import { createFiles } from './lib/files.mjs';
 import { createNotes } from './lib/notes.mjs';
 import { createSpawnDirsEditor } from './lib/spawn-dirs.mjs';
 import { createArchitectures } from './lib/architectures.mjs';
+import { createArchTalks } from './lib/arch-talk.mjs';
 import { createRepos } from './lib/repos.mjs';
 import { createJobs } from './lib/jobs.mjs';
 import { createTouchedIndex } from './lib/touched.mjs';
@@ -483,6 +484,16 @@ const transcripts = createTranscriptReader();
 const touched = createTouchedIndex();
 
 const differ = createDiffer({ run });
+const architectures = createArchitectures({ config, configFile: config.configFile ?? configPath(process.env), cli, log: (m) => console.log(m) });
+const archTalks = createArchTalks({
+  load: async ({ archId, kind, prs }) => architectures.canvas(archId, { kind, prs }),
+  bins: {
+    claude: claudeBin,
+    codex: resolveBinary('codex', { extraDirs: [path.join(os.homedir(), '.local', 'bin')] }),
+    pi: resolveBinary('pi', { extraDirs: [path.join(os.homedir(), 'bin'), path.join(os.homedir(), '.local', 'bin'), path.join(os.homedir(), '.pi', 'agent', 'bin')] }),
+  },
+  log,
+});
 const handleApi = createApi({
   config,
   fleet,
@@ -540,7 +551,9 @@ const handleApi = createApi({
   // Settings → Start directories: writes through `fleet config set`, hot-reloads config.spawnDirs.
   spawnDirs: createSpawnDirsEditor({ config, configFile: config.configFile ?? configPath(process.env), cli }),
   // Architecture maps: Settings → Architectures, builds run here, the viewer page.
-  architectures: createArchitectures({ config, configFile: config.configFile ?? configPath(process.env), cli, log: (m) => console.log(m) }),
+  architectures,
+  // Talk to an agent about a map: a headless Claude / Codex / pi conversation, run here (lib/arch-talk.mjs).
+  archTalks,
   // Settings → Git repos: `fleet --local repos …` + `fleet config set repos`.
   repos: createRepos({ cli, configFile: config.configFile ?? configPath(process.env), self: config.self }),
   // Jobs screen: `fleet --local jobs …` (list / show / run now / enable|disable).
@@ -779,6 +792,7 @@ function shutdown(signal) {
   productive?.stop();
   stacks.stop();
   operator.stop();
+  archTalks.closeAll();
   uploader.stop();
   handleApi.stop();
   relay?.close();

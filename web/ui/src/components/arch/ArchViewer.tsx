@@ -80,6 +80,8 @@ export function ArchViewer({
   target,
   onSelect,
   toolbar,
+  overlay,
+  frameRef,
   className,
 }: {
   host: string
@@ -89,13 +91,18 @@ export function ArchViewer({
   onSelect?: (sel: ArchSelection | null) => void
   /** more controls at the end of the status line */
   toolbar?: React.ReactNode
+  /** drawn over the map (a caption) */
+  overlay?: React.ReactNode
+  /** the viewer's frame, for a caller that drives the map (same origin: `window.__map`) */
+  frameRef?: React.RefObject<HTMLIFrameElement | null>
   className?: string
 }) {
   const { build, error, rebuild } = useArchBuild(host, id, target)
   const { resolved } = useTheme()
   const now = useNow(1000)
   const [showLog, setShowLog] = useState(false)
-  const frame = useRef<HTMLIFrameElement>(null)
+  const ownFrame = useRef<HTMLIFrameElement>(null)
+  const frame = frameRef ?? ownFrame
   const busy = build?.state === 'queued' || build?.state === 'building'
   const ready = !!build?.hasModel
   const src = ready ? api.archViewUrl(host, id, { ...target, theme: resolved, v: build?.builtAt ?? null }) : null
@@ -120,7 +127,7 @@ export function ArchViewer({
       clearInterval(t)
       onSelectRef.current?.(null)
     }
-  }, [onSelect, src])
+  }, [onSelect, src, frame])
 
   const stats = build?.stats
   const what = target.kind === 'diff' ? 'diff' : 'map'
@@ -175,6 +182,7 @@ export function ArchViewer({
             {busy ? `The first ${what} is building on ${host}. It shows here when it is done.` : build?.state === 'error' ? `No ${what} yet: the build failed (Output shows why).` : ''}
           </div>
         )}
+        {overlay}
       </div>
     </div>
   )

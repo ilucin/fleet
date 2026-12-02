@@ -108,6 +108,7 @@ import type {
   UsageResponse,
 } from './types'
 import type { GroupEdit } from '@/lib/groups'
+import type { MapView, TalkAgent, TalkEvent, TalkSession } from '@/lib/archTalk'
 import { confirmLoad } from '@/lib/loadConfirm'
 
 /** A failed request. `status` is the HTTP status, or 0 when the network is unreachable. */
@@ -316,6 +317,26 @@ export const api = {
   archRebuild: (host: string, id: string, at: ArchTarget, o: Opts = {}) =>
     request<ArchitectureBuild>(`${hostPath(host)}/architectures/${enc(id)}/build`, { ...o, method: 'POST', body: { kind: at.kind, prs: at.prs ?? [], rev: at.rev ?? null } }),
   /** The viewer page's URL (for an iframe): the last built model drawn. `v` busts the frame when a build lands. */
+  /** Talk to an agent about a map (lib/arch-talk.mjs): the agents this host has and its open conversations. */
+  archTalkInfo: (host: string, id: string, o: Opts = {}) =>
+    request<{ host: string; agents: TalkAgent[]; sessions: TalkSession[] }>(`${hostPath(host)}/architectures/${enc(id)}/talk`, o),
+  /** Starts a conversation (the agent runs on the map's host, warmed up before it answers). */
+  archTalkStart: (host: string, id: string, body: { agent: TalkAgent['id']; model?: string | null; kind?: 'map' | 'diff'; prs?: string[] }, o: Opts = {}) =>
+    request<TalkSession>(`${hostPath(host)}/architectures/${enc(id)}/talk`, { ...o, method: 'POST', body }),
+  /** Long poll: the events after `after`, waiting up to `wait` ms for one. */
+  archTalkEvents: (host: string, id: string, sid: string, after: number, wait: number, o: Opts = {}) =>
+    request<{ events: TalkEvent[]; session: TalkSession }>(`${hostPath(host)}/architectures/${enc(id)}/talk/${enc(sid)}/events?after=${after}&wait=${wait}`, o),
+  archTalkSend: (host: string, id: string, sid: string, text: string, view: MapView | null, o: Opts = {}) =>
+    request<{ ok: boolean; context: string }>(`${hostPath(host)}/architectures/${enc(id)}/talk/${enc(sid)}/send`, { ...o, method: 'POST', body: { text, view } }),
+  archTalkView: (host: string, id: string, sid: string, view: MapView | null, o: Opts = {}) =>
+    request<{ ok: boolean }>(`${hostPath(host)}/architectures/${enc(id)}/talk/${enc(sid)}/view`, { ...o, method: 'POST', body: { view } }),
+  archTalkAck: (host: string, id: string, sid: string, cmd: number, error: string | null, view: MapView | null, o: Opts = {}) =>
+    request<{ ok: boolean }>(`${hostPath(host)}/architectures/${enc(id)}/talk/${enc(sid)}/ack`, { ...o, method: 'POST', body: { cmd, error, view } }),
+  archTalkInterrupt: (host: string, id: string, sid: string, o: Opts = {}) =>
+    request<{ ok: boolean }>(`${hostPath(host)}/architectures/${enc(id)}/talk/${enc(sid)}/interrupt`, { ...o, method: 'POST', body: {} }),
+  archTalkClose: (host: string, id: string, sid: string, o: Opts & { keepalive?: boolean } = {}) =>
+    request<{ ok: boolean }>(`${hostPath(host)}/architectures/${enc(id)}/talk/${enc(sid)}/close`, { ...o, method: 'POST', body: {} }),
+
   archViewUrl: (host: string, id: string, at: ArchTarget & { theme?: string; v?: number | null }) =>
     `${hostPath(host)}/architectures/${enc(id)}/view?${archQuery(at, { ...(at.theme ? { theme: at.theme } : {}), ...(at.v ? { v: String(at.v) } : {}) })}`,
   /** The host's Start directories (config `spawnDirs`) and whether its own paths exist. */

@@ -128,6 +128,10 @@ const MEMO_ROUTE = /^\/api\/memos\/([^/]+)(\/retry)?$/;
 const NOTES_ROUTE = /^\/api\/hosts\/([^/]+)\/notes\/(tree|search|file|raw)$/;
 const SPAWN_DIRS_ROUTE = /^\/api\/hosts\/([^/]+)\/spawn-dirs$/;
 const ARCH_ROUTE = /^\/api\/hosts\/([^/]+)\/architectures(?:\/([^/]+)\/(build|model|view))?$/;
+// Talking with an agent about a map (lib/arch-talk.mjs): …/talk (GET agents + conversations, POST start),
+// …/talk/:sid/(events|send|view|ack|interrupt|close).
+const ARCH_TALK_ROUTE = /^\/api\/hosts\/([^/]+)\/architectures\/([^/]+)\/talk(?:\/(t-[a-f0-9]{12})\/(events|send|view|ack|interrupt|close))?$/;
+const TALK_WAIT_MAX_MS = 25_000;
 const STACKS_ROUTE = /^\/api\/hosts\/([^/]+)\/stacks(\/sync|\/settings)?$/;
 const LOAD_ROUTE = /^\/api\/hosts\/([^/]+)\/load(\/sample|\/override|\/processes|\/restart)?$/;
 const STACK_ROUTE = /^\/api\/hosts\/([^/]+)\/stacks\/([^/]+)(\/spawn|\/rename|\/add|\/remove|\/lead)?$/;
@@ -230,6 +234,7 @@ export const DEFAULT_QUICK_REPLIES = [
  *   notes       lib/notes.mjs instance (notes/tree|search|file|raw; absent → 501: web.notes.root unset)
  *   spawnDirs   lib/spawn-dirs.mjs#createSpawnDirsEditor (GET/PUT spawn-dirs; absent → 501)
  *   architectures lib/architectures.mjs#createArchitectures (…/architectures: settings, builds, the viewer page; absent → 501)
+ *   archTalks   lib/arch-talk.mjs#createArchTalks (…/architectures/:id/talk: an agent to talk with about a map; absent → 501)
  *   repos       lib/repos.mjs#createRepos (GET/PUT repos, POST repos/sync|service; absent → 501)
  *   jobs        lib/jobs.mjs#createJobs (GET jobs[/:name], POST jobs/:name/run|enabled|retention; absent → 501)
  *   stacks      lib/stacks.mjs#createStacks (…/stacks routes, sibling spawn, sync after kill; absent → 501)
@@ -287,6 +292,7 @@ export function createApi({
   notes = null,
   spawnDirs = null,
   architectures = null,
+  archTalks = null,
   repos = null,
   jobs = null,
   stacks = null,
@@ -1715,6 +1721,21 @@ export function createApi({
       return r;
     }
 
+    const at = ARCH_TALK_ROUTE.exec(url.pathname);
+    if (at) {
+      const action = at[4] ?? null;
+      const allowed = !action ? ['GET', 'POST'] : action === 'events' ? ['GET'] : ['POST'];
+      if (!allowed.includes(req.method)) throw new HttpError('method not allowed', 405);
+      let archId;
+      try {
+        archId = decodeURIComponent(at[2]);
+      } catch {
+        throw new HttpError('bad architecture id', 400);
+      }
+      const waitMs = action === 'events' ? Math.max(0, Math.min(TALK_WAIT_MAX_MS, Number(url.searchParams.get('wait')) || 0)) : 0;
+      return forHost({ req, url, host: decodeURIComponent(at[1]), timeoutMs: Math.max(peerProxyTimeoutMs, waitMs + 10_000), local: () => localArchTalk(req, url, archId, at[3] ?? null, action, waitMs) });
+    }
+
     const ar = ARCH_ROUTE.exec(url.pathname);
     if (ar) {
       const action = ar[3] ?? null;
@@ -2222,6 +2243,34 @@ export function createApi({
     }
 
     throw new HttpError('not found', 404);
+  }
+
+  /** Conversations about a map (lib/arch-talk.mjs): the agent runs here, on the map's host. */
+  async function localArchTalk(req, url, archId, sid, action, waitMs) {
+    if (!archTalks) throw new HttpError('talking about a map is not available on this server', 501);
+    const wrap = (err) => (err instanceof HttpError ? err : new HttpError(err.message, err.status ?? 500));
+    try {
+      if (!action) {
+        if (req.method === 'GET') return { status: 200, body: { host: config.self, agents: archTalks.agents(), sessions: archTalks.list().filter((x) => x.archId === archId) } };
+        refuseSpawn(); // it starts an agent process on this host, like a spawn
+        const body = await readJsonBody(req);
+        const kind = body?.kind === 'diff' ? 'diff' : 'map';
+        const prs = Array.isArray(body?.prs) ? body.prs.map(String).slice(0, 20) : [];
+        return { status: 200, body: { host: config.self, ...(await archTalks.start({ archId, kind, prs, agent: String(body?.agent ?? ''), model: body?.model ?? null })) } };
+      }
+      if (action === 'events') {
+        const after = Math.max(0, Number(url.searchParams.get('after')) || 0);
+        return { status: 200, body: await archTalks.events(sid, { after, waitMs }) };
+      }
+      const body = await readJsonBody(req);
+      if (action === 'send') return { status: 200, body: archTalks.send(sid, { text: body?.text, view: body?.view ?? null }) };
+      if (action === 'view') return { status: 200, body: archTalks.view(sid, body?.view ?? null) };
+      if (action === 'ack') return { status: 200, body: archTalks.ack(sid, { cmd: body?.cmd, error: body?.error ?? null, view: body?.view ?? null }) };
+      if (action === 'interrupt') return { status: 200, body: archTalks.interrupt(sid) };
+      return { status: 200, body: archTalks.close(sid) };
+    } catch (err) {
+      throw wrap(err);
+    }
   }
 
   /** Architecture maps (lib/architectures.mjs): settings, builds, the model and the viewer page. */

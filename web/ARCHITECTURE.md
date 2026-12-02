@@ -30,6 +30,8 @@ lib/fleet-cli.mjs     the ONLY place that invokes the `fleet` CLI (`list --json`
 lib/fleet.mjs         local discovery: cache (2s TTL), in-flight de-dup, never throws
 lib/backends.mjs      peek/send/keys straight to tmux / iTerm2 (osascript)
 lib/transcript.mjs    transcript JSONL → chat messages (Claude Code; Codex rollouts and pi sessions via the row's `transcript` path)
+lib/agent-talk/       a conversation with a headless local agent (Claude stream-json, Codex app-server, pi rpc) with the host's tools (unix-socket bridge, MCP shim, pi extension); Fleet-free
+lib/arch-talk.mjs     talk to an agent about an architecture map: map tools, context line, conversations (event log, map commands + acks); Fleet-free
 lib/spawn-dirs.mjs    Settings → Start directories: validate a `spawnDirs` list, write it via `fleet config set`, hot-reload
 lib/repos.mjs         Settings → Git repos: `fleet repos` list/sync/timer, validate + write the `repos` config key
 lib/jobs.mjs          Bots screen: `fleet jobs` (alias of `fleet bots`) list / show / run now / enable|disable, job-name validation

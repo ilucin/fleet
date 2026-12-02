@@ -619,6 +619,9 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 | GET / POST | `/api/hosts/:host/architectures/:id/build[?kind=map\|diff&pr=<owner/repo#n>…&rev=&ensure=1]` | a [build](#architecture-maps)'s status `{ host, id, name, kind, key, prs, rev, state: none\|queued\|building\|ready\|error, queuedAt, startedAt, builtAt, durationMs, builtRev, error, log, stats: { boxes, relations, changes?, counts?, notice? }, hasModel }`; `ensure=1` starts one when there is none, a map is older than an hour, or a diff was built from another `rev`; POST `{ kind, prs, rev }` builds now. 400 bad PRs (≤ 12), 404 unknown id, 409 no such command |
 | GET | `/api/hosts/:host/architectures/:id/model?kind=&pr=…` | the last built [model JSON](architecture-model.md), as the command wrote it; 404 before the first build |
 | GET | `/api/hosts/:host/architectures/:id/view?kind=&pr=…&theme=light\|dark` | the viewer page (`web/arch-viewer`) with that model inlined (`text/html`, proxied unbuffered from a peer); a short "not built yet" page before the first build |
+| GET / POST | `/api/hosts/:host/architectures/:id/talk` | [talk to an agent](#talk-to-an-agent) about the map: GET `{ host, agents: [{ id: claude\|codex\|pi, label, available, model }], sessions }`; POST `{ agent, model?, kind?, prs? }` starts a conversation on the map's host → `{ host, id: t-…, agent, label, model, status, warmMs, turns, last, … }`. 400 bad agent / model, 403 spawning off, 404 no build, 409 agent not installed, 429 too many open (4) |
+| GET | `/api/hosts/:host/architectures/:id/talk/:sid/events?after=<seq>&wait=<ms ≤ 25000>` | long poll: `{ events: [{ seq, at, type, … }], session }` after `after`, waiting up to `wait` for one. Types: `status` (starting\|warming\|ready\|busy\|closed\|error), `warm { ms }`, `turn { turn, phase: start, text }`, `delta { turn, text }`, `tool { turn, name, args }`, `turn { turn, phase: end, text, error?, ms: { ttft, firstTool, total } }`, `map { cmd, name: show\|flow\|persp, args }` (run it, then `ack`). 404 when it ended |
+| POST | `/api/hosts/:host/architectures/:id/talk/:sid/(send\|view\|ack\|interrupt\|close)` | `send { text ≤ 4000, view }` (the server puts the `[map: …]` line ahead of it → `{ ok, context }`); `view { view }` (what the map shows: `{ sel, persp, flowId, step, drill, k, onScreen }`); `ack { cmd, error?, view }` (a map command ran); `interrupt`; `close` |
 | GET | `/api/hosts/:host/sessions/:id/review` | the diff reviewer's comment threads → `{ host, id, threads: [{ id: "c-…", path, side: new\|old, start, end, code, status: draft\|sent, resolved, reviewId, entries: [{ body, sentAt, state: draft\|sent\|queued\|working\|done, replies: [{ text, ts, final }] }] }], reviews, drafts }`; every comment / reply was typed into the session with its marker `[review c-…]`, and the replies are read back from the transcript (the assistant messages after the marked prompt, up to the next prompt) and kept in `<state>/fleet/reviews/<session_id>.json` on the session's host |
 | POST | `/api/hosts/:host/sessions/:id/review/threads` | `{ path, side, start, end, code: [lines], body, draft }` (+ `root`: the checkout, absolute — the prompt names the file relative to the session cwd, `display`; + `pr`: `owner/repo#n` for a PR entry with no worktree — the prompt names the file in that PR) → a thread; `draft: false` types the comment (the lines quoted, fenced) into the session now, `draft: true` keeps it for submit → `{ …, thread }`. Types into the agent like `send` |
 | POST | `/api/hosts/:host/sessions/:id/review/threads/:thread/reply` | `{ body }` → a follow-up typed into the session with the thread's marker; 409 on a draft |
@@ -919,6 +922,57 @@ are validated (`owner/repo#n`) and shell-quoted, so a PR can't inject into a com
 server imports as is. In the page it loads d3 and elkjs from jsdelivr (pinned) and lays out the
 first view itself. `seedFirstView(data, elk)` lays it out ahead of time for a static export, given
 an ELK instance (the server doesn't use it). Other tools can render it too; see its README.
+
+### Talk to an agent
+
+**Connect agent** on the Architecture screen opens a side panel (below the map on a phone): pick
+Claude, Codex or pi, and talk about the map, typed or with the composer's mic. The agent answers in
+a sentence or two and moves the map to what it names (flies to a box, plays a use case's step, switches
+the perspective); each move is a chip under its answer and a short caption over the map. It knows what
+the person has selected and what is on screen. Leaving the screen ends the conversation.
+
+Two self-contained modules, with nothing from Fleet in them (a desktop app reuses them as they are):
+
+- **`web/lib/agent-talk/`**: one conversation with a local agent, run headless, with tools the host
+  process owns. `createTalk({ agent, model?, instructions, tools, mode, onEvent })` → `{ ready, send(text)
+  → { turn, text, error?, ms }, interrupt(), close(), model, status }`; a tool is `{ name, description,
+  inputSchema, run(args), pointer? }`. Per agent:
+  - **Claude**: `claude -p --input-format stream-json --output-format stream-json`, one long-lived
+    process; the tools through a stdio MCP shim (`mcp-shim.mjs`) that forwards to a unix socket in a
+    0700 temp dir (`bridge.mjs`); `--tools ""` (no built-in tools), `--strict-mcp-config`,
+    `--setting-sources ""` (no user hooks, plugins, settings), `--no-session-persistence`.
+  - **Codex**: `codex app-server` (JSON-RPC), an ephemeral thread whose **dynamic tools** are the host's
+    (`item/tool/call` is answered in-process); read-only sandbox, approvals `never`, the user's MCP
+    servers (from `config.toml`), apps, plugins, the shell tool and web search off.
+  - **pi**: `pi --mode rpc --no-session`, no built-in tools, MCP, skills, context files or extensions
+    but `pi-extension.mjs`, which registers the bridge's tools.
+
+  **Mode `conversation`** (the default) is the conversational setup, so no screen repeats it: the
+  `CONVERSATION` preamble (1–3 short spoken-style sentences, look things up first, never name tools, a
+  `[…]` first line is context), each agent's fast model (Claude `sonnet`; Codex the account's small model
+  from `model/list` — luna, mini, nano, flash — with low effort; pi its default model with thinking off), the
+  host's tools only, and a hidden **warm-up turn** on connect (process start, MCP connect, a warm cache),
+  after which `ready` resolves. Text an agent adds after a `pointer` tool, once it has answered, is
+  dropped (small models tend to say the answer again after the tool returns).
+- **`web/lib/arch-talk.mjs`**: the map's side. `mapIndex(canvasData)` (describe, who a box talks to by
+  counterpart container, search, use cases), `contextLine(index, view)` (ahead of each message: the
+  selection with its id and counterparts, the use case step, the biggest boxes on screen — so "what does
+  this talk to?" needs no lookup), `mapInstructions` (point while you talk: one `show` per box named,
+  `play_flow` step by step for "walk me through", "next"), and the tools `viewer_state`, `describe`,
+  `search`, `list_flows`, `show`, `play_flow`, `set_perspective`, `diff_changes` (ported from an MCP
+  prototype that drove the same viewer from an interactive session). `createArchTalks({ load })` holds the conversations: an event
+  log per conversation (long-polled), map commands sent to the page and answered with its new view
+  (6 s, else the tool says the map did not answer), at most 4 at once per host, one nobody polls for
+  3 minutes is closed.
+
+The agent runs on the map's host (`architectures.canvas(id)`: the last build's canvas data); a peer
+proxies the routes like the rest of the API. Starting one is a spawn (403 with `spawn: false`). The UI
+(`hooks/useArchTalk.ts`, `lib/archTalk.ts`, `components/arch/ArchTalk.tsx`) polls with `wait=20000`,
+runs map commands through the viewer's `window.__map` hook (same origin: no viewer change), reports the
+view every 600 ms when it changed, and reads an answer aloud after a spoken question (or always, with
+the speaker toggle). Voice is the shared recorder with the operator's cancellable pause; its hint lists
+the map's repos, so a repo named like `pay-api` is heard as that. Timings (first word, first map move, done)
+show under each answer and in the server log (`[arch-talk] …`).
 
 ## Embed view
 

@@ -35,3 +35,5 @@ import './github.test.mjs';
 import './peers.test.mjs';
 import './harness-defaults.test.mjs';
 import './code.test.mjs';
+import './agent-talk.test.mjs';
+import './arch-talk.test.mjs';

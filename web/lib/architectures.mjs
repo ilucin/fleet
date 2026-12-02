@@ -488,17 +488,34 @@ export function createArchitectures({
     return m;
   }
 
+  /** The last build as the viewer draws it (canvasData), kept per build; null before the first one. */
+  function canvasOf(a, e) {
+    if (e.data && e.dataAt === e.builtAt) return e.data;
+    const m = modelOf(e);
+    if (!m) return null;
+    e.data = canvasData({ name: a.name, ...m });
+    e.dataAt = e.builtAt;
+    return e.data;
+  }
+
   /** The viewer page with the last built model inlined; a short page that says so before the first build. */
   function page(id, { kind = 'map', prs: rawPrs = [] } = {}) {
     const { a, prs } = resolve(id, kind, rawPrs);
     const e = entryFor(a.id, kind, prs);
     if (e.page && e.pageAt === e.builtAt) return e.page;
-    const m = modelOf(e);
-    if (!m) return null;
-    const data = canvasData({ name: a.name, ...m });
+    const data = canvasOf(a, e);
+    if (!data) return null;
     e.page = renderPage(data);
     e.pageAt = e.builtAt;
     return e.page;
+  }
+
+  /** The canvas data an agent talks about (lib/arch-talk.mjs) → { name, data }; 404 before the first build. */
+  function canvas(id, { kind = 'map', prs: rawPrs = [] } = {}) {
+    const { a, prs } = resolve(id, kind, rawPrs);
+    const data = canvasOf(a, entryFor(a.id, kind, prs));
+    if (!data) throw httpError(`${a.name}: no ${kind} built yet`, 404);
+    return { name: a.name, data };
   }
 
   // ---- settings -------------------------------------------------------------------------------
@@ -519,5 +536,5 @@ export function createArchitectures({
     return job;
   }
 
-  return { list, describe, summary, status, build, model, page, get, put, parsePrs };
+  return { list, describe, summary, status, build, model, page, canvas, get, put, parsePrs };
 }

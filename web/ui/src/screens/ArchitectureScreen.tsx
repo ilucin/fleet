@@ -1,11 +1,14 @@
-import { ChevronLeftIcon, BoxesIcon, Settings2Icon } from 'lucide-react'
-import { useCallback, useMemo, useState } from 'react'
+import { ChevronLeftIcon, BoxesIcon, BotIcon, Settings2Icon } from 'lucide-react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'wouter'
 
 import { ArchAsk } from '@/components/arch/ArchAsk'
+import { ArchTalk } from '@/components/arch/ArchTalk'
 import { ArchViewer, type ArchSelection } from '@/components/arch/ArchViewer'
 import { Button } from '@/components/ui/button'
+import { useArchTalk } from '@/hooks/useArchTalk'
 import { useFleet } from '@/hooks/useFleet'
+import { useNow } from '@/hooks/useNow'
 import { archHref, fleetArchitectures, parseArchLocation } from '@/lib/architectures'
 import { cn } from '@/lib/utils'
 
@@ -55,14 +58,7 @@ export function ArchitectureScreen() {
         </Button>
       </header>
       {current ? (
-        <ArchViewer
-          key={`${current.host}/${current.id}`}
-          host={current.host}
-          id={current.id}
-          target={MAP}
-          onSelect={onSelect}
-          toolbar={<ArchAsk selection={selection} ctx={{ name: current.name, host: current.host, id: current.id, kind: 'map' }} onOpenSession={(href) => navigate(href)} />}
-        />
+        <MapWithTalk key={`${current.host}/${current.id}`} host={current.host} id={current.id} name={current.name} selection={selection} onSelect={onSelect} onOpenSession={(href) => navigate(href)} />
       ) : (
         <div className="grid flex-1 place-items-center p-6 text-center text-sm text-muted-foreground">
           <div className="max-w-md space-y-3">
@@ -77,6 +73,61 @@ export function ArchitectureScreen() {
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+/**
+ * The map, and beside it (below it on a phone) the conversation with an agent about it: Connect
+ * agent opens the panel, the agent's map moves show as a caption over the map.
+ */
+function MapWithTalk({
+  host,
+  id,
+  name,
+  selection,
+  onSelect,
+  onOpenSession,
+}: {
+  host: string
+  id: string
+  name: string
+  selection: ArchSelection | null
+  onSelect: (s: ArchSelection | null) => void
+  onOpenSession: (href: string) => void
+}) {
+  const frame = useRef<HTMLIFrameElement>(null)
+  const talk = useArchTalk({ host, archId: id, name, frame })
+  const [open, setOpen] = useState(false)
+  const caption = talk.caption
+  const now = useNow(1000)
+  const showCaption = !!caption && now - caption.at < 8000
+  return (
+    <div className="flex min-h-0 flex-1 max-md:flex-col">
+      <ArchViewer
+        host={host}
+        id={id}
+        target={MAP}
+        onSelect={onSelect}
+        frameRef={frame}
+        overlay={
+          caption && showCaption && talk.session ? (
+            <div className="pointer-events-none absolute bottom-5 left-1/2 max-w-[min(560px,90%)] -translate-x-1/2 rounded-xl border border-primary/40 bg-background/95 px-3.5 py-2 text-sm shadow-lg">
+              <b className="text-primary">{talk.session.label}</b> <span className="text-foreground">{caption.text}</span>
+            </div>
+          ) : null
+        }
+        toolbar={
+          <>
+            <ArchAsk selection={selection} ctx={{ name, host, id, kind: 'map' }} onOpenSession={onOpenSession} />
+            <Button variant={open ? 'secondary' : 'ghost'} size="sm" className="h-7" title="Talk with a local agent about the map" aria-pressed={open} onClick={() => setOpen((v) => !v)}>
+              <BotIcon className="size-3.5" />
+              {talk.session ? talk.session.label : 'Connect agent'}
+            </Button>
+          </>
+        }
+      />
+      {open ? <ArchTalk talk={talk} name={name} onClose={() => setOpen(false)} className="md:w-96 md:shrink-0 max-md:h-[45dvh] max-md:border-t max-md:border-l-0" /> : null}
     </div>
   )
 }

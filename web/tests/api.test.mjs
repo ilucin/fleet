@@ -122,7 +122,7 @@ function fakeHost(self, sessions) {
   return { calls, cli, backend, transcripts, spawner, killer, autoNamer, focus, fleet: createFleet({ cli, self }) };
 }
 
-async function startPair(t, { raw = {} } = {}) {
+async function startPair(t, { raw = {}, deps = {} } = {}) {
   const uiDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-web-ui-'));
   fs.writeFileSync(path.join(uiDir, 'index.html'), '<p>custom ui</p>');
   t.after(() => fs.rmSync(uiDir, { recursive: true, force: true }));
@@ -152,7 +152,7 @@ async function startPair(t, { raw = {} } = {}) {
       },
       { env: {}, home: '/home/tester' },
     );
-    const api = createApi({ config: cfgs[name], ...host, version: '9.9.9' });
+    const api = createApi({ config: cfgs[name], ...host, ...(deps[name] ?? {}), version: '9.9.9' });
     t.after(() => api.stop());
     host.setHandle(api);
   }
@@ -997,4 +997,40 @@ test('answer types the keys for the pending question, only when it is safe to', 
   );
   answered = { answers: ['later'] };
   assert.equal(await call({ toolUseId: 'tq1', answers: [{ options: [0] }] }), 409, 'already answered');
+});
+
+test('architecture talk: routes run on the map\'s host, proxied from a peer (long poll included)', async (t) => {
+  const calls = [];
+  let events = [];
+  const archTalks = {
+    agents: () => [{ id: 'claude', label: 'Claude', available: true, model: 'sonnet' }],
+    list: () => [],
+    start: async (o) => (calls.push(['start', o]), { id: 't-000000000001', status: 'starting' }),
+    events: async (sid, o) => (calls.push(['events', sid, o]), { events, session: { id: sid, status: 'ready' } }),
+    send: (sid, o) => (calls.push(['send', sid, o.text]), { ok: true, context: '[map: x]' }),
+    view: (sid) => (calls.push(['view', sid]), { ok: true }),
+    ack: (sid, o) => (calls.push(['ack', sid, o.cmd]), { ok: true }),
+    interrupt: (sid) => (calls.push(['interrupt', sid]), { ok: true }),
+    close: (sid) => (calls.push(['close', sid]), { ok: true }),
+  };
+  const { urls } = await startPair(t, { deps: { workstation: { archTalks } } });
+  const base = `${urls.laptop}/api/hosts/workstation/architectures/shop/talk`;
+  const info = await get(base);
+  assert.equal(info.status, 200);
+  assert.equal(info.body.host, 'workstation');
+  assert.equal(info.body.agents[0].id, 'claude');
+  const started = await post(base, { agent: 'claude', kind: 'map' });
+  assert.equal(started.status, 200);
+  assert.deepEqual(calls[0], ['start', { archId: 'shop', kind: 'map', prs: [], agent: 'claude', model: null }]);
+  events = [{ seq: 1, type: 'delta', turn: 1, text: 'hi' }];
+  const ev = await get(`${base}/t-000000000001/events?after=0&wait=99999`);
+  assert.equal(ev.body.events[0].text, 'hi');
+  assert.deepEqual(calls[1], ['events', 't-000000000001', { after: 0, waitMs: 25000 }]);
+  assert.equal((await post(`${base}/t-000000000001/send`, { text: 'what is this?', view: null })).body.ok, true);
+  assert.equal((await post(`${base}/t-000000000001/ack`, { cmd: 3 })).status, 200);
+  assert.equal((await post(`${base}/t-000000000001/close`, {})).status, 200);
+  assert.deepEqual(calls.slice(2).map((c) => c[0]), ['send', 'ack', 'close']);
+  // a malformed session id is no route; the laptop has no archTalks of its own
+  assert.equal((await get(`${base}/nope/events`)).status, 404);
+  assert.equal((await get(`${urls.laptop}/api/hosts/laptop/architectures/shop/talk`)).status, 501);
 });
