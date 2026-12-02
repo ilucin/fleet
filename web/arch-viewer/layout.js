@@ -291,7 +291,8 @@ export async function layoutState(elk, byId, edges, st, textW, memo = null) {
 // (the api's domains, the entity groups of a store) stay closed until opened. In a diff, also every box that holds a change.
 // The first view opens the system and its groups, so every repo's container shows; a group that holds only external
 // systems (the vendors around the system) stays closed: it is context, and open it would take half the canvas.
-export const opensFirst = (byId, n) => isFrame(n) && n.id !== '__root' && n.children.length > 0 && !n.lvl && !n.children.every((c) => byId.get(c).kind === 'external');
+// The region of another plane (planeView) starts closed too: one box for where this plane meets the other.
+export const opensFirst = (byId, n) => isFrame(n) && n.id !== '__root' && n.children.length > 0 && !n.lvl && n.synthetic !== 'plane' && !n.children.every((c) => byId.get(c).kind === 'external');
 export function defaultOpen(byId, edges) {
   const open = new Set();
   for (const n of byId.values()) if (opensFirst(byId, n)) open.add(n.id);
@@ -312,3 +313,41 @@ export function levels(byId) {
   for (const n of byId.values()) n.lvl = lvl(n);
 }
 function* ancestors(byId, n) { for (let x = byId.get(n.parent); x && x.id !== '__root'; x = byId.get(x.parent)) yield x; }
+
+// One plane of a model split into planes (data.planes: [{id, title, description}], each box and relation with a `plane`;
+// a relation whose ends are in different planes is `cross`): the boxes of that plane, its relations and its flows, and
+// where it meets the others. A box of another plane shows only when a relation of this plane or a cross one (or a step
+// of one of its flows) reaches it, with the boxes above it, and marked `away`; the other planes' top-level boxes sit in
+// one region (`__away`, synthetic: 'plane'), closed at first. Returns data of the same shape, with `plane` set; data
+// without planes comes back as is.
+export function planeView(data, plane) {
+  if (!data.planes?.length) return data;
+  const first = data.planes[0].id;
+  const planeOf = (x) => x.plane ?? first;
+  const src = new Map(data.nodes.map((n) => [n.id, n]));
+  const keep = new Set(['__root']);
+  const add = (id) => { for (let x = src.get(id); x && !keep.has(x.id); x = src.get(x.parent)) keep.add(x.id); };
+  for (const n of data.nodes) if (n.id !== '__root' && planeOf(n) === plane) add(n.id);
+  const flows = data.flows.filter((f) => planeOf(f) === plane);
+  for (const f of flows) for (const st of f.steps) { add(st.source); add(st.target); }
+  const edges0 = data.edges.filter((e) => planeOf(e) === plane || e.cross);
+  for (const e of edges0) { add(e.source); add(e.target); }
+  const edges = edges0.filter((e) => keep.has(e.source) && keep.has(e.target));
+  const byId = new Map();
+  for (const n of data.nodes)
+    if (keep.has(n.id)) byId.set(n.id, {...n, children: n.children.filter((c) => keep.has(c)), ...(n.id !== '__root' && planeOf(n) !== plane ? {away: planeOf(n)} : {})});
+  const root = byId.get('__root');
+  const awayTop = root.children.filter((c) => byId.get(c).away);
+  if (awayTop.length) {
+    const others = data.planes.filter((p) => p.id !== plane && awayTop.some((c) => byId.get(c).away === p.id));
+    const title = others.map((p) => p.title).join(' and ');
+    const here = data.planes.find((p) => p.id === plane)?.title ?? plane;
+    byId.set('__away', {id: '__away', kind: 'group', synthetic: 'plane', away: others[0].id, title: `Where it meets ${title}`,
+      description: `The parts of ${title} that ${here} talks to, or that talk to it. Open the ${title} map for the whole of it.`, parent: '__root', children: awayTop});
+    for (const c of awayTop) byId.get(c).parent = '__away';
+    root.children = [...root.children.filter((c) => !byId.get(c).away), '__away'];
+  }
+  levels(byId);
+  const {seeds, ...rest} = data;
+  return {...rest, nodes: [...byId.values()], edges, flows, plane, seed: seeds?.[plane] ?? null};
+}

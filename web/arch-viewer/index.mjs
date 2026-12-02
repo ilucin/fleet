@@ -5,7 +5,7 @@
 // Dependency-free (node: built-ins only), so Fleet's web server imports it as is. elkjs is needed only to lay out
 // the first view ahead of time (`seedFirstView`, given an ELK instance); without a seed the page lays it out itself.
 import fs from 'node:fs';
-import {FONT, defaultOpen, layoutState, levels, liftEdges, visible} from './layout.js';
+import {FONT, defaultOpen, layoutState, levels, liftEdges, planeView, visible} from './layout.js';
 
 export const VIEWER_VERSION = 1;
 
@@ -13,18 +13,20 @@ export function canvasData(model) {
   const nodes = new Map();
   const add = (n) => (nodes.set(n.id, {children: [], ...n}), nodes.get(n.id));
   const root = add({id: '__root', kind: 'root', title: 'root', parent: null});
-  // a diff model (architecture/compiler/diff.mjs unionModel) marks changed items; carried through as is
+  // a diff model (compiler/diff.mjs unionModel) marks changed items; carried through as is
   const dx = (x) => (x.diff ? {diff: x.diff, dfields: x.dfields ?? [], dbase: x.dbase ?? null} : {});
-  for (const g of model.groups) add({id: g.id, kind: 'group', title: g.title, description: g.description ?? '', file: g.file, line: g.line, _parent: g.parent, ...dx(g)});
+  // planes (optional): a model split into planes (product and development, say) marks each box and relation with one
+  const pl = (x) => (model.planes && x.plane ? {plane: x.plane} : {});
+  for (const g of model.groups) add({id: g.id, kind: 'group', title: g.title, description: g.description ?? '', file: g.file, line: g.line, _parent: g.parent, ...pl(g), ...dx(g)});
   for (const e of model.elements)
     add({
       id: e.id, kind: e.kind, title: e.title, description: e.description ?? '', repo: e.repo ?? e.repoOf ?? null, tech: e.tech ?? null,
-      code: e.code ?? null, evidence: e.evidence ?? null, owner: e.owner ?? null, deploy: e.deploy ?? null, ...(e.repo && e.scope === 'central' ? {container: true} : {}), file: e.file, line: e.line, _parent: e.group ?? e.parent, ...dx(e),
+      code: e.code ?? null, evidence: e.evidence ?? null, owner: e.owner ?? null, deploy: e.deploy ?? null, ...(e.repo && e.scope === 'central' ? {container: true} : {}), file: e.file, line: e.line, _parent: e.group ?? e.parent, ...pl(e), ...dx(e),
     });
   for (const en of model.entities)
     add({
       id: en.id, kind: 'entity', title: en.title ?? en.id.replace(/([a-z])([A-Z])/g, '$1 $2'), description: en.description, table: en.table ?? null, code: en.code ?? null,
-      owner: en.owner ?? null, file: en.file, line: en.line, _parent: en.store, ...dx(en),
+      owner: en.owner ?? null, file: en.file, line: en.line, _parent: en.store, ...pl(en), ...dx(en),
     });
   for (const n of nodes.values()) {
     if (n === root) continue;
@@ -34,13 +36,18 @@ export function canvasData(model) {
   }
   groupEntities(nodes);
   levels(nodes);
+  if (model.planes) {
+    // a box the model gives no plane (a synthetic group of entities) is in its parent's
+    const down = (n, p) => { n.plane ??= p; for (const c of n.children) down(nodes.get(c), n.plane); };
+    for (const c of root.children) down(nodes.get(c), model.planes[0].id);
+  }
 
   // ---- edges ------------------------------------------------------------------------------------
   const edges = [];
   model.relations.forEach((r, i) =>
     edges.push({
       id: `r${i}`, layer: 'rel', source: r.source, target: r.target, kind: r.kind, title: r.title, via: r.via ?? null,
-      contract: r.contract ?? null, evidence: r.evidence ?? null, tags: r.tags ?? [], deploy: r.deploy ?? null, file: r.file, line: r.line, ...dx(r),
+      contract: r.contract ?? null, evidence: r.evidence ?? null, tags: r.tags ?? [], deploy: r.deploy ?? null, file: r.file, line: r.line, ...pl(r), ...(r.cross ? {cross: true} : {}), ...dx(r),
     }),
   );
   for (const en of model.entities)
@@ -49,8 +56,10 @@ export function canvasData(model) {
       const lf = en.dfields?.find((f) => f.field === 'links');
       const added = en.diff === 'added' || (lf && !lf.from.split(', ').includes(`${l.type} ${l.target}`));
       const removed = en.diff === 'removed';
+      const [sp, tp] = [nodes.get(en.id)?.plane, nodes.get(l.target)?.plane];
       edges.push({
         id: `l_${en.id}_${i}`, layer: 'entity', source: en.id, target: l.target, kind: l.type, title: `${en.id} ${l.type} ${l.target}`, file: l.file, line: l.line,
+        ...(sp ? {plane: sp, ...(tp && sp !== tp ? {cross: true} : {})} : {}),
         ...(added ? {diff: 'added', dfields: []} : removed ? {diff: 'removed', dfields: []} : {}),
       });
     });
@@ -78,6 +87,7 @@ export function canvasData(model) {
     size: null,
     unrouted: [],
     unresolved: Object.entries(contracts).filter(([, v]) => !v).map(([k]) => k),
+    ...(model.planes && !model.diff ? {planes: model.planes, seeds: {}} : {}),
     ...(model.diff ? {diff: model.diff} : {}),
   };
 }
@@ -87,6 +97,11 @@ export function canvasData(model) {
  * `elk`: an ELK instance (`new (await import('elkjs/lib/elk.bundled.js')).default()`). Mutates and returns `data`.
  */
 export async function seedFirstView(data, elk) {
+  // a model in planes: each plane's first view (the page opens on one plane at a time; see planeView)
+  if (data.planes && !data.plane) {
+    for (const p of data.planes) data.seeds[p.id] = (await seedFirstView(planeView(data, p.id), elk)).seed;
+    return data;
+  }
   const byId = new Map(data.nodes.map((n) => [n.id, n]));
   const textW = (s, f) => s.length * f * 0.6;
   const open = defaultOpen(byId, data.edges);

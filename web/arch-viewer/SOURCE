@@ -1,5 +1,6 @@
 A copy, made by scripts/sync-arch-viewer.sh. Don't edit these files here: change the viewer at its
 source, commit it there, and sync again.
-path:   architecture/app/viewer
-commit: cee3e255f8791ea706d9e9f505e8133e4fc4aac2
-date:   2026-12-01
+repo:   https://github.com/productiveio/architecture-viewer
+path:   app/viewer
+commit: baeb339ce1f78badc2dafe3975d9b47a164f0d90
+date:   2026-12-02

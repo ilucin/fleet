@@ -2,7 +2,7 @@
 
 The architecture viewer: one zoomable canvas over an architecture model. It has semantic zoom (boxes open in place as you zoom), a landing panel (where to start, the domains, an index of every repo and of every use case), perspectives (structure, data flow, entities, use cases, deployment), flows played step by step, and a diff mode (added, changed and removed items marked, plus a change list).
 
-It is generic: it reads model JSON and knows nothing about the system it draws. It is developed next to the tool that writes the models, in that repo's `architecture/app/viewer/`; other tools copy the folder as is (Fleet: `scripts/sync-arch-viewer.sh <checkout>`, which also writes `SOURCE`: the commit it copied). Change it at the source, then sync.
+It is generic: it reads model JSON and knows nothing about the system it draws. It is developed next to the tool that writes the models, in [productiveio/architecture-viewer](https://github.com/productiveio/architecture-viewer) at `app/viewer/`; other tools copy the folder as is (Fleet: `scripts/sync-arch-viewer.sh <checkout>`, which also writes `SOURCE`: the commit it copied). Change it at the source, then sync.
 
 ```js
 import { canvasData, seedFirstView, renderPage } from './arch-viewer/index.mjs'
@@ -29,4 +29,5 @@ What the landing and the deployment perspective read:
 - **Domains** are the groups that hold repos' containers; their `description` shows on the landing. A group that holds only `external` elements starts closed.
 - **A flow's home** is the container whose id prefixes the flow's id (`Exporter.QueuedExport` lives in `Exporter`); a flow with no such prefix is listed under "Across services".
 - **Deployment** (optional fields): a relation with `"deploy": "runs"` (a deployment node runs a container or one of its parts) or `"deploy": "backs"` (a managed store or queue is a store or queue of the model) is drawn only in the Deployment perspective, which shows up when the model has any. An element with `"deploy": "<where>"` runs somewhere no node of the model states (an app store, installers on a download site).
+- **Planes** (optional): `planes: [{id, title, description}]` and a `plane` on elements, groups, entities, relations and flows; a relation with `"cross": true` joins two planes. The page then shows one plane at a time (a switch in the bar, `?plane=<id>`), each with its own landing, and draws the other planes' boxes that a relation of this plane or a cross one reaches in a closed region `__away` ("Where it meets …"), faded. `planeView(data, plane)` (in `layout.js`) is that cut; `seedFirstView` seeds each plane's first view. A diff ignores planes.
 - A `system` element with a `repo` (an infra repo, say) is a box like a service; a `system` without one is the labelled region the landscape draws around the system.

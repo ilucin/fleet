@@ -55,6 +55,12 @@ header::before { content: ""; position: absolute; left: 0; right: 0; top: 0; hei
 .seg button { border: 0; background: transparent; padding: 5px 11px; border-radius: 7px; cursor: pointer; color: var(--ink2); font-size: 13px; font-weight: 600; white-space: nowrap; }
 .seg button:hover { color: var(--ink); }
 .seg button[aria-pressed="true"] { background: var(--surface); color: var(--accent); box-shadow: 0 1px 3px var(--shadow); }
+#planes button[aria-pressed="true"] { background: var(--accent); color: var(--surface); }
+.meet { margin: 6px 0 10px; }
+.meet header { display: flex; align-items: center; gap: 6px; font-weight: 700; cursor: pointer; }
+.meet header small { color: var(--muted); font-weight: 400; margin-left: auto; }
+.meet p { margin: 2px 0 4px; color: var(--muted); font-size: 12.5px; }
+.awaynote { background: var(--accent-soft); border-radius: 8px; padding: 8px 10px; margin: 8px 0; font-size: 13px; }
 .spacer { flex: 1; }
 .search { position: relative; }
 .search input { width: 220px; padding: 7px 10px 7px 30px; border-radius: 9px; border: 1px solid var(--line); background: var(--canvas); color: var(--ink); font: inherit; font-size: 13px; outline: none; }
@@ -268,6 +274,7 @@ ol.steps .was { display: block; font-size: 11.5px; color: var(--muted); text-dec
 <div class="app">
   <header>
     <div class="brand"><b id="brandT">Architecture map</b><span id="brandS"></span></div>
+    <div class="seg" id="planes" role="tablist" aria-label="Plane" hidden></div>
     <div class="seg" id="persp" role="tablist">
       <button data-p="structure" aria-pressed="true">Structure</button>
       <button data-p="data">Data flow</button>
@@ -326,6 +333,7 @@ ol.steps .was { display: block; font-size: 11.5px; color: var(--muted); text-dec
 'use strict';
 const LIVE = /*__LIVE__*/false;
 let D = /*__DATA__*/null;
+let FULL = null; // the whole data; D is the plane on screen (planeView) when the model is split into planes
 
 // ---------- small utils ----------
 const $ = (s) => document.querySelector(s);
@@ -406,7 +414,7 @@ function indexData(data) {
   // what the landing panel lists: the repos' containers, the domains that hold them, the boxes each flow crosses, and
   // the deployment edges (an infra repo's nodes that run a container, managed stores that back a store)
   const containerOf = (n) => (n.container ? n : n.anc.slice().reverse().find((a) => a.container) ?? null);
-  const containers = pre.filter((n) => n.container);
+  const containers = pre.filter((n) => n.container && !n.away);
   for (const f of flows) {
     const cs = new Set();
     for (const st of f.steps) for (const id of [st.source, st.target]) { const n = byId.get(id); const c = n && containerOf(n); if (c) cs.add(c); }
@@ -424,7 +432,24 @@ function indexData(data) {
   }
   domains.sort((a, b) => (b.group?.anc.some(isSystem) ?? false) - (a.group?.anc.some(isSystem) ?? false));
   const deploy = edges.filter((e) => e.layer === 'rel' && e.deploy);
-  return {byId, root, pre, edges, flows, levels, diff, font: data.font, contracts: data.contracts, containers, containerOf, domains, deploy};
+  // planes: where this plane meets the others. Each box of another plane that shows here (its outermost non-frame box:
+  // a repo's container, an external), with the cross relations that reach it and the boxes of this plane they reach
+  const meet = new Map();
+  const outer = (n) => [...n.anc, n].find((a) => a.away && !isFrame(a)) ?? null;
+  const home = (n) => (n.away ? null : containerOf(n) ?? [...n.anc, n].find((a) => !isFrame(a)) ?? n);
+  for (const e of edges) {
+    if (!e.cross) continue;
+    const s = byId.get(e.source), t = byId.get(e.target);
+    const [a, h] = s.away ? [s, t] : [t, s];
+    const o = outer(a);
+    if (!o) continue;
+    if (!meet.has(o)) meet.set(o, {box: o, edges: [], homes: new Set()});
+    const m = meet.get(o);
+    m.edges.push(e);
+    const hc = home(h);
+    if (hc) m.homes.add(hc);
+  }
+  return {byId, root, pre, edges, flows, levels, diff, font: data.font, contracts: data.contracts, containers, containerOf, domains, deploy, meet: [...meet.values()].sort((a, b) => b.edges.length - a.edges.length)};
 }
 const N = (id) => M.byId.get(id);
 const isAnc = (a, b) => b.anc.includes(a);
@@ -742,6 +767,7 @@ function draw(now) {
     if (relevant && !relevant.has(n)) target = Math.min(target, 0.28);
     if (M.diff && S.hl && !focusOn && !M.diff.inChange.has(n)) target = Math.min(target, 0.34);
     if (n._ctx) target = Math.min(target, 0.8);
+    if (n.away) target = Math.min(target, focusOn && lit.has(n) ? 0.85 : 0.5); // another plane's box: context
     const d = target - n.fa;
     if (Math.abs(d) > 0.004) { n.fa += d * (reduceMotion ? 1 : 0.2); animating = true; } else n.fa = target;
   }
@@ -779,6 +805,8 @@ function draw(now) {
     // a bundle with no route of its own (its branch would cut through other boxes) draws as a faint curve until it matters
     B.curved = !L.route[B.key]?.pts;
     let a = edgeIn * (focusOn ? (litB.has(B) ? 1 : flow ? 0.12 : 0.07) : M.diff && S.hl ? (B.diff ? 1 : 0.16) : B.curved ? 0.2 : 0.9);
+    // a bundle to a box of another plane is context: faint until one of its ends is in focus or under the pointer
+    if ((B.a.away || B.b.away) && !litB.has(B)) a = Math.min(a, 0.3);
     if (hovB) a = Math.max(a, 0.9 * edgeIn);
     B.alpha = a;
     drawBundle(B, a, litB.has(B) || (S.hover?.type === 'bundle' && S.hover.key === B.key));
@@ -865,9 +893,11 @@ function drawFrame(n, r, a) {
   } else if (n.kind === 'group') {
     ctx.fillStyle = P.frame;
     ctx.fill();
-    ctx.strokeStyle = P.line;
+    ctx.strokeStyle = n.synthetic === 'plane' ? P.accent : P.line;
     ctx.lineWidth = 1.2;
+    if (n.synthetic === 'plane') ctx.setLineDash([8, 6]);
     ctx.stroke();
+    ctx.setLineDash([]);
   } else {
     ctx.fillStyle = P.surface;
     ctx.fill();
@@ -981,7 +1011,7 @@ function drawCard(n, r, a, occ, btns) {
   ctx.fill();
   ctx.strokeStyle = n.diff ? P.d[n.diff] : rgba(col, n.kind === 'group' ? 0.35 : 0.7);
   ctx.lineWidth = n.diff ? 2.4 : n.kind === 'group' ? 1.5 : 1.3;
-  if (n.kind === 'external' || n.diff === 'removed' || n._ctx) ctx.setLineDash([5, 4]);
+  if (n.kind === 'external' || n.diff === 'removed' || n._ctx || n.away) ctx.setLineDash([5, 4]);
   ctx.stroke();
   ctx.setLineDash([]);
   if (n.diff && n.diff !== 'removed') {
@@ -1806,13 +1836,22 @@ function nodePanel(n) {
   const conn = [...groups.entries()].sort((a, b) => b[1].length - a[1].length).map(([o, es]) =>
     `<div class="nb"><header data-go="${esc(o.id)}"><i class="sw" style="border-color:${P.kind[o.kind]}"></i>${esc(o.title)}<small>${es.length}</small></header>${es.map((e) => relHtml(e, n)).join('')}</div>`).join('');
   const entityLinks = n.kind === 'entity' ? '' : '';
+  // planes: a box of another plane shows here only where it meets this one; a box of this plane lists where it meets the others
+  const awayNote = n.away ? `<div class="awaynote">This box is in <b>${esc(planeTitle(n.away))}</b>. Here it shows only where it meets ${esc(plane().title)}. <a href="#" data-plane="${esc(n.away)}" data-then="${esc(n.id)}">Open it in ${esc(planeTitle(n.away))}</a></div>` : '';
+  const meets = !n.away && plane() ? M.edges.filter((e) => e.cross && (inSub(n, N(e.source)) || inSub(n, N(e.target)))) : [];
+  const meetHtml = meets.length ? (() => {
+    const by = new Map();
+    for (const e of meets) { const o = N(inSub(n, N(e.source)) ? e.target : e.source); const k = [...o.anc, o].find((a) => a.away && !isFrame(a)) ?? o; by.set(k, [...(by.get(k) ?? []), e]); }
+    return `<h3>Where it meets ${esc(otherPlanes())} · ${meets.length}</h3>${[...by.entries()].sort((a, b) => b[1].length - a[1].length).map(([o, es]) =>
+      `<div class="meet"><header data-go="${esc(o.id)}">${kindDot(o)}${esc(o.title)}<small>${es.length}</small></header>${es.slice(0, 8).map((e) => `<p>${esc(N(e.source).title)} → ${esc(N(e.target).title)}: ${esc(e.title || e.kind)} <span class="m">(${esc(e.deploy || e.kind)})</span></p>`).join('')}${es.length > 8 ? `<p>+${es.length - 8} more</p>` : ''}</div>`).join('')}`;
+  })() : '';
   const ch = M.diff && changeOf(n);
   const dpart = !M.diff ? '' : n.diff
     ? `${n.diff === 'changed' ? fieldsHtml(n.dfields) : ''}${ch ? `<div class="files">${changeLinks(ch)}</div>` : ''}`
     : n.ddTotal ? `<p class="d" style="color:var(--muted);font-size:12.5px">Inside: ${['added', 'changed', 'removed'].filter((k) => n.dd[k]).map((k) => `<span class="op ${k}">${OP_SYM[k]}${n.dd[k]}</span>`).join(' ')}</p>` : '';
   return `${M.diff ? '<a href="#" class="back" data-act="changes">← All changes</a>' : `<a href="#" class="back" data-act="home">← ${S.persp === 'deploy' ? 'Deployment' : 'Overview'}</a>`}<div class="kicker"><i style="background:${col}"></i>${esc(KIND_LABEL[n.kind] || n.kind)}</div>${crumbs(n)}<h2>${esc(n.title)}${n.diff ? `<span class="pill ${n.diff}">${OP_WORD[n.diff]}</span>` : ''}</h2>
-    ${n.description ? `<p>${esc(n.description)}</p>` : ''}${dpart}${facts.length ? `<dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>` : ''}
-    ${acts}${inner}<h3>Connections${S.persp !== 'structure' ? ` · ${esc(perspName())}` : ''}${perspAll().some((e) => S.hideKinds.has(ekind(e))) ? ' · filtered' : ''}</h3>${conn || '<p>None in this perspective.</p>'}${entityLinks}`;
+    ${awayNote}${n.description ? `<p>${esc(n.description)}</p>` : ''}${dpart}${facts.length ? `<dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>` : ''}
+    ${acts}${meetHtml}${inner}<h3>Connections${S.persp !== 'structure' ? ` · ${esc(perspName())}` : ''}${perspAll().some((e) => S.hideKinds.has(ekind(e))) ? ' · filtered' : ''}</h3>${conn || '<p>None in this perspective.</p>'}${entityLinks}`;
 }
 const EDGE_HELP = {call: 'a request to another service or an external API', uses: 'in-process use, or an external product through its SDK', data: 'reads and writes a data store',
   enqueue: 'puts work on a job or a queue', publish: 'emits events on a channel', subscribe: 'listens on a channel', webhook: 'HTTP callbacks the source pushes',
@@ -1869,15 +1908,21 @@ function overviewPanel() {
     topFlows.length ? `<li><b>Follow a use case</b> step by step across the services:<div class="rows">${topFlows.map(flowBtn).join('')}</div></li>` : '',
     big.length ? `<li><b>The biggest services</b>, a good place to dig in:<div class="chips">${big.map((c) => goChip(c, `<small>${c.total}</small>`)).join('')}</div></li>` : '',
     M.deploy.length ? `<li><b>Where it runs:</b> the <a href="#" data-persp="deploy">deployment perspective</a> shows the infrastructure that runs each service.</li>` : '',
+    plane() && M.meet.length ? `<li><b>Where it meets ${esc(otherPlanes())}:</b> the dashed region on the map, closed at first, holds the parts of ${esc(otherPlanes())} that touch this map; the list below says which. <a href="#" data-plane="${esc(M.meet[0].box.away)}">Switch to ${esc(otherPlanes())}</a> for all of it.</li>` : '',
     `<li><kbd>/</kbd> finds any box, store or table by name.</li>`,
   ].join('');
   const domainCards = domains.map((d) => `<div class="dom"><header data-go="${esc(d.group.id)}">${esc(d.group.title)}<small>${d.containers.length}</small></header>${d.group.description ? `<p>${esc(d.group.description)}</p>` : ''}<div class="chips">${d.containers.map((c) => goChip(c)).join('')}</div></div>`).join('');
-  const around = M.root.children.map(N).flatMap((n) => (isSystem(n) ? [] : [n])).filter((n) => !M.domains.some((d) => d.group === n));
-  return `${landingTabs()}<div class="kicker">${esc(perspName())}</div><h2>${esc(name)}${D.name ? ', the whole system' : ''}</h2>
-    <p class="lead">${apps.length} services and apps${domains.length ? ` in ${domains.length} domains` : ''}, ${C.length} repos, ${ext} external systems${M.flows.length ? ` and ${M.flows.length} use cases` : ''}${D.source ? `, from ${esc(D.source)}` : ''}.${persp ? ` <span class="m">${esc(persp)}</span>` : ''}</p>
+  const around = M.root.children.map(N).flatMap((n) => (isSystem(n) || n.synthetic === 'plane' ? [] : [n])).filter((n) => !M.domains.some((d) => d.group === n));
+  const pl = plane();
+  const head = pl ? `<div class="kicker">${esc(pl.title)} · ${esc(perspName())}</div><h2>${esc(name)}: ${esc(pl.title.toLowerCase())}</h2><p>${esc(pl.description)}</p>`
+    : `<div class="kicker">${esc(perspName())}</div><h2>${esc(name)}${D.name ? ', the whole system' : ''}</h2>`;
+  const ext2 = M.pre.filter((n) => n.kind === 'external' && !n.away).length;
+  return `${landingTabs()}${head}
+    <p class="lead">${apps.length} services and apps${domains.length ? ` in ${domains.length} domains` : ''}, ${C.length} repos, ${pl ? ext2 : ext} external systems${M.flows.length ? ` and ${M.flows.length} use cases` : ''}${D.source ? `, from ${esc(D.source)}` : ''}.${persp ? ` <span class="m">${esc(persp)}</span>` : ''}</p>
     <h3>Start here</h3><ul class="help start">${start}</ul>
     ${domainCards ? `<h3>Domains</h3>${domainCards}` : ''}
     ${around.length ? `<h3>Around it</h3><div class="chips">${around.map((n) => goChip(n, `<small>${n.total}</small>`)).join('')}</div>` : ''}
+    ${meetPanel()}
     <details class="more"><summary>How to read the map</summary><ul class="help">
       <li><b>Click a box</b> to open it in place: its neighbours make room. <b>−</b> on an open box closes it. Every closed box of a level has the same size; the summary says how much it holds.</li>
       <li><b>Show</b> (top left) opens the map to a depth: domains, services, or every service open. The <b>outline</b> below it lists what is open; click a row to fly there, its arrow to open it.</li>
@@ -1891,6 +1936,40 @@ function overviewPanel() {
     <h3>Edges</h3><ul class="help">${EDGE_KINDS.filter(([k]) => M.edges.some((e) => ekind(e) === k)).map(([k, label]) => `<li><b>${esc(label)}</b>: ${esc(EDGE_HELP[k])}</li>`).join('')}<li>A faint curve is a bundle that would cut through other boxes; it shows in full when you point at or select one of its ends.</li></ul>
     <h3>Source</h3><p>${M.pre.length - 1} boxes and ${M.edges.length} relations from ${D.sourceFiles.length} source files.</p><div class="chips files">${D.sourceFiles.map((f) => `<code>${esc(f.file)}</code>`).join(' ')}</div></details>`;
 }
+// ---------- planes ----------
+const plane = () => (D?.plane && D.planes ? D.planes.find((p) => p.id === D.plane) : null);
+const planeTitle = (id) => D.planes?.find((p) => p.id === id)?.title ?? id;
+const otherPlanes = () => (D.planes ?? []).filter((p) => p.id !== D.plane).map((p) => p.title).join(' and ');
+// the landing's list of where this plane meets the others: each box of another plane, how many relations reach it and
+// which boxes of this plane they reach
+function meetPanel() {
+  if (!plane() || !M.meet.length) return '';
+  const rows = M.meet.map((m) => {
+    const homes = [...m.homes];
+    return `<div class="meet"><header data-go="${esc(m.box.id)}">${kindDot(m.box)}${esc(m.box.title)}<small>${m.edges.length} relations · ${homes.length} here</small></header>${m.box.description ? `<p>${esc(m.box.description.split(/(?<=\.)\s/)[0])}</p>` : ''}<div class="chips">${homes.slice(0, 10).map((h) => goChip(h)).join('')}${homes.length > 10 ? `<span class="chip">+${homes.length - 10}</span>` : ''}</div></div>`;
+  }).join('');
+  return `<h3>Where it meets ${esc(otherPlanes())}</h3><p class="m">Relations with one end on this map and the other in ${esc(otherPlanes())}. They show from both sides.</p>${rows}`;
+}
+function setPlane(p, {then = null} = {}) {
+  if (!FULL?.planes || D.plane === p) { if (then && N(then)) { select({type: 'node', id: then}); focusNode(N(then), {open: false}); } return; }
+  stopPlay();
+  S.plane = p;
+  store.set('archmap-plane', p);
+  S.sel = null; S.hover = null; S.drill = null; S.preDeploy = null; S.flowId = null; S.step = 0; S.tab = 'overview';
+  S.persp = 'structure';
+  document.querySelectorAll('#persp button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.p === 'structure')));
+  renderCrumbs();
+  load(planeView(FULL, p));
+  buildEdgeCard();
+  if (then && N(then)) { select({type: 'node', id: then}); focusNode(N(then)); }
+}
+function buildPlanes() {
+  const box = $('#planes');
+  box.hidden = !FULL?.planes;
+  if (!FULL?.planes) return;
+  box.innerHTML = FULL.planes.map((p) => `<button data-plane="${esc(p.id)}" aria-pressed="${p.id === D.plane}" title="${esc(p.description)}">${esc(p.title)}</button>`).join('');
+}
+$('#planes').addEventListener('click', (e) => { const b = e.target.closest('[data-plane]'); if (b) setPlane(b.dataset.plane); });
 // every repo's container, by domain: what it is, how much it holds, the use cases it is in, where it runs
 function servicesIndex() {
   const flowsOf = (c) => M.flows.filter((f) => f.crosses.includes(c)).length;
@@ -2077,6 +2156,8 @@ panel.addEventListener('click', (e) => {
   if (tab) { S.tab = tab.dataset.tab; store.set('archmap-tab', S.tab); renderPanel(); return; }
   const pl = e.target.closest('[data-persp]');
   if (pl) { e.preventDefault(); setPersp(pl.dataset.persp); return; }
+  const pn = e.target.closest('[data-plane]');
+  if (pn) { e.preventDefault(); setPlane(pn.dataset.plane, {then: pn.dataset.then || null}); return; }
   const chg = e.target.closest('[data-chg]');
   if (chg) { e.preventDefault(); goChange(Number(chg.dataset.chg)); return; }
   if (e.target.closest('[data-act="changes"]')) { e.preventDefault(); select(null); fitChange(); return; }
@@ -2179,17 +2260,19 @@ function load(data, {keepView = false} = {}) {
     $('#pdeploy').hidden = !M.deploy.length;
     S.open = defaultOpen(M.byId, M.edges);
     const seed = data.seed && data.seed.key === stateKey({open: S.open, drill: null}) ? prep(data.seed) : null;
-    const repos = M.pre.filter((n) => n.container).length;
+    const repos = M.containers.length;
     $('#brandT').textContent = D.name ? `${D.name} architecture` : 'Architecture map';
     $('#brandS').textContent = `${repos} repos · ${M.pre.length - 1} boxes · ${M.edges.filter((e) => e.layer === 'rel').length} relations${D.source ? ` · ${D.source}` : ''}`;
+    buildPlanes();
     if (M.diff) {
       $('#brandT').textContent = 'Architecture diff';
       $('#brandS').textContent = `${D.diff.title}${D.source ? ` · ${D.source}` : ''}`;
       S.flowId = (M.flows.find((f) => f.diff === 'added' || f.diff === 'changed') ?? M.flows[0])?.id ?? null;
     }
     const cam = () => (M.diff ? changeT() : firstT());
-    // build- and CI-time edges are off at first: the map is about the running system (one click on the left shows them)
-    if (!M.diff) S.hideKinds = new Set(['devtime']);
+    // build- and CI-time edges are off at first: the map is about the running system (one click on the left shows them).
+    // A map in planes keeps them: they belong to a plane of their own, and the ones that show elsewhere are where it meets it
+    S.hideKinds = !M.diff && !D.planes ? new Set(['devtime']) : new Set();
     if (seed) { memo.dirs = new Map(Object.entries(seed.dirs ?? {})); cache.set(seed.key, seed); apply(seed, {camera: cam}); }
     else relayout({camera: cam});
   }
@@ -2210,10 +2293,17 @@ function connectLive() {
   es.onopen = () => live.classList.add('on');
   es.onerror = () => live.classList.remove('on');
   es.addEventListener('status', (ev) => showErrors(JSON.parse(ev.data)));
-  es.addEventListener('model', (ev) => { const m = JSON.parse(ev.data); showErrors(m); load(m.data, {keepView: !!M}); });
+  es.addEventListener('model', (ev) => { const m = JSON.parse(ev.data); showErrors(m); FULL = m.data; load(view(), {keepView: !!M}); });
   es.addEventListener('reload', () => location.reload());
 }
 
+// the data on screen: one plane of a model in planes (the stored one, else the first; ?plane=<id> wins), else all of it
+function view() {
+  if (!FULL.planes || FULL.diff) return FULL;
+  const want = S.plane ?? new URLSearchParams(location.search).get('plane') ?? store.get('archmap-plane');
+  S.plane = FULL.planes.some((p) => p.id === want) ? want : FULL.planes[0].id;
+  return planeView(FULL, S.plane);
+}
 readPalette();
 resize();
 S.auto = store.get('archmap-auto') !== '0';
@@ -2227,7 +2317,7 @@ $('#autobox').checked = S.auto;
     try { D = await (await fetch('data.json', {cache: 'no-store'})).json(); }
     catch (e) { $('#loading').textContent = `Could not load data.json (${e.message}). Open a built page (its data is inlined), or serve the page next to its data.json.`; }
   }
-  if (D) load(D);
+  if (D) { FULL = D; load(view()); }
   if (LIVE) connectLive();
 })();
 // test hook: lets the screenshot script drive the camera and state
@@ -2236,7 +2326,7 @@ window.__map = {S, get T() { return T; }, get L() { return L; }, setK(k, cx, cy)
   zoomTo(k, cx, cy) { this.setK(k, cx, cy); autoLOD(); }, idle, rectOf: (id) => rectOf(N(id)),
   select: (id) => select(id ? {type: 'node', id} : null), setPersp, goStep, focusNode: (id, o) => focusNode(N(id), o), get frame() { return frame; }, get M() { return M; }, levels: () => M.levels,
   setLevel, open: (id) => toggle(N(id), true), close: (id) => toggle(N(id), false), drill: (id) => drill(N(id)), undrill,
-  goChange, fitChange, changeRect: () => M.diff && changeRect(), setHl: (v) => { S.hl = v; kick(); }};
+  goChange, fitChange, changeRect: () => M.diff && changeRect(), setHl: (v) => { S.hl = v; kick(); }, setPlane: (p, o) => setPlane(p, o), get D() { return D; }};
 </script>
 </body>
 </html>
