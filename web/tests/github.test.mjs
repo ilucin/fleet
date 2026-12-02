@@ -2,7 +2,7 @@
 // replies in its threads, mentions) and which are only context or nothing (pushes, bots, its own
 // comments), the bridge (a review request from an allowed login starts one linked session, once;
 // others start none; a merge ends the link; an idle session sleeps and the next event resumes it)
-// and the config. GitHub, the sessions and the fleet CLI are fakes.
+// and the config; a sweep (search) starts what a lost notification would have, once. GitHub, the sessions and the fleet CLI are fakes.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,6 +19,7 @@ import {
   parseHttp,
   parsePrUrl,
   prFromGraphql,
+  searchPr,
   wakes,
 } from '../lib/github.mjs';
 
@@ -38,6 +39,7 @@ function fakePr(number, { state = 'OPEN', requested = false } = {}) {
     title: `PR ${number}`,
     head: 'a'.repeat(40),
     requested,
+    updatedAt: '2026-01-01T00:00:00Z', // what search shows; bump it on a change
     requests: [], // { id, at, actor }
     comments: [], // { id, body, at, author }
     reviews: [], // { id, body, at, author, state }
@@ -80,6 +82,7 @@ function fakeGithub() {
   let lastModified = 'Mon, 01 Jan 2026 00:00:00 GMT';
   const calls = [];
   const reactions = [];
+  const searches = [];
   let n = 0;
   const gh = async (args) => {
     calls.push(args);
@@ -90,6 +93,13 @@ function fakeGithub() {
       const pr = prs.get(num);
       if (!pr) return { stdout: JSON.stringify({ data: { repository: { pullRequest: null } } }) };
       return { stdout: JSON.stringify(pr.gql()) };
+    }
+    if (args[1] === '-X' && args[3] === 'search/issues') {
+      searches.push(args.find((a) => a.startsWith('q=')));
+      const items = [...prs.values()]
+        .filter((p) => p.state === 'OPEN' && p.requested)
+        .map((p) => ({ number: p.number, pull_request: {}, repository_url: `https://api.github.com/repos/${REPO}`, updated_at: p.updatedAt }));
+      return { stdout: JSON.stringify({ total_count: items.length, items }) };
     }
     if (args.includes('notifications')) {
       const since = args.find((a) => a.startsWith('If-Modified-Since: '));
@@ -110,6 +120,7 @@ function fakeGithub() {
     gh,
     calls,
     reactions,
+    searches,
     prs,
     pr(number, opts) {
       const pr = fakePr(number, opts);
@@ -573,4 +584,95 @@ test('GitHub comment bodies reach the prompt without control characters, escapes
   const text = eventsPrompt({ id: 'gl-abcdef', repo: REPO, number: 1, url: 'u', head: 'a'.repeat(40) }, events, { head: 'a'.repeat(40), title: 'T\x1b]0;x\x07' });
   assert.doesNotMatch(text, /[\x00-\x08\x0b-\x1f\x7f-\x9f]|\[20[01]~/);
   assert.match(text, /look\n {4}!touch \/tmp\/pwned/);
+});
+
+test('searchPr: pull requests only, repo from the repository url', () => {
+  assert.deepEqual(searchPr({ number: 3, pull_request: {}, repository_url: 'https://api.github.com/repos/o/r', updated_at: 'x' }), { repo: 'o/r', number: 3, updatedAt: 'x' });
+  assert.equal(searchPr({ number: 3, repository_url: 'https://api.github.com/repos/o/r' }), null);
+  assert.equal(searchPr({ number: 3, pull_request: {}, repository_url: 'nope' }), null);
+});
+
+const SWEEP = 10 * 60_000;
+
+test('a review request whose notification never comes is started by the sweep, once — the late notification and later sweeps start nothing', async () => {
+  const s = setup();
+  await s.bridge.tick(); // first run: `since` is now, the first sweep finds nothing
+  assert.equal(s.gh.searches.length, 1);
+  assert.match(s.gh.searches[0], /^q=is:pr is:open archived:false user-review-requested:mak$/);
+  const pr = s.gh.pr(20, { requested: true });
+  pr.requests.push({ id: 'R1', at: s.at(1000), actor: 'alex' });
+  await s.tick();
+  assert.equal(s.spawned.length, 0); // no notification, no sweep yet
+  s.advance(SWEEP);
+  await s.tick();
+  assert.equal(s.spawned.length, 1);
+  assert.equal(s.gh.searches.length, 2);
+  await s.tick();
+  assert.equal(s.sent.length, 1);
+  assert.match(s.sent[0].text, /@alex requested your review \(as @mak\) on acme\/app#20/);
+  assert.deepEqual((await s.bridge.status()).links[0].startedBy, { login: 'alex', at: pr.requests[0].at });
+  // The notification arrives late; the PR is still asked of the account at the next sweeps.
+  s.gh.notify(20, 'review_requested');
+  s.idle();
+  await s.tick();
+  s.advance(SWEEP);
+  await s.tick();
+  s.advance(SWEEP);
+  await s.tick();
+  assert.equal(s.spawned.length, 1);
+  assert.equal(s.sent.length, 1);
+  assert.equal((await s.bridge.status()).links.length, 1);
+  assert.equal(typeof (await s.bridge.status()).lastSweepAt, 'number');
+});
+
+test('the sweep starts nothing for a login not in spawn.from, a request from before the bridge ran, or a team request; an unchanged PR is not read again', async () => {
+  const s = setup();
+  const old = s.gh.pr(21, { requested: true });
+  old.requests.push({ id: 'R0', at: s.at(-3600_000), actor: 'alex' });
+  await s.bridge.tick();
+  const other = s.gh.pr(22, { requested: true });
+  other.requests.push({ id: 'R2', at: s.at(1000), actor: 'stranger' });
+  s.advance(SWEEP);
+  await s.tick();
+  assert.equal(s.spawned.length, 0);
+  const reads = s.gh.graphqlCalls();
+  s.advance(SWEEP);
+  await s.tick();
+  assert.equal(s.gh.graphqlCalls(), reads); // nothing changed on either
+  // A change on #22 is read again; a re-request by an allowed login then starts it.
+  other.requests.push({ id: 'R3', at: s.at(1000), actor: 'alex' });
+  other.updatedAt = '2026-01-01T01:00:00Z';
+  s.advance(SWEEP);
+  await s.tick();
+  assert.equal(s.spawned.length, 1);
+  assert.equal(s.spawned[0].name, 'review-app-22');
+});
+
+test('a request the sweep finds while the host is under heavy load is held, and starts once it recovers', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.busy(true);
+  s.gh.pr(23, { requested: true }).requests.push({ id: 'R1', at: s.at(1000), actor: 'alex' });
+  s.advance(SWEEP);
+  await s.tick();
+  assert.equal(s.spawned.length, 0);
+  assert.equal(s.bridge._state().held.length, 1);
+  s.advance(SWEEP);
+  await s.tick();
+  assert.equal(s.bridge._state().held.length, 1);
+  s.busy(false);
+  await s.tick();
+  assert.equal(s.spawned.length, 1);
+  assert.equal(s.bridge._state().held.length, 0);
+  s.advance(SWEEP);
+  await s.tick();
+  assert.equal(s.spawned.length, 1);
+});
+
+test('without github.spawn there is no sweep', async () => {
+  const s = setup({ spawnCfg: null });
+  await s.bridge.tick();
+  s.advance(SWEEP);
+  await s.tick();
+  assert.equal(s.gh.searches.length, 0);
 });
