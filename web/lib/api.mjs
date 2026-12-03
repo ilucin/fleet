@@ -3085,7 +3085,7 @@ export function createApi({
     if (next.memory.critical > next.memory.hot) throw new HttpError('memory.critical must be at most memory.hot', 400);
     for (const k of ['enterSeconds', 'criticalEnterSeconds', 'exitSeconds']) if (k in body) next[k] = pos(body[k], k, 3600);
     // 0 turns them off: no cap, never a busy session.
-    for (const [k, max] of [['maxBusy', 200], ['reliefBusySeconds', 3600]]) {
+    for (const [k, max] of [['maxBusy', 200], ['reliefBusySeconds', 3600], ['reliefMinMb', 65536]]) {
       if (!(k in body)) continue;
       if (!Number.isInteger(body[k]) || body[k] < 0 || body[k] > max) throw new HttpError(`${k} must be a whole number from 0 to ${max}`, 400);
       next[k] = body[k];

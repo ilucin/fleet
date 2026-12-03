@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { loadSettings } from '../lib/load.mjs';
-import { RELIEF_EVERY_MS, SLEPT_MAX_MS, createRelief, memoryBound, planRelief, planRestore } from '../lib/relief.mjs';
+import { RELIEF_EVERY_MS, RESTORE_EVERY_MS, SLEPT_MAX_MS, createRelief, memoryBound, planRelief, planRestore } from '../lib/relief.mjs';
 
 const S = loadSettings({ enabled: true });
 const crit = (sample, extra = {}) => ({ state: 'critical', level: 'critical', since: 0, sample, ...extra });
@@ -20,28 +20,46 @@ test('memoryBound: memory reasons, not CPU', () => {
   assert.equal(memoryBound({ freePct: 40, perCore: 6 }, S), false);
 });
 
-test('planRelief: idle first, heaviest first, as many as it takes to get back above hot', () => {
+test('planRelief: heaviest first (an idle one counts double), as many as it takes to get back above hot', () => {
   const sessions = [row('a', 'idle'), row('b', 'idle'), row('c', 'idle'), row('w', 'busy')];
-  // 16 GB, 3% free, hot at 10%: ~1.1 GB to free.
-  const r = planRelief({ verdict: crit(MEM), settings: S, sessions, use: use([['a', 300], ['b', 900], ['c', 400], ['w', 4000]]), totalMb: 16384 });
-  assert.equal(r.why, 'idle');
+  // 16 GB, 3% free, hot at 10%: ~1.1 GB to free. Busy ones not yet (critical since now).
+  const r = planRelief({ verdict: crit(MEM), settings: S, sessions, use: use([['a', 300], ['b', 900], ['c', 400], ['w', 4000]]), totalMb: 16384, now: 0 });
+  assert.equal(r.why, 'memory');
   assert.deepEqual(r.pick.map((p) => p.id), ['b', 'c']);
+});
+
+test('planRelief: a light session is never touched — it frees nothing', () => {
+  const sessions = [row('tiny', 'idle'), row('small', 'idle')];
+  const r = planRelief({ verdict: crit(MEM), settings: S, sessions, use: use([['tiny', 14], ['small', 72]]), totalMb: 16384, now: 0 });
+  assert.deepEqual(r.pick, []);
+  assert.match(r.why, /300 MB/);
+});
+
+test('planRelief: once busy ones may go, a heavy working one beats a light idle one; one busy per round', () => {
+  const sessions = [row('i', 'idle'), row('w1', 'busy'), row('w2', 'busy')];
+  const u = use([['i', 400], ['w1', 2500], ['w2', 1500]]);
+  const r = planRelief({ verdict: crit(MEM), settings: S, sessions, use: u, totalMb: 100_000, now: 180 * 1000 });
+  assert.deepEqual(r.pick.map((p) => p.id), ['w1', 'i'], 'w1 (2500) > i (400×2); then i, w2 waits for the next round');
+  const r2 = planRelief({ verdict: crit(MEM), settings: S, sessions, use: use([['i', 1400], ['w1', 2500]]), totalMb: 16384, now: 180 * 1000 });
+  assert.deepEqual(r2.pick.map((p) => p.id)[0], 'i', 'an idle one of about the same weight goes first');
 });
 
 test('planRelief: never the protected ones, nor one without a session id', () => {
   const sessions = [row('lead', 'idle'), row('pid-12', 'idle'), row('ok', 'idle')];
-  const r = planRelief({ verdict: crit(MEM), settings: S, sessions, use: use([['lead', 999], ['ok', 1]]), protect: (s) => s.session_id === 'lead', totalMb: 16384 });
+  const r = planRelief({ verdict: crit(MEM), settings: S, sessions, use: use([['lead', 999], ['pid-12', 999], ['ok', 500]]), protect: (s) => s.session_id === 'lead', totalMb: 16384 });
   assert.deepEqual(r.pick.map((p) => p.id), ['ok']);
 });
 
-test('planRelief: a busy session only after reliefBusySeconds with no idle one left; CPU skips idle', () => {
+test('planRelief: a busy session only after reliefBusySeconds; CPU: the busiest one, one per round', () => {
   const sessions = [row('w1', 'busy'), row('w2', 'busy'), row('q', 'waiting')];
   const u = use([['w1', 500, 90], ['w2', 3000, 10]]);
-  assert.equal(planRelief({ verdict: crit(MEM), settings: S, sessions, use: u, now: 60 * 1000 }).pick.length, 0, 'not yet');
+  const early = planRelief({ verdict: crit(MEM), settings: S, sessions, use: u, now: 60 * 1000 });
+  assert.equal(early.pick.length, 0, 'not yet');
+  assert.match(early.why, /working/);
   assert.deepEqual(planRelief({ verdict: crit(MEM), settings: S, sessions, use: u, now: 180 * 1000 }).pick.map((p) => p.id), ['w2'], 'memory: the heaviest');
   const cpu = { pressure: 'normal', freePct: 50, perCore: 6 };
   const withIdle = [...sessions, row('i', 'idle')];
-  assert.deepEqual(planRelief({ verdict: crit(cpu), settings: S, sessions: withIdle, use: u, now: 180 * 1000 }).pick.map((p) => p.id), ['w1'], 'CPU: the busiest, idle ones do not help');
+  assert.deepEqual(planRelief({ verdict: crit(cpu), settings: S, sessions: withIdle, use: [...u, { id: 'i', rssMb: 5000, cpu: 0 }], now: 180 * 1000 }).pick.map((p) => p.id), ['w1'], 'CPU: the busiest; an idle one uses none');
   assert.equal(planRelief({ verdict: crit(MEM), settings: { ...S, reliefBusySeconds: 0 }, sessions, use: u, now: 1e9 }).pick.length, 0, '0: never busy ones');
 });
 
@@ -68,7 +86,7 @@ test('createRelief: sleeps, keeps the record, paces itself, spares the operator,
   const r = createRelief({
     settings: () => S,
     listSessions: async () => sessions,
-    readUse: async () => ({ sessions: use([['op', 9000], ['bot', 9000], ['lead', 9000], ['ask', 9000], ['x', 700], ['y', 200]]) }),
+    readUse: async () => ({ sessions: use([['op', 9000], ['bot', 9000], ['lead', 9000], ['ask', 9000], ['x', 700], ['y', 400]]) }),
     sleepSession: async (s) => slept.push(s.session_id),
     residents: async () => new Set(['help-desk']),
     isOperator: (s) => s.session_id === 'op',
@@ -77,7 +95,7 @@ test('createRelief: sleeps, keeps the record, paces itself, spares the operator,
   });
   const out = await r.check(crit(MEM));
   assert.deepEqual(slept, ['x', 'y']);
-  assert.deepEqual(out.map((d) => [d.id, d.rssMb]), [['x', 700], ['y', 200]]);
+  assert.deepEqual(out.map((d) => [d.id, d.rssMb]), [['x', 700], ['y', 400]]);
   t += RELIEF_EVERY_MS - 1;
   assert.deepEqual(await r.check(crit(MEM)), [], 'paced');
   assert.equal(r.recent().length, 2);
@@ -85,33 +103,35 @@ test('createRelief: sleeps, keeps the record, paces itself, spares the operator,
   assert.equal(r.recent().length, 0, 'an hour later it is history');
 });
 
-test('planRestore: the oldest connected one; running again, too old or unconnected let go; unknown connections decide nothing', () => {
-  const slept = [{ id: 'a', at: 1000 }, { id: 'b', at: 2000 }, { id: 'c', at: 3000 }, { id: 'old', at: 0 }];
+test('planRestore: connected ones first, then the oldest; one that does not fit waits; running again or too old let go', () => {
+  const slept = [{ id: 'a', at: 1000 }, { id: 'b', at: 2000, mb: 900 }, { id: 'c', at: 3000, mb: 200 }, { id: 'd', at: 4000 }, { id: 'old', at: 0 }];
   const now = SLEPT_MAX_MS + 500;
-  const r = planRestore({ slept, sessions: [row('a', 'idle')], connected: new Set(['b', 'c', 'old']), now });
-  assert.equal(r.restore.id, 'b');
+  const r = planRestore({ slept, sessions: [row('a', 'idle')], connected: new Set(['c', 'old']), now });
+  assert.equal(r.restore.id, 'c');
   assert.deepEqual(r.drop.map((d) => [d.entry.id, d.why]), [['a', 'running again'], ['old', 'too old']]);
-  const none = planRestore({ slept: [{ id: 'x', at: now }], sessions: [], connected: new Set(), now });
-  assert.deepEqual([none.restore, none.drop.map((d) => d.why)], [null, ['no connection']]);
-  const unknown = planRestore({ slept: [{ id: 'x', at: now }], sessions: [], connected: null, now });
-  assert.deepEqual([unknown.restore, unknown.drop], [null, []]);
+  assert.equal(planRestore({ slept, sessions: [], connected: new Set(), now }).restore.id, 'a', 'no connection: the oldest');
+  assert.equal(planRestore({ slept, sessions: [], connected: null, now }).restore.id, 'a', 'connections unknown: the oldest');
+  assert.equal(planRestore({ slept: slept.slice(1, 3), sessions: [], connected: null, roomMb: 500, now }).restore.id, 'c', 'b (900 MB) does not fit yet');
+  assert.equal(planRestore({ slept: slept.slice(1, 2), sessions: [], connected: null, roomMb: 500, now }).restore, null);
 });
 
-test('createRelief: what it deactivated is kept on disk; once the host is ok, connected ones come back one per round', async (t) => {
+test('createRelief: kept on disk; once the host has stayed ok, all of it comes back one at a time, connected first', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-relief-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'relief.json');
   let tm = 1000;
-  let sessions = [row('slack', 'idle'), row('gh', 'idle'), row('plain', 'idle')];
+  let sessions = [row('plain', 'idle'), row('gh', 'idle'), row('slack', 'idle')];
   let busy = false;
   const restored = [];
+  const killed = [];
   const make = () =>
     createRelief({
       settings: () => S,
       file,
       listSessions: async () => sessions,
-      readUse: async () => ({ sessions: use([['slack', 900], ['gh', 800], ['plain', 700]]) }),
-      sleepSession: async (s) => {
+      readUse: async () => ({ sessions: [{ id: 'plain', rssMb: 900, cpu: 0, pids: [1, 2] }, ...use([['gh', 800], ['slack', 700]])] }),
+      sleepSession: async (s, pids) => {
+        killed.push(...pids);
         sessions = sessions.filter((x) => x !== s);
       },
       restoreSession: async (id) => {
@@ -126,34 +146,44 @@ test('createRelief: what it deactivated is kept on disk; once the host is ok, co
     });
   const r = make();
   assert.equal((await r.check(crit(MEM))).length, 3);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).slept.map((e) => e.id), ['slack', 'gh', 'plain']);
-  // Still hot (or critical, or only overridden): nothing comes back.
-  tm += RELIEF_EVERY_MS;
+  assert.deepEqual(killed, [1, 2], 'what a session left running goes with it');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).slept.map((e) => [e.id, e.mb]), [['plain', 900], ['gh', 800], ['slack', 700]]);
+  // Still hot (or critical, or only overridden, or ok but the latest sample is not): nothing comes back.
+  tm += RESTORE_EVERY_MS;
   assert.deepEqual(await r.recover({ state: 'hot', level: 'hot' }), []);
   assert.deepEqual(await r.recover({ state: 'ok', level: 'critical', override: { until: tm + 1, held: 'critical' } }), []);
+  assert.deepEqual(await r.recover({ state: 'ok', level: 'hot' }), []);
   assert.deepEqual(restored, []);
-  // A restart: the record survives. The host is ok again.
+  // A restart: the record survives. The host is ok again — and has to stay ok a while first.
   const again = make();
-  assert.deepEqual((await again.pending()).map((e) => e.id), ['slack', 'gh', 'plain']);
+  assert.deepEqual((await again.pending()).map((e) => e.id), ['plain', 'gh', 'slack']);
   const ok = { state: 'ok', level: 'ok' };
-  assert.deepEqual((await again.recover(ok)).map((e) => e.id), ['slack']);
-  assert.deepEqual((await again.pending()).map((e) => e.id), ['gh'], 'one per round; the unconnected one stays in Inactive');
+  assert.deepEqual(await again.recover(ok), [], 'just recovered: it waits');
+  tm += RESTORE_EVERY_MS;
+  assert.deepEqual((await again.recover(ok)).map((e) => e.id), ['gh'], 'connected first, oldest of them');
   assert.deepEqual(await again.recover(ok), [], 'paced');
   // Refused under heavy load: kept for the next ok round.
-  tm += RELIEF_EVERY_MS;
+  tm += RESTORE_EVERY_MS;
   busy = true;
   assert.deepEqual(await again.recover(ok), []);
-  assert.deepEqual((await again.pending()).map((e) => e.id), ['gh']);
   busy = false;
-  tm += RELIEF_EVERY_MS;
-  assert.deepEqual((await again.recover(ok)).map((e) => e.id), ['gh']);
-  assert.deepEqual(restored, ['slack', 'gh']);
+  tm += RESTORE_EVERY_MS;
+  assert.deepEqual((await again.recover(ok)).map((e) => e.id), ['slack']);
+  // Hot again in between: the wait starts over once it is ok.
+  await again.recover({ state: 'hot', level: 'hot' });
+  tm += 1000;
+  assert.deepEqual(await again.recover(ok), []);
+  tm += RESTORE_EVERY_MS;
+  assert.deepEqual((await again.recover(ok)).map((e) => e.id), ['plain'], 'then the unconnected one too');
+  assert.deepEqual(restored, ['gh', 'slack', 'plain']);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).slept, []);
+  // What it brought back is left alone for a while, even if the host goes critical again.
+  tm += RELIEF_EVERY_MS;
+  assert.deepEqual(await again.check(crit(MEM)), []);
 });
 
-test('createRelief: a bridge that cannot be asked decides nothing; one no longer dormant is let go', async () => {
+test('createRelief: one no longer dormant is let go; one that does not fit waits for room', async () => {
   let tm = 1000;
-  let conn = null;
   let sessions = [row('a', 'idle')];
   const tries = [];
   const r = createRelief({
@@ -167,19 +197,18 @@ test('createRelief: a bridge that cannot be asked decides nothing; one no longer
       tries.push(id);
       throw Object.assign(new Error('no dormant session matches'), { exitCode: 3 });
     },
-    connected: async () => conn,
-    totalMb: 100_000,
+    connected: async () => null,
+    totalMb: 16_384,
     now: () => tm,
   });
   await r.check(crit(MEM));
-  const ok = { state: 'ok', level: 'ok' };
-  tm += RELIEF_EVERY_MS;
-  assert.deepEqual(await r.recover(ok), []);
-  assert.deepEqual(tries, [], 'connections unknown: nothing restored, nothing dropped');
-  assert.equal((await r.pending()).length, 1);
-  conn = new Set(['a']);
-  tm += RELIEF_EVERY_MS;
-  assert.deepEqual(await r.recover(ok), []);
+  const ok = (freePct) => ({ state: 'ok', level: 'ok', sample: { freePct } });
+  await r.recover(ok(12));
+  tm += RESTORE_EVERY_MS;
+  assert.deepEqual(await r.recover(ok(12)), [], '2% over hot is ~330 MB: 900 MB does not fit');
+  assert.deepEqual(tries, []);
+  tm += RESTORE_EVERY_MS;
+  assert.deepEqual(await r.recover(ok(40)), []);
   assert.deepEqual(tries, ['a']);
-  assert.equal((await r.pending()).length, 0, 'not dormant any more (forgotten, resumed by hand): let go');
+  assert.equal((await r.pending()).length, 0, 'not dormant any more (resumed by hand): let go');
 });

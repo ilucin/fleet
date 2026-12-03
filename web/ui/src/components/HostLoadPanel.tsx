@@ -413,7 +413,7 @@ function SettingsForm({ view, onSaved }: { view: HostLoadView; onSaved: (v: Host
         <label className="flex items-center gap-2 text-sm">
           <span className="min-w-0 flex-1">
             Deactivate sessions while critical
-            <span className="block text-xs text-dimmer">Idle ones first, heaviest first, until it recovers; never the operator, a resident bot, a stack lead or one waiting on you. Resume them from Inactive.</span>
+            <span className="block text-xs text-dimmer">Heaviest first (with what they left running), an idle one before a working one of about the same weight, until it recovers; never the operator, a resident bot, a stack lead or one waiting on you. Once it has recovered they come back by themselves, one at a time.</span>
           </span>
           <Switch checked={form.relief !== false} onCheckedChange={(relief) => setForm({ ...form, relief })} />
         </label>
@@ -423,8 +423,17 @@ function SettingsForm({ view, onSaved }: { view: HostLoadView; onSaved: (v: Host
             'Working ones too after',
             form.reliefBusySeconds ?? view.defaults.reliefBusySeconds,
             (reliefBusySeconds) => setForm({ ...form, reliefBusySeconds: Math.round(reliefBusySeconds) }),
-            `seconds critical with no idle one left; one at a time, it loses its turn (default ${view.defaults.reliefBusySeconds}; 0: never)`,
+            `seconds critical; one per round, it loses its turn (default ${view.defaults.reliefBusySeconds}; 0: never)`,
             '30',
+          )
+        : null}
+      {view.defaults.reliefMinMb != null && form.relief !== false
+        ? field(
+            'Only sessions from',
+            form.reliefMinMb ?? view.defaults.reliefMinMb,
+            (reliefMinMb) => setForm({ ...form, reliefMinMb: Math.round(reliefMinMb) }),
+            `MB when memory is short: a lighter one frees nothing worth its context (default ${view.defaults.reliefMinMb}; 0: any)`,
+            '50',
           )
         : null}
       <label className="flex items-center gap-2 text-sm">

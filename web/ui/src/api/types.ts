@@ -314,8 +314,10 @@ export interface LoadSettings {
   maxBusy?: number
   /** While critical, deactivate sessions until it recovers. */
   relief?: boolean
-  /** …a busy one only after this long critical with no idle one left (0: never). */
+  /** …a busy one only after this long critical (0: never). */
   reliefBusySeconds?: number
+  /** …and, when memory is short, only one that uses at least this many MB (older servers: absent). */
+  reliefMinMb?: number
 }
 
 /** A session load relief deactivated (web/lib/relief.mjs). */

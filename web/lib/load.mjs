@@ -27,7 +27,7 @@ export const DEFAULTS = {
   /** How long a higher level must hold before the state goes up (critical: `criticalEnterSeconds`),
    * and a lower one before it comes down. */
   enterSeconds: 300,
-  criticalEnterSeconds: 60,
+  criticalEnterSeconds: 180,
   exitSeconds: 300,
   /** DM the owner when this host goes critical and when it recovers (the Slack bridge's server
    * sends them). Off for a second fleet on the same machine, so one machine alerts once. */
@@ -37,8 +37,11 @@ export const DEFAULTS = {
   maxBusy: 10,
   /** While critical, deactivate sessions until the host recovers (lib/relief.mjs). */
   relief: true,
-  /** …a busy one only once it has been critical this long and no idle one is left (0: never). */
+  /** …a busy one only once it has been critical this long (0: never). */
   reliefBusySeconds: 180,
+  /** …and only a session that uses at least this much memory (MB) when memory is what is short:
+   * a light one frees nothing worth its lost context. */
+  reliefMinMb: 300,
 };
 
 const rank = (l) => Math.max(0, LEVELS.indexOf(l));
@@ -60,6 +63,7 @@ export function loadSettings(raw) {
     maxBusy: whole(r.maxBusy, DEFAULTS.maxBusy),
     relief: r.relief !== false,
     reliefBusySeconds: whole(r.reliefBusySeconds, DEFAULTS.reliefBusySeconds),
+    reliefMinMb: whole(r.reliefMinMb, DEFAULTS.reliefMinMb),
   };
 }
 
@@ -316,31 +320,66 @@ export function createLoadMonitor({ settings: initial, self, file, run, sample =
   };
 }
 
-/** `ps -axo pid=,ppid=,rss=,pcpu=,comm=` → [{ pid, ppid, rssKb, cpu, comm }]. */
-export function parsePs(stdout) {
+/**
+ * `ps -axo pid=,ppid=,rss=,pcpu=,comm=` → [{ pid, ppid, rssKb, cpu, comm }]; with `{ pgid: true }`
+ * the format is `pid=,ppid=,pgid=,rss=,pcpu=,comm=` and each row carries `pgid` too.
+ */
+export function parsePs(stdout, { pgid = false } = {}) {
   const out = [];
+  const re = pgid ? /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(.+?)\s*$/ : /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(.+?)\s*$/;
   for (const line of String(stdout ?? '').split('\n')) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(.+?)\s*$/.exec(line);
-    if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), rssKb: Number(m[3]), cpu: Number(m[4]), comm: m[5] });
+    const m = re.exec(line);
+    if (!m) continue;
+    if (pgid) out.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), rssKb: Number(m[4]), cpu: Number(m[5]), comm: m[6] });
+    else out.push({ pid: Number(m[1]), ppid: Number(m[2]), rssKb: Number(m[3]), cpu: Number(m[4]), comm: m[5] });
   }
   return out;
 }
 
 /**
- * What uses this machine: each session's process tree summed (its agent and everything it runs),
- * heaviest first, and the heaviest other processes. `sessions`: this host's rows (`pid`).
+ * macOS `top -l 1 -stats pid,mem` → Map pid → footprint in KB. The footprint counts the memory the
+ * kernel compressed or swapped out, which RSS does not: an idle agent whose memory went to the
+ * compressor shows a few MB of RSS and still holds hundreds.
  */
-export function processUse(procs, sessions = [], { others = 8 } = {}) {
+export function parseTopMem(stdout) {
+  const out = new Map();
+  const unit = { B: 1 / 1024, K: 1, M: 1024, G: 1024 * 1024, T: 1024 * 1024 * 1024 };
+  let table = false;
+  for (const line of String(stdout ?? '').split('\n')) {
+    if (!table) {
+      table = /^\s*PID\s+MEM\b/.test(line);
+      continue;
+    }
+    const m = /^\s*(\d+)\s+([\d.]+)([BKMGT])[+-]?\s*$/.exec(line);
+    if (m) out.set(Number(m[1]), Math.round(Number(m[2]) * unit[m[3]]));
+  }
+  return out;
+}
+
+/**
+ * What uses this machine: each session's processes summed (its agent, everything it runs, and what
+ * it left running in the background: the rest of the agent's process group, which a `nohup` or a
+ * `&` keeps after its parent is gone), heaviest first, and the heaviest other processes.
+ * `sessions`: this host's rows (`pid`). `footprint`: Map pid → KB (parseTopMem); where it has a
+ * process, its footprint is the memory counted (`rssMb`), otherwise its RSS.
+ */
+export function processUse(procs, sessions = [], { others = 8, footprint = null } = {}) {
+  const memKb = (p) => footprint?.get(p.pid) ?? p.rssKb;
   const kids = new Map();
+  const groups = new Map();
   for (const p of procs) {
     if (!kids.has(p.ppid)) kids.set(p.ppid, []);
     kids.get(p.ppid).push(p);
+    if (p.pgid > 1) {
+      if (!groups.has(p.pgid)) groups.set(p.pgid, []);
+      groups.get(p.pgid).push(p);
+    }
   }
   const byPid = new Map(procs.map((p) => [p.pid, p]));
   const claimed = new Set();
-  const tree = (pid) => {
+  const tree = (roots) => {
     const all = [];
-    const stack = [pid];
+    const stack = [...roots];
     while (stack.length) {
       const x = stack.pop();
       const p = byPid.get(x);
@@ -352,34 +391,51 @@ export function processUse(procs, sessions = [], { others = 8 } = {}) {
     return all;
   };
   const mb = (kb) => Math.round(kb / 1024);
-  const rows = [];
+  const found = [];
+  // Every session's own tree first, so a group never takes what another session's tree holds.
   for (const s of sessions) {
     if (!Number.isInteger(s?.pid) || !byPid.has(s.pid)) continue;
-    const t = tree(s.pid);
-    rows.push({
-      id: s.session_id ?? null,
-      name: s.name || s.tmux_session || s.title || `pid ${s.pid}`,
-      status: s.status ?? null,
-      pid: s.pid,
-      processes: t.length,
-      rssMb: mb(t.reduce((a, p) => a + p.rssKb, 0)),
-      cpu: Math.round(t.reduce((a, p) => a + p.cpu, 0) * 10) / 10,
-    });
+    found.push({ s, t: tree([s.pid]) });
   }
+  // Then what its agent's group left behind (only a group the agent leads: never a shell's or a
+  // terminal's group that other sessions share).
+  for (const f of found) {
+    const g = byPid.get(f.s.pid)?.pgid;
+    if (!(g > 1) || g !== f.s.pid) continue;
+    f.t.push(...tree((groups.get(g) ?? []).map((p) => p.pid)));
+  }
+  const rows = found.map(({ s, t }) => ({
+    id: s.session_id ?? null,
+    name: s.name || s.tmux_session || s.title || `pid ${s.pid}`,
+    status: s.status ?? null,
+    pid: s.pid,
+    processes: t.length,
+    pids: t.map((p) => p.pid),
+    rssMb: mb(t.reduce((a, p) => a + memKb(p), 0)),
+    cpu: Math.round(t.reduce((a, p) => a + p.cpu, 0) * 10) / 10,
+  }));
   rows.sort((a, b) => b.rssMb - a.rssMb);
   const rest = procs
     .filter((p) => !claimed.has(p.pid))
-    .sort((a, b) => b.rssKb - a.rssKb)
+    .sort((a, b) => memKb(b) - memKb(a))
     .slice(0, others)
-    .map((p) => ({ pid: p.pid, name: path.basename(p.comm), rssMb: mb(p.rssKb), cpu: p.cpu }));
-  const total = procs.reduce((a, p) => a + p.rssKb, 0);
+    .map((p) => ({ pid: p.pid, name: path.basename(p.comm), rssMb: mb(memKb(p)), cpu: p.cpu }));
+  const total = procs.reduce((a, p) => a + memKb(p), 0);
   return { sessions: rows, others: rest, totalMb: mb(total), sessionsMb: rows.reduce((a, r) => a + r.rssMb, 0) };
 }
 
-/** Run `ps` here and break it down by session. */
-export async function readProcessUse({ run, sessions }) {
-  const { stdout } = await run('/bin/ps', ['-axo', 'pid=,ppid=,rss=,pcpu=,comm='], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
-  return processUse(parsePs(stdout), sessions);
+/** Run `ps` (and on macOS `top`, for the footprints) here and break it down by session. */
+export async function readProcessUse({ run, sessions, platform = process.platform }) {
+  const { stdout } = await run('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,rss=,pcpu=,comm='], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+  let footprint = null;
+  if (platform === 'darwin') {
+    try {
+      footprint = parseTopMem((await run('/usr/bin/top', ['-l', '1', '-stats', 'pid,mem'], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 })).stdout);
+    } catch {
+      footprint = null; // RSS then
+    }
+  }
+  return processUse(parsePs(stdout, { pgid: true }), sessions, { footprint });
 }
 
 /** A state from a peer or the file: null when absent, malformed or stale. */
@@ -446,7 +502,7 @@ export function createLoadAlerts({ hosts, fetchLoad, notify, file, now = Date.no
       const fresh = (st.relief ?? []).filter((d) => typeof d?.at === 'number' && d.at > (prev.reliefAt ?? 0));
       if (fresh.length) {
         try {
-          await notify(`:zzz: Fleet deactivated ${fresh.length === 1 ? 'a session' : `${fresh.length} sessions`} on *${host}* to bring it back from critical: ${named(fresh)}. Once it has recovered, the ones with a Slack, GitHub or Productive connection come back by themselves; resume the others from Inactive.`);
+          await notify(`:zzz: Fleet deactivated ${fresh.length === 1 ? 'a session' : `${fresh.length} sessions`} on *${host}* to bring it back from critical: ${named(fresh)}. Once it has recovered, ${fresh.length === 1 ? 'it comes' : 'they come'} back by themselves, one at a time.`);
           log(`[load] told the owner: relief on ${host} (${fresh.length})`);
           told[host] = { ...(told[host] ?? prev), reliefAt: Math.max(...fresh.map((d) => d.at)) };
           changed = true;

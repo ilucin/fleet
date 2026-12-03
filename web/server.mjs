@@ -427,15 +427,25 @@ const relief = createRelief({
   settings: () => loadMonitor.settings(),
   listSessions: () => fleet.localSessions({ force: true }),
   readUse: (sessions) => readProcessUse({ run, sessions }),
-  // As Deactivate does (api `sleep`): `fleet sleep`, and an iTerm session's tab closes.
-  sleepSession: async (s) => {
+  // As Deactivate does (api `sleep`): `fleet sleep`, and an iTerm session's tab closes. Then what
+  // the session left running (a dev server, a watcher, its process group) goes too: the memory
+  // relief came for is theirs as much as the agent's.
+  sleepSession: async (s, pids = []) => {
     await cli.sleep({ target: s.session_id });
     if (s.backend === 'iterm') await killer.closeTab?.(s).catch(() => {});
+    for (const pid of pids) {
+      if (pid === s.pid || pid <= 1 || pid === process.pid) continue;
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        // gone with its agent
+      }
+    }
     fleet.invalidate?.();
   },
   residents: async () => new Set((await cli.jobs()).filter((j) => j?.on?.slack).map((j) => j.name)),
   isOperator: (s) => operator.isOperator(s),
-  // Once the host recovers, what it deactivated that has a connection comes back.
+  // Once the host recovers, what it deactivated comes back, one at a time.
   file: path.join(fleetStateDir(process.env), 'relief.json'),
   restoreSession: async (id) => {
     try {

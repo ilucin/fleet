@@ -1,22 +1,35 @@
 // Load relief (docs/architecture.md → Host load → Relief): while this host is `critical`, the web
 // server deactivates sessions (`fleet sleep`: the agent ends, the session stays resumable from
-// Inactive) until it recovers, so a shed that runs out of memory comes back by itself instead of
-// freezing. Idle sessions go first, heaviest first; a busy one only once the host has been
-// critical for `reliefBusySeconds` and no idle one is left. Never: the voice operator, a resident
-// bot's session, a stack's lead, a session waiting on you, one without a session id.
+// Inactive; what it left running in the background goes too) until it recovers, so a shed that
+// runs out of memory comes back by itself instead of freezing. The heaviest go first — memory
+// (footprint, with what the kernel compressed) when memory is short, CPU when only the load is —
+// and a light one is never touched: it frees nothing worth its lost context. An idle one is
+// preferred to a working one of about the same weight; a working one only once the host has been
+// critical for `reliefBusySeconds`. Unhurried: a round, then RELIEF_EVERY_MS to see what it freed.
+// Never: the voice operator, a resident bot's session, a stack's lead, a session waiting on you,
+// one without a session id, one relief brought back in the last RESTORED_GRACE_MS.
 //
 // Restore (docs/architecture.md → Host load → Restore): what relief deactivated is kept in
-// `<fleet state>/relief.json` (a restart keeps it). Once the host is `ok` again, the ones with an
-// active connection (a Slack, GitHub or Productive link: someone may be waiting on them) are
-// restored, one per round, oldest first, while it stays ok; the others stay in Inactive.
+// `<fleet state>/relief.json` (a restart keeps it). Once the host is `ok` again, all of it comes
+// back, one at a time — the ones with an active connection (Slack, GitHub, Productive: someone may
+// be waiting) first, then the oldest — each only once the host has stayed ok for RESTORE_EVERY_MS
+// since the last and has room for it, and none while it is hot again.
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-/** At most one round per this long: a slept session's memory shows up in the next samples. */
-export const RELIEF_EVERY_MS = 30 * 1000;
+/** At most one round per this long: what a round freed shows in the samples only after a while. */
+export const RELIEF_EVERY_MS = 2 * 60 * 1000;
 /** At most this many sessions per round (memory: as many as it takes to get back to `hot`). */
-export const RELIEF_MAX_PER_ROUND = 5;
+export const RELIEF_MAX_PER_ROUND = 3;
+/** CPU-only critical: a session below this (% of one core) does not count as heavy. */
+export const RELIEF_MIN_CPU = 25;
+/** An idle session counts this much heavier than a working one of the same weight. */
+const IDLE_BONUS = 2;
+/** One relief brought back is left alone this long (no restore → critical → deactivate loop). */
+export const RESTORED_GRACE_MS = 15 * 60 * 1000;
+/** Once ok, one restore per this long at most: its memory shows before the next one comes. */
+export const RESTORE_EVERY_MS = 3 * 60 * 1000;
 /** Kept for the UI and the owner's DM. */
 const KEEP = 20;
 export const RECENT_MS = 60 * 60 * 1000;
@@ -25,7 +38,7 @@ export const SLEPT_MAX_MS = 7 * 24 * 60 * 60 * 1000;
 /** A restore that fails (not "under heavy load", not "not dormant") is tried this many times. */
 const RESTORE_TRIES = 3;
 
-/** Is the critical verdict about memory (sleeping idle sessions helps) or only CPU (it does not)? */
+/** Is the critical verdict about memory (deactivating heavy sessions frees it) or only CPU? */
 export function memoryBound(sample, s) {
   if (!sample) return false;
   if (sample.pressure === 'critical') return true;
@@ -38,59 +51,73 @@ export function memoryBound(sample, s) {
  * Which sessions to deactivate this round. Pure.
  *   verdict    the monitor's current() (state, since, level, sample, override)
  *   sessions   this host's rows (`list --json`)
- *   use        lib/load.mjs#processUse(...).sessions — rssMb / cpu per session id
+ *   use        lib/load.mjs#processUse(...).sessions — rssMb / cpu / pids per session id
  *   protect    (row) → true for a session never to touch
  *   totalMb    this machine's memory
- * → { pick: [{ id, name, status, rssMb, cpu, session }], why } (pick empty: nothing to do / nothing left)
+ * → { pick: [{ id, name, status, rssMb, cpu, pids, session }], why } (pick empty: nothing to do / nothing left)
  */
 export function planRelief({ verdict, settings: s, sessions = [], use = [], protect = () => false, totalMb = 0, now = Date.now() }) {
   if (!s?.enabled || !s.relief) return { pick: [], why: 'off' };
   if (!verdict || verdict.override || verdict.state !== 'critical' || verdict.level !== 'critical') return { pick: [], why: 'not critical' };
   const byId = new Map(use.map((u) => [u.id, u]));
+  const memory = memoryBound(verdict.sample, s);
+  const weight = (r) => (memory ? r.rssMb : r.cpu);
+  const min = memory ? (s.reliefMinMb ?? 0) : RELIEF_MIN_CPU;
+  const waited = now - (verdict.since ?? now);
+  const busyOk = s.reliefBusySeconds > 0 && waited >= s.reliefBusySeconds * 1000;
   const rows = sessions
     .filter((r) => typeof r?.session_id === 'string' && !r.session_id.startsWith('pid-') && !protect(r))
-    .map((r) => ({ id: r.session_id, name: r.name || r.title || r.tmux_session || r.session_id, status: r.status, rssMb: byId.get(r.session_id)?.rssMb ?? 0, cpu: byId.get(r.session_id)?.cpu ?? 0, session: r }));
-  const memory = memoryBound(verdict.sample, s);
-  if (memory) {
-    const idle = rows.filter((r) => r.status === 'idle').sort((a, b) => b.rssMb - a.rssMb);
-    if (idle.length) {
-      // Enough to get free memory back above the `hot` line (one at least, a few at most).
-      const free = verdict.sample?.freePct;
-      const needMb = free != null && totalMb > 0 ? ((s.memory.hot - free) / 100) * totalMb : 0;
-      const pick = [];
-      let freed = 0;
-      for (const r of idle) {
-        if (pick.length >= RELIEF_MAX_PER_ROUND || (pick.length && freed >= needMb)) break;
-        pick.push(r);
-        freed += r.rssMb;
-      }
-      return { pick, why: 'idle' };
-    }
+    .filter((r) => r.status === 'idle' || r.status === 'busy')
+    .map((r) => {
+      const u = byId.get(r.session_id);
+      return { id: r.session_id, name: r.name || r.title || r.tmux_session || r.session_id, status: r.status, rssMb: u?.rssMb ?? 0, cpu: u?.cpu ?? 0, pids: u?.pids ?? [], session: r };
+    })
+    .filter((r) => weight(r) >= min);
+  const candidates = rows
+    .filter((r) => r.status === 'idle' || busyOk)
+    .sort((a, b) => weight(b) * (b.status === 'idle' ? IDLE_BONUS : 1) - weight(a) * (a.status === 'idle' ? IDLE_BONUS : 1));
+  if (!candidates.length) {
+    if (rows.length) return { pick: [], why: 'only working sessions are heavy; they wait' };
+    return { pick: [], why: memory ? `no session uses ${min} MB or more` : `no session uses ${min}% CPU or more` };
   }
-  // A busy one only after a while, one per round: it loses the turn it is on.
-  const waited = now - (verdict.since ?? now);
-  if (!(s.reliefBusySeconds > 0) || waited < s.reliefBusySeconds * 1000) return { pick: [], why: memory ? 'no idle session; busy ones wait' : 'CPU; busy ones wait' };
-  const busy = rows.filter((r) => r.status === 'busy').sort((a, b) => (memory ? b.rssMb - a.rssMb : b.cpu - a.cpu));
-  return busy.length ? { pick: [busy[0]], why: 'busy' } : { pick: [], why: 'nothing left to deactivate' };
+  if (!memory) return { pick: [candidates[0]], why: 'CPU' };
+  // Enough to get free memory back above the `hot` line (one at least, a few at most); at most
+  // one working session per round, it loses the turn it was on.
+  const free = verdict.sample?.freePct;
+  const needMb = free != null && totalMb > 0 ? ((s.memory.hot - free) / 100) * totalMb : 0;
+  const pick = [];
+  let freed = 0;
+  let busy = 0;
+  for (const r of candidates) {
+    if (pick.length >= RELIEF_MAX_PER_ROUND || (pick.length && freed >= needMb)) break;
+    if (r.status === 'busy' && busy >= 1) continue;
+    if (r.status === 'busy') busy++;
+    pick.push(r);
+    freed += r.rssMb;
+  }
+  return { pick, why: 'memory' };
 }
 
 /**
  * Which deactivated session to restore now. Pure.
- *   slept      [{ id, at, … }] relief deactivated, oldest first
+ *   slept      [{ id, at, mb?, … }] relief deactivated, oldest first
  *   sessions   this host's rows now
- *   connected  Set of session ids with an active connection (null: unknown — wait)
+ *   connected  Set of session ids with an active connection (null: unknown — no one goes first)
+ *   roomMb     memory the host can give before it is hot again (null: unknown — no limit)
  * → { restore: entry | null, drop: [{ entry, why }] }
  */
-export function planRestore({ slept = [], sessions = [], connected = null, now = Date.now() }) {
+export function planRestore({ slept = [], sessions = [], connected = null, roomMb = null, now = Date.now() }) {
   const live = new Set(sessions.map((r) => r?.session_id).filter(Boolean));
   const drop = [];
-  let restore = null;
+  const keep = [];
   for (const e of slept) {
     if (live.has(e.id)) drop.push({ entry: e, why: 'running again' });
     else if (now - e.at > SLEPT_MAX_MS) drop.push({ entry: e, why: 'too old' });
-    else if (connected && !connected.has(e.id)) drop.push({ entry: e, why: 'no connection' });
-    else if (connected && !restore) restore = e;
+    else keep.push(e);
   }
+  const fits = (e) => roomMb == null || !(e.mb > 0) || e.mb <= roomMb;
+  const first = connected ? keep.filter((e) => connected.has(e.id)) : [];
+  const restore = first.find(fits) ?? keep.find((e) => !first.includes(e) && fits(e)) ?? null;
   return { restore, drop };
 }
 
@@ -99,18 +126,20 @@ export function planRestore({ slept = [], sessions = [], connected = null, now =
  *   settings      () → the `resources` settings (live)
  *   listSessions  async () → this host's rows, fresh (null when discovery failed)
  *   readUse       async (rows) → lib/load.mjs#processUse(...)
- *   sleepSession  async (row) → void (`fleet sleep`, and the iTerm tab)
+ *   sleepSession  async (row, pids) → void (`fleet sleep`, the iTerm tab, and what is left of `pids`)
  *   residents     async () → Set of resident bot names (`on.slack`); their sessions stay
  *   isOperator    (row) → true for the voice operator
  *   file          where what it deactivated is kept until restored (null: memory only)
  *   restoreSession async (id) → `fleet restore` report; throws with `overloaded` under heavy load,
  *                 `exitCode` 3 / `status` 404 when not dormant (null: nothing is restored)
  *   connected     async () → Set of this host's session ids with an active connection, or null
- *                 when a bridge cannot be asked (then nothing is decided this round)
+ *                 when a bridge cannot be asked (then they do not go first this round)
  */
 export function createRelief({ settings, listSessions, readUse, sleepSession, residents = async () => new Set(), isOperator = () => false, file = null, restoreSession = null, connected = async () => null, totalMb = Math.round(os.totalmem() / 1024 / 1024), now = Date.now, log = () => {} }) {
   let last = -Infinity;
   let lastRestore = -Infinity;
+  let okSince = null; // when the host was last seen going ok (a restore waits RESTORE_EVERY_MS after it)
+  const restoredAt = new Map(); // id → when relief brought it back (left alone RESTORED_GRACE_MS)
   let running = false;
   const done = [];
   let slept = null; // [{ id, name, at, tries? }], oldest first — loaded from `file` on first use
@@ -149,7 +178,8 @@ export function createRelief({ settings, listSessions, readUse, sleepSession, re
       const sessions = await listSessions();
       if (!sessions?.length) return [];
       const res = await residents().catch(() => new Set());
-      const protect = (r) => isOperator(r) || (r.origin?.job && res.has(r.origin.job)) || (r.stack?.lead && r.stack.lead === r.session_id) || r.status === 'waiting';
+      for (const [id, at] of restoredAt) if (now() - at >= RESTORED_GRACE_MS) restoredAt.delete(id);
+      const protect = (r) => isOperator(r) || (r.origin?.job && res.has(r.origin.job)) || (r.stack?.lead && r.stack.lead === r.session_id) || r.status === 'waiting' || restoredAt.has(r.session_id);
       const use = (await readUse(sessions).catch(() => null))?.sessions ?? [];
       const { pick, why } = planRelief({ verdict, settings: s, sessions, use, protect, totalMb, now: now() });
       if (!pick.length) {
@@ -161,12 +191,12 @@ export function createRelief({ settings, listSessions, readUse, sleepSession, re
       await loadSlept();
       for (const p of pick) {
         try {
-          await sleepSession(p.session);
+          await sleepSession(p.session, p.pids);
           const rec = { at: now(), id: p.id, name: p.name, status: p.status, rssMb: p.rssMb, cpu: p.cpu };
           done.push(rec);
           out.push(rec);
-          slept = [...slept.filter((e) => e.id !== p.id), { id: p.id, name: p.name, at: rec.at }];
-          log(`[load] relief: deactivated ${p.status} session "${p.name}" (${p.rssMb} MB, ${p.cpu}% CPU)`);
+          slept = [...slept.filter((e) => e.id !== p.id), { id: p.id, name: p.name, at: rec.at, mb: p.rssMb, status: p.status }];
+          log(`[load] relief: deactivated ${p.status} session "${p.name}" (${p.rssMb} MB, ${p.cpu}% CPU, ${p.pids.length || 1} process${p.pids.length === 1 ? '' : 'es'}; ${why})`);
         } catch (err) {
           log(`[load] relief: could not deactivate "${p.name}": ${err?.message ?? err}`);
         }
@@ -180,15 +210,22 @@ export function createRelief({ settings, listSessions, readUse, sleepSession, re
   }
 
   /**
-   * Once the host is `ok` again (not merely overridden): restore one deactivated session with an
-   * active connection per RELIEF_EVERY_MS — its memory shows in the next samples, and a host that
-   * goes hot again stops it. Resolves what it restored ([] or [entry]).
+   * Once the host is `ok` again (not merely overridden) and its latest sample is too: restore what
+   * relief deactivated, one at a time, each once the host has stayed ok RESTORE_EVERY_MS since it
+   * recovered or since the last one, and only one that fits in the memory it has before it is hot
+   * again. Connected ones first, then the oldest. Resolves what it restored ([] or [entry]).
    */
   async function recover(verdict) {
     const s = settings();
     const state = verdict?.override?.held ?? verdict?.state;
-    if (running || !restoreSession || (s?.enabled && state !== 'ok')) return [];
-    if (now() - lastRestore < RELIEF_EVERY_MS) return [];
+    const settled = !s?.enabled || (state === 'ok' && (verdict?.level ?? 'ok') === 'ok');
+    if (!settled) {
+      okSince = null;
+      return [];
+    }
+    if (okSince == null) okSince = now();
+    if (running || !restoreSession) return [];
+    if (now() - Math.max(okSince, lastRestore) < RESTORE_EVERY_MS) return [];
     await loadSlept();
     if (!slept.length) return [];
     running = true;
@@ -196,21 +233,25 @@ export function createRelief({ settings, listSessions, readUse, sleepSession, re
       const sessions = await listSessions();
       if (!sessions) return [];
       const conn = await connected().catch(() => null);
-      const { restore, drop } = planRestore({ slept, sessions, connected: conn, now: now() });
+      const free = verdict?.sample?.freePct;
+      const roomMb = s?.enabled && free != null && totalMb > 0 ? Math.max(0, ((free - s.memory.hot) / 100) * totalMb) : null;
+      const { restore, drop } = planRestore({ slept, sessions, connected: conn, roomMb, now: now() });
       for (const { entry, why } of drop) {
-        if (why === 'no connection') log(`[load] relief: "${entry.name ?? entry.id}" stays inactive (no connection) — resume it from Inactive`);
-        else if (why === 'too old') log(`[load] relief: "${entry.name ?? entry.id}" not restored, deactivated too long ago`);
+        if (why === 'too old') log(`[load] relief: "${entry.name ?? entry.id}" not restored, deactivated too long ago — resume it from Inactive`);
       }
       slept = slept.filter((e) => !drop.some((d) => d.entry === e));
       if (!restore) {
         if (drop.length) await saveSlept();
+        if (slept.length) log(`[load] relief: ${slept.length} deactivated session${slept.length === 1 ? '' : 's'} wait for room (${Math.round(roomMb ?? 0)} MB before hot)`);
+        lastRestore = now();
         return [];
       }
       lastRestore = now();
       try {
-        await restoreSession(restore.id);
+        await restoreSession(restore.id, restore);
         slept = slept.filter((e) => e !== restore);
-        log(`[load] relief: restored "${restore.name ?? restore.id}" (it has a connection), the host has recovered`);
+        restoredAt.set(restore.id, now());
+        log(`[load] relief: restored "${restore.name ?? restore.id}"${conn?.has(restore.id) ? ' (it has a connection)' : ''}, the host has recovered${slept.length ? ` — ${slept.length} to go` : ''}`);
         return [restore];
       } catch (err) {
         if (err?.overloaded) return []; // hot again: the next ok round

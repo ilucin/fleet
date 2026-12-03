@@ -199,7 +199,7 @@ server. Path: `$FLEET_CONFIG`, else `${XDG_CONFIG_HOME:-~/.config}/fleet/config.
 | `harnesses` | `{ codex: { command }, pi: { command } }`: how the [other harnesses](#other-harnesses) launch (default the bare name); plus, for `claude` / `codex` / `pi`, `model` and `effort`: the defaults a spawn uses when it picks none ([cli.md](cli.md#harnesses)). Read leniently |
 | `spawnDirs` | directories offered for new sessions, per host (`paths.<host>`); also edited from the web UI (Settings → Start directories, which writes it through `fleet config set`). They are also the spawn allow-list. An entry with `"hidden": true` stays on the allow-list (e.g. a dir only an app's [embedded panel](#embed-view) spawns in) but is not offered in the New session menu up front (its **+N hidden** button shows them); when a host has only hidden entries it offers Home, and the hidden dirs stay allowed. `fleet config show --resolved` lists them with `"hidden": true` |
 | `architectures` | [architecture maps](#architecture-maps) this host builds: `[{ id, name, repos: [path \| { path, remote }], central?, map?, diff?, timeoutMinutes? }]` — the checkouts it spans (their GitHub remotes match PRs to it), the folder its commands run in, and the commands that write its [model JSON](architecture-model.md) (`{out}`, `{prs}`). Read from the file on every request; edited in Settings → Architectures (`fleet config set architectures`) |
-| `resources` | `{ enabled, load: { hot, critical }, memory: { hot, critical }, psi: { hot, critical }, enterSeconds, criticalEnterSeconds, exitSeconds, alerts, maxBusy, relief, reliefBusySeconds }` (default off; 3 / 5 × cores (5-minute average), 10 / 5 % memory free (macOS), 10 / 10 % (PSI), 300 / 60 / 300 s, alerts on, cap 10 working sessions (0: none), relief on, busy sessions after 180 s (0: never)): the web server watches this machine's load and holds new sessions while it is under heavy load — see [Host load](#host-load). Settings → Host load stores only what differs from the defaults. Read at start |
+| `resources` | `{ enabled, load: { hot, critical }, memory: { hot, critical }, psi: { hot, critical }, enterSeconds, criticalEnterSeconds, exitSeconds, alerts, maxBusy, relief, reliefBusySeconds, reliefMinMb }` (default off; 3 / 5 × cores (5-minute average), 10 / 5 % memory free (macOS), 10 / 10 % (PSI), 300 / 180 / 300 s, alerts on, cap 10 working sessions (0: none), relief on, busy sessions after 180 s (0: never), only sessions from 300 MB when memory is short (0: any)): the web server watches this machine's load and holds new sessions while it is under heavy load — see [Host load](#host-load). Settings → Host load stores only what differs from the defaults. Read at start |
 | `usage` | `{ enabled, fallback: { claude, codex, pi }, limits: { session, weekly, paceMargin } }` (default off; `claude→codex`, `codex→claude`, `pi→claude`; 90 / 95 %, 15 points): a spawn whose subscription is at its limit starts on the fallback harness — see [Subscription fallback](#subscription-fallback). Read on every CLI run; the web server applies a Settings save at once |
 | `spawn` | `false`: this machine never runs agent sessions — an always-on server that only serves the web app and its single-home services (Slack and GitHub bridges, inbox, grouping). Read by the machine it is set on (its own config; CLI and web server, the server at start). It offers no spawn dirs (`/api/fleet`: `spawn: false`, `spawnDirs` and `hiddenSpawnDirs` both `[]`), every web route that would start an agent on it answers **403** `{ error: "<host> does not run agent sessions (config spawn: false)", noSpawn: true }` (`/spawn` — so the embed view, the Slack and GitHub bridges' spawns on it — `prs/spawn`, the PR notes handoff, `tasks/spawn`, `schedule`, `jobs/:name/run`, `dormant/restore` (a dry run still answers), a stack sibling here, `POST /api/operator`, which then moves on to the next of `web.operator.hosts`); `restore.onBoot` is skipped; the web UI does not offer it in New session or the other spawn entry points; the CLI's `spawn`, `handoff`, `stack spawn` (here; `--on` another host is fine), `pr spawn`, `task spawn`, `schedule add`, `bots run` and `restore <target> \| --all` refuse with that message, locally or via `-H` (the remote CLI reads its own config). tmux-only commands (`new`, `tmux …`) and the bridges themselves keep working. Default (absent, or any other value): `true`, spawning as usual |
 | `tui` | dashboard preferences: `rows` (`"1"`, `"2"`, `"auto"`), `mouse` |
@@ -1815,7 +1815,7 @@ sessions, because the load average sees a burst (a stack starting its siblings) 
   pressure `warn` alone counts for nothing: it is the kernel compressing memory, which a Mac
   running a VM and a dozen agents does all day.
 - **State, with hysteresis.** `ok` → `hot` once it has held for `enterSeconds` (5 min), → `critical`
-  once that has held for `criticalEnterSeconds` (1 min); back down once a lower level has held for
+  once that has held for `criticalEnterSeconds` (3 min); back down once a lower level has held for
   `exitSeconds` (5 min). The verdict goes to
   `<fleet state>/load.json` (`{ state, since, reasons, level, sample, working, cap, relief, updatedAt }`, 0600), on this
   host in `/api/fleet` (`load: { state, since, reasons, updatedAt }`) and at `GET /api/load`.
@@ -1840,26 +1840,41 @@ sessions, because the load average sees a burst (a stack starting its siblings) 
   from `load.json` like `hot`. An override lifts it too; `maxBusy: 0` turns it off.
 - **Relief.** While the host is `critical` and the latest sample still is (`relief`, default on),
   the server deactivates sessions (`fleet sleep`: the agent ends, the session waits under
-  Inactive to be resumed), one round at most every 30 s, until it is no longer critical.
-  Memory-bound (pressure critical, free memory or PSI `full` past critical): idle sessions,
-  heaviest first, as many as it takes to get free memory back above `memory.hot` (one at least,
-  five at most). A `busy` one — one per round, heaviest (memory) or busiest (CPU-only critical,
-  where idle ones would not help) — only once the host has been critical for
-  `reliefBusySeconds` (180) and no idle one is left; it loses the turn it was on. Never touched:
-  the voice operator, a resident bot's session (`on.slack`), a stack's lead, a session waiting
-  on you, one without a session id. Not during an override. What it did in the last hour is in
+  Inactive to be resumed, and what it left running goes with it — every process of its tree and of
+  the process group its agent leads, which a `nohup` or `&` keeps after its parent is gone), one
+  round at most every 2 min (what a round freed shows in the samples only after a while), until
+  it is no longer critical. A session's weight is its processes summed: on macOS their
+  **footprint** (`top -stats pid,mem`: with what the kernel compressed or swapped, which RSS
+  leaves out — an idle agent shows a few MB of RSS and holds hundreds), elsewhere RSS; CPU %.
+  - Memory-bound (pressure critical, free memory or PSI `full` past critical): the heaviest by
+    memory, as many as it takes to get free memory back above `memory.hot` (one at least, three
+    at most, a working one at most one per round); CPU-only critical: the busiest one per round.
+  - An idle session counts double: it goes before a working one of about the same weight, not
+    before a much heavier one. A working one (`busy`) only once the host has been critical for
+    `reliefBusySeconds` (180); it loses the turn it was on.
+  - A light one is never touched — below `reliefMinMb` (300 MB) when memory is short, below 25 %
+    CPU when the CPU is: it frees nothing worth its lost context.
+  - Never touched: the voice operator, a resident bot's session (`on.slack`), a stack's lead, a
+    session waiting on you, one without a session id, one relief brought back in the last 15 min.
+    Not during an override.
+
+  What it did in the last hour is in
   the verdict (`relief: [{ at, id, name, status, rssMb, cpu }]`), in the log, in Settings →
   Host load, and in one DM to the owner per round (the alerts below). What it deactivated is
-  also kept, until restored, in `<fleet state>/relief.json` (`{ slept: [{ id, name, at }] }`, 0600).
+  also kept, until restored, in `<fleet state>/relief.json` (`{ slept: [{ id, name, at, mb, status }] }`, 0600).
 - <a id="restore"></a>**Restore.** Nothing a connection brings in is lost while a host is hot or
   critical, nor after it recovers:
-  - *relief, undone*: once the host is `ok` again (an override does not count), the server
-    restores (`fleet restore <id>`) what relief deactivated that has an **active connection** — a
-    Slack, GitHub or Productive link to it, asked of the bridge that links this host's sessions
-    for each (`<kind>.bridges[<host>]`, else `<kind>.host`; a peer's `GET /api/{slack,github,productive}?local=1`;
-    one that does not answer: nothing is decided that round) — one per 30 s, oldest first,
-    and stops as soon as the host is hot again. The others stay in Inactive (logged), as does one
-    deactivated more than 7 days ago; one that is running again is dropped from the record.
+  - *relief, undone*: once the host is `ok` again and its latest sample is too (an override does
+    not count), the server restores (`fleet restore <id>`) **everything** relief deactivated, one
+    at a time: first the ones with an **active connection** — a Slack, GitHub or Productive link
+    to it, asked of the bridge that links this host's sessions for each (`<kind>.bridges[<host>]`,
+    else `<kind>.host`; a peer's `GET /api/{slack,github,productive}?local=1`; one that does not
+    answer: none go first that round) — then the oldest. Each waits until the host has stayed ok
+    for 3 min since it recovered or since the last restore, and only one that fits in the memory
+    the host has before it would be hot again (`memory.hot`, from the size it had when it was
+    deactivated) comes back; it stops as soon as the host is hot again, and starts the wait over
+    once it is ok. One deactivated more than 7 days ago stays in Inactive (logged); one that is
+    running again is dropped from the record.
   - *a message for an asleep session*: a link whose session its host no longer lists (relief,
     Deactivate, `keep`, a reboot) is woken by the next message for it: `fleet restore <id>`, else
     `--closed <id>`. A restore the host refuses because it is under heavy load (`overloaded`)

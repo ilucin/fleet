@@ -14,6 +14,7 @@ import {
   parseDarwin,
   parsePs,
   parsePsi,
+  parseTopMem,
   processUse,
   step,
 } from '../lib/load.mjs';
@@ -30,7 +31,7 @@ test('loadSettings: off by default, defaults for anything malformed', () => {
   assert.deepEqual(s.memory, { hot: 10, critical: 5 });
   assert.equal(s.exitSeconds, 300);
   assert.equal(s.enterSeconds, 300);
-  assert.equal(s.criticalEnterSeconds, 60);
+  assert.equal(s.criticalEnterSeconds, 180);
   assert.equal(s.alerts, true);
   assert.equal(loadSettings({ alerts: false }).alerts, false);
 });
@@ -234,6 +235,29 @@ test('processUse: a session counts its whole process tree; the rest are the heav
   );
   assert.deepEqual(u.others, [{ pid: 200, name: 'Browser', rssMb: 500, cpu: 1 }]);
   assert.equal(u.sessionsMb, 330);
+});
+
+test('processUse: footprints over RSS, and what the process group of the agent left behind', () => {
+  const ps = parsePs(
+    [
+      '  100    50   100  20480   1.0 claude',
+      '  101   100   100  10240   5.0 node',
+      '  400     1   100  30720  20.0 node',
+      '  500     1   500  40960   0.0 watchman',
+      '  600    60    60  10240   0.0 claude',
+      '  601     1    60  10240   0.0 stray',
+    ].join('\n'),
+    { pgid: true },
+  );
+  assert.equal(ps.length, 6);
+  const footprint = parseTopMem(['Processes: 6 total', '', 'PID    MEM  ', '100    1024M+', '101    512K', '400    1.5G', '500    2758M', 'junk'].join('\n'));
+  assert.deepEqual([...footprint], [[100, 1048576], [101, 512], [400, 1572864], [500, 2824192]]);
+  const u = processUse(ps, [{ session_id: 'a', name: 'a', pid: 100 }, { session_id: 'b', name: 'b', pid: 600 }], { footprint });
+  const a = u.sessions.find((s) => s.id === 'a');
+  assert.deepEqual([a.processes, a.pids.sort(), a.rssMb], [3, [100, 101, 400], 1024 + 1536 + 1], 'the orphaned node in its group counts');
+  const b = u.sessions.find((s) => s.id === 'b');
+  assert.deepEqual(b.pids, [600], 'a group the agent does not lead is not its own');
+  assert.deepEqual(u.others[0], { pid: 500, name: 'watchman', rssMb: 2758, cpu: 0 });
 });
 
 test('API: /api/hosts/<self>/load — view, PUT settings through config set (live), override, processes, restart', async () => {
