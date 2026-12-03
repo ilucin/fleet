@@ -10,14 +10,18 @@ import { toast } from 'sonner'
 import { ApiError, api } from '@/api/client'
 import { VoiceOverlay, type VoicePhase } from '@/components/VoiceOverlay'
 import { VoiceContext, type VoiceOwner, type VoiceRecorder, type VoiceState } from '@/hooks/useVoice'
-import { CONFIRM_MS, HEARTBEAT_MS, KEEP_UNRECOGNIZED_MS, emptyRecordingReason, formatElapsed, meterHeardNothing, micUnavailableReason, pickMimeType, staleTakes } from '@/lib/voice'
-import { NO_METER, openAudioContext, startMeter, type VoiceMeter } from '@/lib/voiceMeter'
+import { CONFIRM_MS, HEARTBEAT_MS, KEEP_UNRECOGNIZED_MS, TAIL_MS, emptyRecordingReason, formatElapsed, meterHeardNothing, micUnavailableReason, noAudio, pickMimeType, staleTakes } from '@/lib/voice'
+import { NO_METER, cueRecording, openAudioContext, startMeter, type VoiceMeter } from '@/lib/voiceMeter'
 import { voiceStore, type VoiceTake } from '@/lib/voiceStore'
 
 // A forgotten recording stops itself (well under the server's 25 MB at this bitrate).
 const MAX_RECORDING_MS = 10 * 60 * 1000
 const CHUNK_MS = 1000
 const BITRATE = 48000
+// The browser's noise suppression gates quiet word onsets and endings, which the transcription
+// model then misses; the model copes with background noise better. Echo cancellation stays
+// (spoken replies play while the mic is open) and so does gain control.
+const MIC_CONSTRAINTS: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: false, autoGainControl: true }
 
 function unavailableReason(): string | null {
   return micUnavailableReason({
@@ -71,6 +75,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
   const startToken = useRef(0)
   const inflight = useRef<AbortController | null>(null)
   const confirmTimer = useRef<number | undefined>(undefined)
+  const tailTimer = useRef<number | undefined>(undefined)
 
   const register = useCallback((owner: VoiceOwner) => {
     owners.current = [...owners.current.filter((o) => o !== owner), owner]
@@ -222,7 +227,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
 
       let media: MediaStream
       try {
-        media = await navigator.mediaDevices.getUserMedia({ audio: true })
+        media = await navigator.mediaDevices.getUserMedia({ audio: MIC_CONSTRAINTS })
       } catch (err) {
         void ctx?.close().catch(() => {})
         vlog('mic-failed', { label, error: micError(err) })
@@ -262,6 +267,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
       rec.onstart = () => {
         began = Date.now()
         vlog('recording', { label, mime: take.mimeType, openMs: began - take.startedAt, audioContext: ctx?.state ?? 'none' })
+        cueRecording(ctx)
         if (current.current?.take === take) setPhase({ kind: 'recording', startedAt: began, label })
       }
       // iOS can take the mic away (a call, a route change): the recorder then stops by itself.
@@ -286,6 +292,12 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
         const empty = emptyRecordingReason({ durationMs: ms })
         if (empty) {
           toast.message('Nothing sent', { description: empty })
+          finish()
+          return
+        }
+        if (noAudio({ durationMs: ms, bytes: chunks.length ? audio.size : null })) {
+          vlog('no-audio', { label, ms, bytes: audio.size })
+          toast.error('The microphone gave no audio', { description: 'Nothing was recorded. Check the input device and try again.', duration: 10000 })
           finish()
           return
         }
@@ -320,8 +332,15 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
   )
 
   const stop = useCallback(() => {
-    if (recorder.current?.state === 'recording') recorder.current.stop()
-    else if (phase.kind === 'recording') vlog('stop-ignored', { recorder: recorder.current?.state ?? 'none' })
+    if (recorder.current?.state === 'recording') {
+      // Keep the tail: the last word is often still being said as the tap lands.
+      if (tailTimer.current !== undefined) return
+      const rec = recorder.current
+      tailTimer.current = window.setTimeout(() => {
+        tailTimer.current = undefined
+        if (rec.state === 'recording') rec.stop()
+      }, TAIL_MS)
+    } else if (phase.kind === 'recording') vlog('stop-ignored', { recorder: recorder.current?.state ?? 'none' })
     else if (phase.kind === 'starting') {
       startToken.current += 1
       finish()
@@ -338,6 +357,8 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
         return
       case 'recording':
         discard.current = true
+        window.clearTimeout(tailTimer.current)
+        tailTimer.current = undefined
         if (recorder.current?.state === 'recording') recorder.current.stop()
         else finish()
         return
@@ -408,6 +429,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     () => () => {
       if (current.current) vlog('unmount', { label: current.current.take.label })
       discard.current = true
+      window.clearTimeout(tailTimer.current)
       if (recorder.current?.state === 'recording') recorder.current.stop()
       inflight.current?.abort()
       window.clearTimeout(confirmTimer.current)

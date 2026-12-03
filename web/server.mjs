@@ -401,7 +401,7 @@ const dormant = createDormant({ cli, log });
 const transcribeKey = createKeySource({ run });
 const ttsKey = createKeySource({ name: SPEECH_KEY_NAME, run });
 const speechKey = async () => (await ttsKey()) ?? (await transcribeKey());
-const transcriber = createTranscriber({ getKey: transcribeKey, keepDir: expandHome(DEFAULT_VOICE_FAILED_DIR), log });
+const transcriber = createTranscriber({ getKey: transcribeKey, keepDir: expandHome(DEFAULT_VOICE_FAILED_DIR), ...config.voice, log });
 // Voice memos: segments transcribed with the same key, titled by `claude -p`.
 const memos = createMemos({ ...config.memos, transcriber, ask: createClaudeAsk({ bin: claudeBin, run }), log });
 const spawner = createSpawner({

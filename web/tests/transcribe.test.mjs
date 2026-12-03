@@ -113,7 +113,7 @@ test('tooFastForAudio flags more words than the recording can hold', () => {
 test('transcribe drops text too long for the recording and logs the recording size', async () => {
   const logs = [];
   const made = 'Coud možete li pregledati našu novu reviziju API-ja, public-plain-specs?';
-  const tr = createTranscriber({ getKey: async () => 'sk-test', fetch: okFetch([], made), log: (m) => logs.push(m) });
+  const tr = createTranscriber({ getKey: async () => 'sk-test', fetch: okFetch([], made), minBytes: 0, log: (m) => logs.push(m) });
   assert.deepEqual(await tr.transcribe(audioReq('RIFFfake'), 'api-public-plain-specs', '700'), { text: '', model: 'gpt-4o-transcribe' });
   assert.match(logs[0], /made-up text .*8 bytes, 700 ms/);
   assert.equal((await tr.transcribe(audioReq('RIFFfake'), 'api-public-plain-specs', '9000')).text, made);
@@ -163,4 +163,34 @@ test('note logs the recorder event as a voice: line', () => {
   t.note({ event: 'start', label: 'Operator' });
   t.note({ nope: true });
   assert.deepEqual(lines, ['voice: start label="Operator"']);
+});
+
+test('a take of a second or more with only a header is refused before OpenAI', async () => {
+  const logs = [];
+  const tr = createTranscriber({ getKey: async () => 'sk', fetch: () => assert.fail('no call'), log: (m) => logs.push(m) });
+  await assert.rejects(tr.transcribe(audioReq('\x1aE\xdf\xa3\x00'), '', '9940'), (err) => err.status === 422 && /no audio/.test(err.message));
+  assert.match(logs[0], /refused \d+ bytes for 9940 ms/);
+  // A slipped tap (or an unknown length) is still sent.
+  const calls = [];
+  const ok = createTranscriber({ getKey: async () => 'sk', fetch: okFetch(calls) });
+  await ok.transcribe(audioReq('RIFFfake'), '', '600');
+  await ok.transcribe(audioReq('RIFFfake'), '');
+  assert.equal(calls.length, 2);
+});
+
+test('keepTakes saves transcribed takes with their text and keeps only the newest', async () => {
+  const takesDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-voice-')), 'takes');
+  let t = Date.parse('2026-12-01T10:00:00Z');
+  const tr = createTranscriber({ getKey: async () => 'sk', fetch: okFetch([]), minBytes: 0, takesDir, keepTakes: 2, now: () => new Date((t += 1000)) });
+  for (let i = 0; i < 3; i += 1) await tr.transcribe(audioReq('RIFFfake'), 'sess', '2000');
+  const files = fs.readdirSync(takesDir).sort();
+  assert.deepEqual(files, ['2026-12-01T10-00-02-000Z.json', '2026-12-01T10-00-02-000Z.webm', '2026-12-01T10-00-03-000Z.json', '2026-12-01T10-00-03-000Z.webm']);
+  const meta = JSON.parse(fs.readFileSync(path.join(takesDir, files[0]), 'utf8'));
+  assert.equal(meta.text, 'Pozdrav, fleet.');
+  assert.equal(meta.durationMs, 2000);
+  assert.match(meta.prompt, /sess$/);
+  // Off by default: nothing written.
+  const off = createTranscriber({ getKey: async () => 'sk', fetch: okFetch([]), minBytes: 0, takesDir: path.join(takesDir, 'off') });
+  await off.transcribe(audioReq('RIFFfake'), '', '2000');
+  assert.equal(fs.existsSync(path.join(takesDir, 'off')), false);
 });

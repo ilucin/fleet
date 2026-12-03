@@ -30,9 +30,20 @@ export const MIN_RECORDING_MS = 400
 // quiet speech and above a muted or dead mic, which reads 0.
 export const SILENCE_PEAK = 0.01
 
+// Stop keeps recording this long: the last word is often still being said as the tap lands.
+export const TAIL_MS = 600
+// A take of a second or more under this many bytes is the recorder's header alone (the mic gave
+// nothing); opus at 48 kbit/s writes about 6 KB a second. Matches the server (MIN_AUDIO_BYTES).
+export const MIN_AUDIO_BYTES = 1024
+
 /** Why a recording is not worth transcribing (a slipped tap), or null. */
 export function emptyRecordingReason({ durationMs }: { durationMs: number }): string | null {
   return durationMs < MIN_RECORDING_MS ? 'The recording was too short.' : null
+}
+
+/** Whether a recording held no audio at all: header only. `bytes` null = not in memory (unknown). */
+export function noAudio({ durationMs, bytes }: { durationMs: number; bytes: number | null }): boolean {
+  return bytes !== null && durationMs >= 1000 && bytes < MIN_AUDIO_BYTES
 }
 
 /**

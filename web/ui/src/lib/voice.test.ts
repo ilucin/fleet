@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { STALE_MS, appendTranscript, emptyRecordingReason, formatElapsed, hearsNothing, meterHeardNothing, micUnavailableReason, peakOf, pickMimeType, staleTakes } from './voice'
+import { STALE_MS, appendTranscript, emptyRecordingReason, formatElapsed, hearsNothing, meterHeardNothing, noAudio, micUnavailableReason, peakOf, pickMimeType, staleTakes } from './voice'
 
 test('appendTranscript joins with exactly one space and ignores empty transcripts', () => {
   expect(appendTranscript('', 'Pozdrav.')).toBe('Pozdrav.')
@@ -59,4 +59,11 @@ test('hearsNothing warns only after a while of measured silence', () => {
   expect(hearsNothing({ elapsedMs: 3000, peak: 0 })).toBe(true)
   expect(hearsNothing({ elapsedMs: 3000, peak: 0.2 })).toBe(false)
   expect(hearsNothing({ elapsedMs: 3000, peak: null })).toBe(false)
+})
+
+test('noAudio: a long take with only a header held no audio; short or unknown ones are not judged', () => {
+  expect(noAudio({ durationMs: 9940, bytes: 5 })).toBe(true)
+  expect(noAudio({ durationMs: 9657, bytes: 92198 })).toBe(false)
+  expect(noAudio({ durationMs: 600, bytes: 5 })).toBe(false)
+  expect(noAudio({ durationMs: 9940, bytes: null })).toBe(false)
 })

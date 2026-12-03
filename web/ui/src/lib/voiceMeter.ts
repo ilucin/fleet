@@ -53,3 +53,31 @@ export function startMeter(ctx: AudioContext | null, media: MediaStream): VoiceM
     },
   }
 }
+
+/**
+ * "Recording now": a short soft tone and a buzz where the device has one, so speaking can wait
+ * for it instead of for the screen (the mic takes a second or more to open, and words said
+ * before it are lost). Echo cancellation keeps most of the tone out of the take.
+ */
+export function cueRecording(ctx: AudioContext | null): void {
+  try {
+    navigator.vibrate?.(40)
+  } catch {
+    /* no vibration */
+  }
+  if (!ctx || ctx.state !== 'running') return
+  try {
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    const t = ctx.currentTime
+    osc.frequency.value = 880
+    gain.gain.setValueAtTime(0.0001, t)
+    gain.gain.exponentialRampToValueAtTime(0.12, t + 0.01)
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.09)
+    osc.connect(gain).connect(ctx.destination)
+    osc.start(t)
+    osc.stop(t + 0.1)
+  } catch {
+    /* no tone: the screen still says Recording */
+  }
+}

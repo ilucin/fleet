@@ -15,6 +15,9 @@ const ENDPOINT = 'https://api.openai.com/v1/audio/transcriptions';
 // OpenAI's limit for one file.
 export const TRANSCRIBE_MAX_BYTES = 25 * 1024 * 1024;
 const HINT_MAX = 400;
+// A take of a second or more under this many bytes holds no audio: the recorder wrote only its
+// header (the mic gave nothing). Opus at 48 kbit/s writes about 6 KB a second.
+export const MIN_AUDIO_BYTES = 1024;
 // A missing key is looked up again after this long (the user may add it to the Keychain).
 const MISS_TTL_MS = 60 * 1000;
 
@@ -140,9 +143,11 @@ export function createKeySource({ name = KEY_NAME, env = process.env, platform =
  *   model     OpenAI transcription model
  *   fetch     injectable for tests
  *   keepDir   a recording that fails to transcribe is saved here, so a long dictation is not lost
+ *   takesDir  with keepTakes > 0, every transcribed take (audio + a .json with its text) is saved
+ *             here, the newest keepTakes kept: a corpus to compare transcription models on
  * @returns {{ enabled(), transcribe(req, hint, durationMs?): Promise<{ text, model }>, transcribeAudio(audio, type, prompt, durationMs?): Promise<{ text, model }> }}
  */
-export function createTranscriber({ getKey, keepDir = null, now = () => new Date(), model = DEFAULT_TRANSCRIBE_MODEL, maxBytes = TRANSCRIBE_MAX_BYTES, fetch = globalThis.fetch, timeoutMs = 120 * 1000, log = () => {} }) {
+export function createTranscriber({ getKey, keepDir = null, takesDir = null, keepTakes = 0, minBytes = MIN_AUDIO_BYTES, now = () => new Date(), model = DEFAULT_TRANSCRIBE_MODEL, maxBytes = TRANSCRIBE_MAX_BYTES, fetch = globalThis.fetch, timeoutMs = 120 * 1000, log = () => {} }) {
   async function enabled() {
     return Boolean(await getKey());
   }
@@ -154,8 +159,15 @@ export function createTranscriber({ getKey, keepDir = null, now = () => new Date
     if (!type) throw new HttpError('expected an audio body (webm, ogg, mp4, mp3 or wav)', 415);
     const audio = await readAudio(req, maxBytes);
     if (!audio.length) throw new HttpError('empty recording', 400);
+    if (audio.length < minBytes && Number(durationMs) >= 1000) {
+      log(`transcribe: refused ${audio.length} bytes for ${Math.round(Number(durationMs))} ms — the microphone gave no audio`);
+      throw new HttpError('the recording holds no audio: the microphone gave nothing', 422);
+    }
     try {
-      return await transcribeAudio(audio, type, buildPrompt(hint), durationMs);
+      const prompt = buildPrompt(hint);
+      const out = await transcribeAudio(audio, type, prompt, durationMs);
+      if (out.text) await keepTake(audio, type, { text: out.text, model: out.model, prompt, durationMs: Number(durationMs) || null });
+      return out;
     } catch (err) {
       const kept = await keep(audio, type);
       if (kept) {
@@ -177,6 +189,23 @@ export function createTranscriber({ getKey, keepDir = null, now = () => new Date
     } catch (err) {
       log(`transcribe: could not keep the failed recording: ${err.message}`);
       return null;
+    }
+  }
+
+  /** Save a transcribed take for model comparisons (keepTakes), dropping the oldest beyond it. Best effort. */
+  async function keepTake(audio, type, meta) {
+    if (!takesDir || !(keepTakes > 0)) return;
+    const base = now().toISOString().replace(/[:.]/g, '-');
+    try {
+      await fs.mkdir(takesDir, { recursive: true });
+      await fs.writeFile(path.join(takesDir, `${base}.${EXT[type]}`), audio);
+      await fs.writeFile(path.join(takesDir, `${base}.json`), `${JSON.stringify({ ...meta, type, bytes: audio.length }, null, 2)}\n`);
+      const stems = [...new Set((await fs.readdir(takesDir)).map((f) => f.replace(/\.[^.]+$/, '')))].sort();
+      for (const stem of stems.slice(0, Math.max(0, stems.length - keepTakes))) {
+        for (const f of await fs.readdir(takesDir)) if (f.startsWith(`${stem}.`)) await fs.rm(path.join(takesDir, f), { force: true });
+      }
+    } catch (err) {
+      log(`transcribe: could not keep the take: ${err.message}`);
     }
   }
 

@@ -285,7 +285,7 @@ export function VoiceOverlay({ phase, actions }: { phase: VoicePhase; actions: V
             </Button>
           </div>
           {phase.kind === 'starting' ? (
-            <Waiting title="Opening the microphone…" note="Start speaking when it shows Recording." actions={actions} />
+            <Waiting title="Opening the microphone…" note="Start speaking at the tone." actions={actions} />
           ) : phase.kind === 'recording' ? (
             <Recording phase={phase} actions={actions} />
           ) : phase.kind === 'transcribing' ? (

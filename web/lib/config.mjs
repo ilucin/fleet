@@ -7,6 +7,7 @@
 //            autoName: { enabled, intervalMinutes },
 //            grouping: { enabled, intervalMinutes }, uploads: { dir, maxMB, retentionDays },
 //            memos: { dir, audioDir, model, vocabulary },
+//            voice: { keepTakes, takesDir },
 //            briefs: { enabled, model, idleMs, minIntervalMs, maxDeltaChars, maxCallsPerHour, … },
 //            stacks: { syncMinutes },
 //            relay: { listen, via, allow: [ "host:port" ] } },
@@ -40,6 +41,8 @@ export const DEFAULT_MEMOS_DIR = '~/.local/share/fleet/memos';
 export const DEFAULT_MEMO_AUDIO_DIR = '~/.local/share/fleet/memo-audio';
 // Voice prompts that failed to transcribe (lib/transcribe.mjs keepDir).
 export const DEFAULT_VOICE_FAILED_DIR = '~/.local/share/fleet/voice-failed';
+// Transcribed voice prompts kept for comparing models (web.voice.keepTakes > 0).
+export const DEFAULT_VOICE_TAKES_DIR = '~/.local/share/fleet/voice-takes';
 export const DEFAULT_UPLOAD_RETENTION_DAYS = 14;
 export const DEFAULT_STACKS_SYNC_MINUTES = 2;
 export const DEFAULT_STACKS_MODEL = 'sonnet';
@@ -940,6 +943,15 @@ export function normalizeConfig(
   if (wm.model != null && (typeof wm.model !== 'string' || !MODEL_ID_RE.test(wm.model))) throw new Error('config.web.memos.model must be a model id (letters, digits and ._[]-)');
   const memos = { dir: memoDir('dir', DEFAULT_MEMOS_DIR), audioDir: memoDir('audioDir', DEFAULT_MEMO_AUDIO_DIR), model: wm.model ?? 'haiku', vocabulary: (wm.vocabulary ?? []).map((v) => v.trim()).filter(Boolean) };
 
+  // web.voice: transcribed takes kept on this server (audio + text), to compare models on. Off by default.
+  const wv = web.voice == null ? {} : web.voice;
+  if (!isObject(wv)) throw new Error('config.web.voice must be an object { keepTakes, takesDir }');
+  if (wv.keepTakes != null && (!Number.isInteger(wv.keepTakes) || wv.keepTakes < 0)) throw new Error(`config.web.voice.keepTakes must be an integer >= 0: ${wv.keepTakes}`);
+  if (wv.takesDir != null && (typeof wv.takesDir !== 'string' || !wv.takesDir.trim())) throw new Error('config.web.voice.takesDir must be a non-empty string');
+  const takesDir = path.normalize(expandHome(wv.takesDir?.trim() ?? DEFAULT_VOICE_TAKES_DIR, home));
+  if (!path.isAbsolute(takesDir)) throw new Error(`config.web.voice.takesDir must be absolute or start with ~: ${wv.takesDir}`);
+  const voice = { keepTakes: wv.keepTakes ?? 0, takesDir };
+
   // web.beads: the beads (bd) issues sessions work on (lib/beads.mjs) — on when `bd` is installed.
   // `dir`: the database bd uses (its BEADS_DIR), else $BEADS_DIR, else bd's own lookup from the session's cwd.
   const wbd = web.beads == null ? {} : web.beads;
@@ -1079,6 +1091,7 @@ export function normalizeConfig(
     files,
     notes,
     memos,
+    voice,
     briefs,
     beads,
     stacks,
