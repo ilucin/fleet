@@ -6,6 +6,8 @@
 // and a light one is never touched: it frees nothing worth its lost context. An idle one is
 // preferred to a working one of about the same weight; a working one only once the host has been
 // critical for `reliefBusySeconds`. Unhurried: a round, then RELIEF_EVERY_MS to see what it freed.
+// Before any session, a process outside them that has outgrown its `resources.processes` entry
+// (a file watcher, a VM) is restarted: it is cheaper than a session's context. One per round.
 // Never: the voice operator, a resident bot's session, a stack's lead, a session waiting on you,
 // one without a session id, one relief brought back in the last RESTORED_GRACE_MS.
 //
@@ -13,7 +15,8 @@
 // `<fleet state>/relief.json` (a restart keeps it). Once the host is `ok` again, all of it comes
 // back, one at a time — the ones with an active connection (Slack, GitHub, Productive: someone may
 // be waiting) first, then the oldest — each only once the host has stayed ok for RESTORE_EVERY_MS
-// since the last and has room for it, and none while it is hot again.
+// since the last and has room for it, and none while it is hot again. One that was working when it
+// was deactivated is told so once it is idle again (`onRestored`), so it picks its task up.
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,6 +40,30 @@ export const RECENT_MS = 60 * 60 * 1000;
 export const SLEPT_MAX_MS = 7 * 24 * 60 * 60 * 1000;
 /** A restore that fails (not "under heavy load", not "not dormant") is tried this many times. */
 const RESTORE_TRIES = 3;
+
+/** What a session that was working when relief deactivated it is told once it is back. */
+export const RELIEF_RESUME_PROMPT =
+  'Fleet deactivated this session while you were working, because the machine ran critically low on resources. It has recovered and the session is back. Continue the task you were on where you left off (check what was already done before redoing anything).';
+
+/** A process entry is left alone this long after relief restarted it (unless it says otherwise). */
+export const PROCESS_COOLDOWN_MS = 30 * 60 * 1000;
+
+/**
+ * Which outside process to restart this round, before any session. Pure.
+ *   matched   lib/load.mjs#matchProcesses(...) — [{ entry, pids, mb, cpu }]
+ *   acted     Map entry name → when relief last restarted it
+ * → { entry, pids, mb, cpu } | null
+ */
+export function planProcess({ verdict, settings: s, matched = [], acted = new Map(), now = Date.now() }) {
+  if (!s?.enabled || !s.relief) return null;
+  if (!verdict || verdict.override || verdict.state !== 'critical' || verdict.level !== 'critical') return null;
+  const memory = memoryBound(verdict.sample, s);
+  const due = (m) => now - (acted.get(m.entry.name) ?? -Infinity) >= (m.entry.cooldownMinutes != null ? m.entry.cooldownMinutes * 60 * 1000 : PROCESS_COOLDOWN_MS);
+  const heavy = (m) => (memory ? m.mb >= m.entry.minMb : m.entry.minCpu > 0 && m.cpu >= m.entry.minCpu);
+  const list = matched.filter((m) => heavy(m) && due(m));
+  if (!memory) list.sort((a, b) => b.cpu - a.cpu);
+  return list[0] ?? null;
+}
 
 /** Is the critical verdict about memory (deactivating heavy sessions frees it) or only CPU? */
 export function memoryBound(sample, s) {
@@ -125,7 +152,9 @@ export function planRestore({ slept = [], sessions = [], connected = null, roomM
  * @param deps
  *   settings      () → the `resources` settings (live)
  *   listSessions  async () → this host's rows, fresh (null when discovery failed)
- *   readUse       async (rows) → lib/load.mjs#processUse(...)
+ *   readUse       async (rows) → lib/load.mjs#readProcessUse(...) (`matched`: the outside processes)
+ *   restartProcess async ({ entry, pids, mb }) → void: run its `command`, else SIGTERM its pids
+ *   onRestored    async (entry) → void: a restored session that was working is told to go on
  *   sleepSession  async (row, pids) → void (`fleet sleep`, the iTerm tab, and what is left of `pids`)
  *   residents     async () → Set of resident bot names (`on.slack`); their sessions stay
  *   isOperator    (row) → true for the voice operator
@@ -135,11 +164,12 @@ export function planRestore({ slept = [], sessions = [], connected = null, roomM
  *   connected     async () → Set of this host's session ids with an active connection, or null
  *                 when a bridge cannot be asked (then they do not go first this round)
  */
-export function createRelief({ settings, listSessions, readUse, sleepSession, residents = async () => new Set(), isOperator = () => false, file = null, restoreSession = null, connected = async () => null, totalMb = Math.round(os.totalmem() / 1024 / 1024), now = Date.now, log = () => {} }) {
+export function createRelief({ settings, listSessions, readUse, sleepSession, restartProcess = null, onRestored = async () => {}, residents = async () => new Set(), isOperator = () => false, file = null, restoreSession = null, connected = async () => null, totalMb = Math.round(os.totalmem() / 1024 / 1024), now = Date.now, log = () => {} }) {
   let last = -Infinity;
   let lastRestore = -Infinity;
   let okSince = null; // when the host was last seen going ok (a restore waits RESTORE_EVERY_MS after it)
   const restoredAt = new Map(); // id → when relief brought it back (left alone RESTORED_GRACE_MS)
+  const acted = new Map(); // process entry name → when relief last restarted it
   let running = false;
   const done = [];
   let slept = null; // [{ id, name, at, tries? }], oldest first — loaded from `file` on first use
@@ -175,12 +205,30 @@ export function createRelief({ settings, listSessions, readUse, sleepSession, re
     if (now() - last < RELIEF_EVERY_MS) return [];
     running = true;
     try {
-      const sessions = await listSessions();
-      if (!sessions?.length) return [];
+      const sessions = (await listSessions()) ?? [];
       const res = await residents().catch(() => new Set());
       for (const [id, at] of restoredAt) if (now() - at >= RESTORED_GRACE_MS) restoredAt.delete(id);
       const protect = (r) => isOperator(r) || (r.origin?.job && res.has(r.origin.job)) || (r.stack?.lead && r.stack.lead === r.session_id) || r.status === 'waiting' || restoredAt.has(r.session_id);
-      const use = (await readUse(sessions).catch(() => null))?.sessions ?? [];
+      const used = await readUse(sessions).catch(() => null);
+      const use = used?.sessions ?? [];
+      // An outside process that has outgrown itself goes first, alone: its memory shows by the next round.
+      const proc = restartProcess ? planProcess({ verdict, settings: s, matched: used?.matched ?? [], acted, now: now() }) : null;
+      if (proc) {
+        last = now();
+        acted.set(proc.entry.name, now());
+        try {
+          await restartProcess(proc);
+          const rec = { at: now(), id: null, name: proc.entry.name, status: 'process', rssMb: proc.mb, cpu: proc.cpu };
+          done.push(rec);
+          while (done.length > KEEP) done.shift();
+          log(`[load] relief: restarted ${proc.entry.name} (${proc.mb} MB, ${proc.cpu}% CPU, ${proc.pids.length} process${proc.pids.length === 1 ? '' : 'es'}; ${proc.entry.command ? 'its command' : 'SIGTERM'})`);
+          return [rec];
+        } catch (err) {
+          log(`[load] relief: could not restart ${proc.entry.name}: ${err?.message ?? err}`);
+          // On to the sessions this same round: the host is still critical.
+        }
+      }
+      if (!sessions.length) return [];
       const { pick, why } = planRelief({ verdict, settings: s, sessions, use, protect, totalMb, now: now() });
       if (!pick.length) {
         if (why !== 'not critical' && why !== 'off') log(`[load] relief: nothing deactivated (${why})`);
@@ -251,6 +299,7 @@ export function createRelief({ settings, listSessions, readUse, sleepSession, re
         await restoreSession(restore.id, restore);
         slept = slept.filter((e) => e !== restore);
         restoredAt.set(restore.id, now());
+        if (restore.status === 'busy') await Promise.resolve(onRestored(restore)).catch((err) => log(`[load] relief: could not tell "${restore.name ?? restore.id}" to go on: ${err?.message ?? err}`));
         log(`[load] relief: restored "${restore.name ?? restore.id}"${conn?.has(restore.id) ? ' (it has a connection)' : ''}, the host has recovered${slept.length ? ` — ${slept.length} to go` : ''}`);
         return [restore];
       } catch (err) {

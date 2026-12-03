@@ -3094,7 +3094,9 @@ export function createApi({
     for (const [k, v] of Object.entries(next)) {
       if (k === 'enabled') continue;
       const d = LOAD_DEFAULTS[k];
-      if (v && typeof v === 'object') {
+      if (Array.isArray(v)) {
+        if (JSON.stringify(v) !== JSON.stringify(d)) stored[k] = v;
+      } else if (v && typeof v === 'object') {
         const diff = Object.fromEntries(Object.entries(v).filter(([kk, vv]) => d?.[kk] !== vv));
         if (Object.keys(diff).length) stored[k] = diff;
       } else if (v !== d) stored[k] = v;

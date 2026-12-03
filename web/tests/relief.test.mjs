@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { loadSettings } from '../lib/load.mjs';
-import { RELIEF_EVERY_MS, RESTORE_EVERY_MS, SLEPT_MAX_MS, createRelief, memoryBound, planRelief, planRestore } from '../lib/relief.mjs';
+import { PROCESS_COOLDOWN_MS, RELIEF_EVERY_MS, RESTORE_EVERY_MS, SLEPT_MAX_MS, createRelief, memoryBound, planProcess, planRelief, planRestore } from '../lib/relief.mjs';
 
 const S = loadSettings({ enabled: true });
 const crit = (sample, extra = {}) => ({ state: 'critical', level: 'critical', since: 0, sample, ...extra });
@@ -211,4 +211,72 @@ test('createRelief: one no longer dormant is let go; one that does not fit waits
   assert.deepEqual(await r.recover(ok(40)), []);
   assert.deepEqual(tries, ['a']);
   assert.equal((await r.pending()).length, 0, 'not dormant any more (resumed by hand): let go');
+});
+
+const W = { name: 'watchman', match: 'watchman', minMb: 1024 };
+const VM = { name: 'vm', match: 'Helper', minMb: 3072, minCpu: 150, command: 'vm restart', cooldownMinutes: 60 };
+
+test('planProcess: the heaviest one past its minMb, not again within its cooldown; CPU only with minCpu', () => {
+  const matched = [
+    { entry: VM, pids: [2], mb: 3700, cpu: 200 },
+    { entry: W, pids: [1], mb: 2700, cpu: 0 },
+  ];
+  assert.equal(planProcess({ verdict: crit(MEM), settings: S, matched, now: 0 }).entry.name, 'vm');
+  const acted = new Map([['vm', 0]]);
+  assert.equal(planProcess({ verdict: crit(MEM), settings: S, matched, acted, now: 30 * 60 * 1000 }).entry.name, 'watchman', 'vm: 60 min cooldown');
+  const both = new Map([['vm', 0], ['watchman', 0]]);
+  assert.equal(planProcess({ verdict: crit(MEM), settings: S, matched, acted: both, now: PROCESS_COOLDOWN_MS - 1 }), null);
+  assert.equal(planProcess({ verdict: crit(MEM), settings: S, matched: [{ entry: W, pids: [1], mb: 900, cpu: 0 }], now: 0 }), null, 'under minMb');
+  const cpu = crit({ pressure: 'normal', freePct: 50, perCore: 6 });
+  assert.equal(planProcess({ verdict: cpu, settings: S, matched, now: 0 }).entry.name, 'vm', 'CPU: only an entry with minCpu');
+  assert.equal(planProcess({ verdict: crit(MEM, { level: 'hot' }), settings: S, matched, now: 0 }), null, 'not critical now');
+});
+
+test('createRelief: an outgrown outside process goes first and alone; sessions wait for the next round', async () => {
+  let t = 1000;
+  const restarted = [];
+  const slept = [];
+  const r = createRelief({
+    settings: () => S,
+    listSessions: async () => [row('x', 'idle')],
+    readUse: async () => ({ sessions: use([['x', 900]]), matched: [{ entry: W, pids: [7], mb: 2700, cpu: 0 }] }),
+    sleepSession: async (s) => slept.push(s.session_id),
+    restartProcess: async (p) => restarted.push(p.entry.name),
+    totalMb: 16_384,
+    now: () => t,
+  });
+  const out = await r.check(crit(MEM));
+  assert.deepEqual(out.map((d) => [d.name, d.status, d.rssMb]), [['watchman', 'process', 2700]]);
+  assert.deepEqual([restarted, slept], [['watchman'], []]);
+  t += RELIEF_EVERY_MS;
+  await r.check(crit(MEM));
+  assert.deepEqual([restarted, slept], [['watchman'], ['x']], 'cooldown: the session this time');
+});
+
+test('createRelief: a restored session that was working is told to go on; an idle one is not', async () => {
+  let tm = 200 * 1000; // critical long enough for a working one
+  let sessions = [row('w', 'busy'), row('i', 'idle')];
+  const told = [];
+  const r = createRelief({
+    settings: () => S,
+    listSessions: async () => sessions,
+    readUse: async () => ({ sessions: use([['w', 2000], ['i', 1500]]) }),
+    sleepSession: async (s) => {
+      sessions = sessions.filter((x) => x !== s);
+    },
+    restoreSession: async (id) => {
+      sessions = [...sessions, row(id, 'idle')];
+    },
+    onRestored: async (e) => told.push(e.id),
+    totalMb: 100_000,
+    now: () => tm,
+  });
+  assert.equal((await r.check(crit(MEM, { since: 0 }))).length, 2);
+  const ok = { state: 'ok', level: 'ok' };
+  for (let i = 0; i < 3; i++) {
+    await r.recover(ok);
+    tm += RESTORE_EVERY_MS;
+  }
+  assert.equal((await r.pending()).length, 0);
+  assert.deepEqual(told, ['w']);
 });

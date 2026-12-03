@@ -53,7 +53,7 @@ import { fetchPeerHost, proxyToPeer, setPeerConnects, setPeerProxies, setPeerTok
 import { createRelay } from './lib/relay.mjs';
 import { createDormant } from './lib/dormant.mjs';
 import { BUSY_MARK, createLoadAlerts, createLoadMonitor, readProcessUse } from './lib/load.mjs';
-import { createRelief } from './lib/relief.mjs';
+import { RELIEF_RESUME_PROMPT, createRelief } from './lib/relief.mjs';
 import { createUsageAlerts } from './lib/usage.mjs';
 import { createMemos } from './lib/memos.mjs';
 import { createApi } from './lib/api.mjs';
@@ -426,7 +426,26 @@ const killer = createKiller({ run, tmux: config.tmux, closeIterm: (s) => backend
 const relief = createRelief({
   settings: () => loadMonitor.settings(),
   listSessions: () => fleet.localSessions({ force: true }),
-  readUse: (sessions) => readProcessUse({ run, sessions }),
+  readUse: (sessions) => readProcessUse({ run, sessions, processes: loadMonitor.settings().processes }),
+  // An outside process (`resources.processes`) that has outgrown itself: its command (a login
+  // shell's PATH, where tools like a VM's CLI live), else SIGTERM — a daemon its clients start again.
+  restartProcess: async ({ entry, pids }) => {
+    if (entry.command) {
+      await run(process.env.SHELL || '/bin/sh', ['-lc', entry.command], { timeout: 5 * 60 * 1000, maxBuffer: 4 * 1024 * 1024 });
+      return;
+    }
+    for (const pid of pids) {
+      if (pid <= 1 || pid === process.pid) continue;
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        // gone already
+      }
+    }
+  },
+  // A session that was working when relief stopped it: once it is back and idle, it is told so
+  // (through the prompt queue, so it never types into a session that is not ready).
+  onRestored: (entry) => queue.add({ session_id: entry.id }, { text: RELIEF_RESUME_PROMPT }),
   // As Deactivate does (api `sleep`): `fleet sleep`, and an iTerm session's tab closes. Then what
   // the session left running (a dev server, a watcher, its process group) goes too: the memory
   // relief came for is theirs as much as the agent's.

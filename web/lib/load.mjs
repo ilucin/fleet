@@ -42,7 +42,32 @@ export const DEFAULTS = {
   /** …and only a session that uses at least this much memory (MB) when memory is what is short:
    * a light one frees nothing worth its lost context. */
   reliefMinMb: 300,
+  /** …and before any session, a process outside them that has grown past `minMb` and is cheaper
+   * to restart than a session's context (relief: one per round, each at most every
+   * `cooldownMinutes`, default 30; with `minCpu`, also when only the CPU is critical and it uses
+   * that much). `match`: a substring of its command; `command`: a shell command that
+   * restarts it (none: SIGTERM, for a daemon its clients start again). Only this user's processes. */
+  processes: [{ name: 'watchman', match: 'watchman', minMb: 1024 }],
 };
+
+/** A `resources.processes` list → the entries that make sense (anything malformed is left out). */
+export function loadProcesses(list) {
+  if (!Array.isArray(list)) return DEFAULTS.processes;
+  const out = [];
+  for (const e of list) {
+    if (!e || typeof e !== 'object' || typeof e.match !== 'string' || !e.match.trim()) continue;
+    if (!(typeof e.minMb === 'number' && Number.isFinite(e.minMb) && e.minMb > 0)) continue;
+    out.push({
+      name: typeof e.name === 'string' && e.name.trim() ? e.name.trim() : e.match.trim(),
+      match: e.match.trim(),
+      minMb: e.minMb,
+      ...(typeof e.command === 'string' && e.command.trim() ? { command: e.command.trim() } : {}),
+      ...(typeof e.minCpu === 'number' && e.minCpu > 0 ? { minCpu: e.minCpu } : {}),
+      ...(typeof e.cooldownMinutes === 'number' && e.cooldownMinutes >= 0 ? { cooldownMinutes: e.cooldownMinutes } : {}),
+    });
+  }
+  return out;
+}
 
 const rank = (l) => Math.max(0, LEVELS.indexOf(l));
 const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d);
@@ -64,6 +89,7 @@ export function loadSettings(raw) {
     relief: r.relief !== false,
     reliefBusySeconds: whole(r.reliefBusySeconds, DEFAULTS.reliefBusySeconds),
     reliefMinMb: whole(r.reliefMinMb, DEFAULTS.reliefMinMb),
+    processes: loadProcesses(r.processes),
   };
 }
 
@@ -321,16 +347,18 @@ export function createLoadMonitor({ settings: initial, self, file, run, sample =
 }
 
 /**
- * `ps -axo pid=,ppid=,rss=,pcpu=,comm=` → [{ pid, ppid, rssKb, cpu, comm }]; with `{ pgid: true }`
- * the format is `pid=,ppid=,pgid=,rss=,pcpu=,comm=` and each row carries `pgid` too.
+ * `ps -axo pid=,ppid=,rss=,pcpu=,comm=` → [{ pid, ppid, rssKb, cpu, comm }]; with `{ full: true }`
+ * the format is PS_FULL (`pid=,ppid=,pgid=,uid=,rss=,pcpu=,comm=`) and each row carries `pgid`
+ * and `uid` too.
  */
-export function parsePs(stdout, { pgid = false } = {}) {
+export const PS_FULL = 'pid=,ppid=,pgid=,uid=,rss=,pcpu=,comm=';
+export function parsePs(stdout, { full = false } = {}) {
   const out = [];
-  const re = pgid ? /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(.+?)\s*$/ : /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(.+?)\s*$/;
+  const re = full ? /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(.+?)\s*$/ : /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(.+?)\s*$/;
   for (const line of String(stdout ?? '').split('\n')) {
     const m = re.exec(line);
     if (!m) continue;
-    if (pgid) out.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), rssKb: Number(m[4]), cpu: Number(m[5]), comm: m[6] });
+    if (full) out.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), uid: Number(m[4]), rssKb: Number(m[5]), cpu: Number(m[6]), comm: m[7] });
     else out.push({ pid: Number(m[1]), ppid: Number(m[2]), rssKb: Number(m[3]), cpu: Number(m[4]), comm: m[5] });
   }
   return out;
@@ -424,9 +452,27 @@ export function processUse(procs, sessions = [], { others = 8, footprint = null 
   return { sessions: rows, others: rest, totalMb: mb(total), sessionsMb: rows.reduce((a, r) => a + r.rssMb, 0) };
 }
 
-/** Run `ps` (and on macOS `top`, for the footprints) here and break it down by session. */
-export async function readProcessUse({ run, sessions, platform = process.platform }) {
-  const { stdout } = await run('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,rss=,pcpu=,comm='], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+/**
+ * This user's processes whose command contains an entry's `match` (`resources.processes`), summed
+ * per entry: [{ entry, pids, mb, cpu }], heaviest first. Pure.
+ */
+export function matchProcesses(procs, entries = [], { uid = process.getuid?.() ?? null, footprint = null } = {}) {
+  const out = [];
+  for (const entry of entries) {
+    const hit = procs.filter((p) => (uid == null || p.uid == null || p.uid === uid) && p.comm.includes(entry.match));
+    if (!hit.length) continue;
+    const kb = hit.reduce((a, p) => a + (footprint?.get(p.pid) ?? p.rssKb), 0);
+    out.push({ entry, pids: hit.map((p) => p.pid), mb: Math.round(kb / 1024), cpu: Math.round(hit.reduce((a, p) => a + p.cpu, 0) * 10) / 10 });
+  }
+  return out.sort((a, b) => b.mb - a.mb);
+}
+
+/**
+ * Run `ps` (and on macOS `top`, for the footprints) here and break it down by session. With
+ * `processes` (`resources.processes`), the matched ones come back too (`matched`).
+ */
+export async function readProcessUse({ run, sessions, processes = null, platform = process.platform }) {
+  const { stdout } = await run('/bin/ps', ['-axo', PS_FULL], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
   let footprint = null;
   if (platform === 'darwin') {
     try {
@@ -435,7 +481,9 @@ export async function readProcessUse({ run, sessions, platform = process.platfor
       footprint = null; // RSS then
     }
   }
-  return processUse(parsePs(stdout, { pgid: true }), sessions, { footprint });
+  const procs = parsePs(stdout, { full: true });
+  const use = processUse(procs, sessions, { footprint });
+  return processes ? { ...use, matched: matchProcesses(procs, processes, { footprint }) } : use;
 }
 
 /** A state from a peer or the file: null when absent, malformed or stale. */
@@ -502,7 +550,13 @@ export function createLoadAlerts({ hosts, fetchLoad, notify, file, now = Date.no
       const fresh = (st.relief ?? []).filter((d) => typeof d?.at === 'number' && d.at > (prev.reliefAt ?? 0));
       if (fresh.length) {
         try {
-          await notify(`:zzz: Fleet deactivated ${fresh.length === 1 ? 'a session' : `${fresh.length} sessions`} on *${host}* to bring it back from critical: ${named(fresh)}. Once it has recovered, ${fresh.length === 1 ? 'it comes' : 'they come'} back by themselves, one at a time.`);
+          const procs = fresh.filter((d) => d.status === 'process');
+          const slept = fresh.filter((d) => d.status !== 'process');
+          const parts = [];
+          if (procs.length) parts.push(`restarted ${named(procs)}`);
+          if (slept.length) parts.push(`deactivated ${slept.length === 1 ? 'a session' : `${slept.length} sessions`}: ${named(slept)}`);
+          const back = slept.length ? ` Once it has recovered, ${slept.length === 1 ? 'the session comes' : 'the sessions come'} back by themselves, one at a time; one that was working is told to go on.` : '';
+          await notify(`:zzz: To bring *${host}* back from critical, Fleet ${parts.join(' and ')}.${back}`);
           log(`[load] told the owner: relief on ${host} (${fresh.length})`);
           told[host] = { ...(told[host] ?? prev), reliefAt: Math.max(...fresh.map((d) => d.at)) };
           changed = true;

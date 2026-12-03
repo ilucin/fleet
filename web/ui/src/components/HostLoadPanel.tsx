@@ -176,14 +176,15 @@ function HostCard({ host, loaded, onView }: { host: string; loaded: Loaded | und
       {v.enabled && !held && l?.cap ? <div className="text-sm text-status-waiting">{l.cap.reason} — new sessions wait.</div> : null}
       {l?.relief?.length ? (
         <div className="text-sm">
-          Deactivated to bring it back from critical:{' '}
+          Deactivated or restarted to bring it back from critical:{' '}
           {l.relief.map((d, i) => (
-            <span key={d.id}>
+            <span key={`${d.id ?? d.name}-${d.at}`}>
               {i ? ', ' : ''}
-              {d.name} <span className="text-dimmer">({gbOf(d.rssMb)}, {relTime(d.at)})</span>
+              {d.name}
+              {d.status === 'process' ? ' (restarted)' : ''} <span className="text-dimmer">({gbOf(d.rssMb)}, {relTime(d.at)})</span>
             </span>
           ))}
-          . <span className="text-dimmer">Resume them from Inactive.</span>
+          . <span className="text-dimmer">Sessions come back by themselves, one at a time, once it has recovered.</span>
         </div>
       ) : null}
       {overridden ? (

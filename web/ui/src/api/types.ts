@@ -318,13 +318,17 @@ export interface LoadSettings {
   reliefBusySeconds?: number
   /** …and, when memory is short, only one that uses at least this many MB (older servers: absent). */
   reliefMinMb?: number
+  /** Outside processes relief restarts first (config only; older servers: absent). */
+  processes?: { name: string; match: string; minMb: number; minCpu?: number; command?: string; cooldownMinutes?: number }[]
 }
 
 /** A session load relief deactivated (web/lib/relief.mjs). */
 export interface ReliefAction {
   at: number
-  id: string
+  /** null for an outside process it restarted (`status: 'process'`). */
+  id: string | null
   name: string
+  /** the session's status then, or `process` */
   status: string
   rssMb: number
   cpu: number

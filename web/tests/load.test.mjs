@@ -15,6 +15,7 @@ import {
   parsePs,
   parsePsi,
   parseTopMem,
+  matchProcesses,
   processUse,
   step,
 } from '../lib/load.mjs';
@@ -240,16 +241,17 @@ test('processUse: a session counts its whole process tree; the rest are the heav
 test('processUse: footprints over RSS, and what the process group of the agent left behind', () => {
   const ps = parsePs(
     [
-      '  100    50   100  20480   1.0 claude',
-      '  101   100   100  10240   5.0 node',
-      '  400     1   100  30720  20.0 node',
-      '  500     1   500  40960   0.0 watchman',
-      '  600    60    60  10240   0.0 claude',
-      '  601     1    60  10240   0.0 stray',
+      '  100    50   100 501  20480   1.0 claude',
+      '  101   100   100 501  10240   5.0 node',
+      '  400     1   100 501  30720  20.0 node',
+      '  500     1   500 501  40960   0.0 /opt/homebrew/bin/watchman',
+      '  600    60    60 501  10240   0.0 claude',
+      '  601     1    60 501  10240   0.0 stray',
+      '  700     1   700 502  90000   0.0 /opt/homebrew/bin/watchman',
     ].join('\n'),
-    { pgid: true },
+    { full: true },
   );
-  assert.equal(ps.length, 6);
+  assert.equal(ps.length, 7);
   const footprint = parseTopMem(['Processes: 6 total', '', 'PID    MEM  ', '100    1024M+', '101    512K', '400    1.5G', '500    2758M', 'junk'].join('\n'));
   assert.deepEqual([...footprint], [[100, 1048576], [101, 512], [400, 1572864], [500, 2824192]]);
   const u = processUse(ps, [{ session_id: 'a', name: 'a', pid: 100 }, { session_id: 'b', name: 'b', pid: 600 }], { footprint });
@@ -258,6 +260,17 @@ test('processUse: footprints over RSS, and what the process group of the agent l
   const b = u.sessions.find((s) => s.id === 'b');
   assert.deepEqual(b.pids, [600], 'a group the agent does not lead is not its own');
   assert.deepEqual(u.others[0], { pid: 500, name: 'watchman', rssMb: 2758, cpu: 0 });
+  const m = matchProcesses(ps, loadSettings({}).processes, { uid: 501, footprint });
+  assert.deepEqual(m.map((x) => [x.entry.name, x.pids, x.mb]), [['watchman', [500], 2758]], "another user's watchman is not ours");
+});
+
+test('loadSettings: processes — the default list, the host list, the malformed left out', () => {
+  assert.deepEqual(loadSettings({}).processes, [{ name: 'watchman', match: 'watchman', minMb: 1024 }]);
+  assert.deepEqual(loadSettings({ processes: [] }).processes, []);
+  assert.deepEqual(
+    loadSettings({ processes: [{ name: 'VM', match: 'Helper', minMb: 3072, command: 'vm restart', cooldownMinutes: 60 }, { match: '' }, { match: 'x', minMb: -1 }, 'junk'] }).processes,
+    [{ name: 'VM', match: 'Helper', minMb: 3072, command: 'vm restart', cooldownMinutes: 60 }],
+  );
 });
 
 test('API: /api/hosts/<self>/load — view, PUT settings through config set (live), override, processes, restart', async () => {
@@ -385,10 +398,13 @@ test('alerts: one DM for what relief deactivated, then not again', async () => {
   await a.tick();
   await a.tick();
   assert.equal(sent.length, 2, 'relief + critical, once each');
-  assert.match(sent[0], /deactivated 2 sessions on \*workstation\*.*tests \(2\.0 GB, was working\), docs \(300 MB\)/);
+  assert.match(sent[0], /\*workstation\*.*deactivated 2 sessions: tests \(2\.0 GB, was working\), docs \(300 MB\)\. .*told to go on/);
   assert.match(sent[1], /critically loaded/);
   st.relief = [...st.relief, { at: t + 5, id: 'c', name: 'more', status: 'idle', rssMb: 100, cpu: 0 }];
   await a.tick();
   assert.equal(sent.length, 3);
-  assert.match(sent[2], /a session on \*workstation\*.*more/);
+  assert.match(sent[2], /deactivated a session: more/);
+  st.relief = [...st.relief, { at: t + 9, id: null, name: 'watchman', status: 'process', rssMb: 2700, cpu: 0 }];
+  await a.tick();
+  assert.match(sent[3], /To bring \*workstation\* back from critical, Fleet restarted watchman \(2\.6 GB\)\.$/);
 });
