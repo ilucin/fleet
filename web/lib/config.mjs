@@ -7,7 +7,7 @@
 //            autoName: { enabled, intervalMinutes },
 //            grouping: { enabled, intervalMinutes }, uploads: { dir, maxMB, retentionDays },
 //            memos: { dir, audioDir, model, vocabulary },
-//            voice: { keepTakes, takesDir },
+//            voice: { provider, language, keepTakes, takesDir },
 //            briefs: { enabled, model, idleMs, minIntervalMs, maxDeltaChars, maxCallsPerHour, … },
 //            stacks: { syncMinutes },
 //            relay: { listen, via, allow: [ "host:port" ] } },
@@ -945,12 +945,14 @@ export function normalizeConfig(
 
   // web.voice: transcribed takes kept on this server (audio + text), to compare models on. Off by default.
   const wv = web.voice == null ? {} : web.voice;
-  if (!isObject(wv)) throw new Error('config.web.voice must be an object { keepTakes, takesDir }');
+  if (!isObject(wv)) throw new Error('config.web.voice must be an object { provider, language, keepTakes, takesDir }');
+  if (wv.provider != null && !['openai', 'elevenlabs'].includes(wv.provider)) throw new Error(`config.web.voice.provider must be "openai" or "elevenlabs": ${wv.provider}`);
+  if (wv.language != null && (typeof wv.language !== 'string' || !/^[a-z]{2,3}$/.test(wv.language))) throw new Error(`config.web.voice.language must be a language code like "hr" (ElevenLabs only): ${wv.language}`);
   if (wv.keepTakes != null && (!Number.isInteger(wv.keepTakes) || wv.keepTakes < 0)) throw new Error(`config.web.voice.keepTakes must be an integer >= 0: ${wv.keepTakes}`);
   if (wv.takesDir != null && (typeof wv.takesDir !== 'string' || !wv.takesDir.trim())) throw new Error('config.web.voice.takesDir must be a non-empty string');
   const takesDir = path.normalize(expandHome(wv.takesDir?.trim() ?? DEFAULT_VOICE_TAKES_DIR, home));
   if (!path.isAbsolute(takesDir)) throw new Error(`config.web.voice.takesDir must be absolute or start with ~: ${wv.takesDir}`);
-  const voice = { keepTakes: wv.keepTakes ?? 0, takesDir };
+  const voice = { provider: wv.provider ?? 'openai', language: wv.language ?? null, keepTakes: wv.keepTakes ?? 0, takesDir };
 
   // web.beads: the beads (bd) issues sessions work on (lib/beads.mjs) — on when `bd` is installed.
   // `dir`: the database bd uses (its BEADS_DIR), else $BEADS_DIR, else bd's own lookup from the session's cwd.

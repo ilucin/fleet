@@ -1,7 +1,10 @@
-// Voice prompts: the composer records audio, this server sends it to OpenAI's transcription
-// endpoint and answers with the text, which the UI appends to the prompt. The key comes from
-// $OPENAI_SPEECH_TO_TEXT_API_KEY, else (macOS) the Keychain item of that name — never from
+// Voice prompts: the composer records audio, this server sends it to a transcription service
+// and answers with the text, which the UI appends to the prompt. OpenAI by default; ElevenLabs
+// (Scribe) with web.voice.provider "elevenlabs" and its key, falling back to OpenAI when it
+// fails. Keys come from the env var, else (macOS) the Keychain item of that name — never from
 // the config file. No key → the feature is off (/api/settings says so, the mic is hidden).
+// With kept takes (web.voice.keepTakes), the other service transcribes each take too, in the
+// background, and its text goes into the take's .json (`alt`): a side-by-side from real use.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -12,6 +15,12 @@ export const KEY_NAME = 'OPENAI_SPEECH_TO_TEXT_API_KEY';
 export const SPEECH_KEY_NAME = 'OPENAI_TEXT_TO_SPEECH_API_KEY';
 export const DEFAULT_TRANSCRIBE_MODEL = 'gpt-4o-transcribe';
 const ENDPOINT = 'https://api.openai.com/v1/audio/transcriptions';
+export const ELEVENLABS_KEY_NAME = 'ELEVENLABS_API_KEY';
+export const DEFAULT_ELEVENLABS_MODEL = 'scribe_v2';
+const ELEVENLABS_ENDPOINT = 'https://api.elevenlabs.io/v1/speech-to-text';
+// Scribe takes words to expect (keyterms) instead of a prompt: letters, digits and spaces only.
+const BASE_TERMS = ['Claude', 'fleet', 'tmux', 'commit', 'PR', 'branch', 'worktree'];
+const MAX_TERMS = 50;
 // OpenAI's limit for one file.
 export const TRANSCRIBE_MAX_BYTES = 25 * 1024 * 1024;
 const HINT_MAX = 400;
@@ -42,6 +51,22 @@ export function audioType(contentType) {
 export function buildPrompt(hint, base = BASE_PROMPT) {
   const extra = String(hint ?? '').replace(/\s+/g, ' ').trim().slice(0, HINT_MAX);
   return extra ? `${base} ${extra}` : base;
+}
+
+/**
+ * Scribe's keyterms: the base vocabulary, the prompt's `Pojmovi: a, b.` list and the words of
+ * `hint` (a session name, a repo: "api-public-specs, fleet" → api, public, specs, fleet), each
+ * reduced to letters, digits and spaces, deduped (case-insensitive), capped.
+ */
+export function keyterms({ hint = '', prompt = '' } = {}) {
+  const listed = (/Pojmovi:\s*([^.]*)/.exec(String(prompt))?.[1] ?? '').split(',');
+  const hinted = String(hint).split(/[^\p{L}\p{N}]+/u);
+  const out = new Map();
+  for (const raw of [...BASE_TERMS, ...listed, ...hinted]) {
+    const t = String(raw).replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (t.length >= 2 && !/^\d+$/.test(t) && !out.has(t.toLowerCase())) out.set(t.toLowerCase(), t);
+  }
+  return [...out.values()].slice(0, MAX_TERMS);
 }
 
 const flat = (s) => String(s ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -147,14 +172,19 @@ export function createKeySource({ name = KEY_NAME, env = process.env, platform =
  *             here, the newest keepTakes kept: a corpus to compare transcription models on
  * @returns {{ enabled(), transcribe(req, hint, durationMs?): Promise<{ text, model }>, transcribeAudio(audio, type, prompt, durationMs?): Promise<{ text, model }> }}
  */
-export function createTranscriber({ getKey, keepDir = null, takesDir = null, keepTakes = 0, minBytes = MIN_AUDIO_BYTES, now = () => new Date(), model = DEFAULT_TRANSCRIBE_MODEL, maxBytes = TRANSCRIBE_MAX_BYTES, fetch = globalThis.fetch, timeoutMs = 120 * 1000, log = () => {} }) {
+export function createTranscriber({ getKey, getElevenKey = async () => null, provider = 'openai', language = null, elevenModel = DEFAULT_ELEVENLABS_MODEL, keepDir = null, takesDir = null, keepTakes = 0, minBytes = MIN_AUDIO_BYTES, now = () => new Date(), model = DEFAULT_TRANSCRIBE_MODEL, maxBytes = TRANSCRIBE_MAX_BYTES, fetch = globalThis.fetch, timeoutMs = 120 * 1000, log = () => {} }) {
   async function enabled() {
-    return Boolean(await getKey());
+    return Boolean((await getKey()) || (await elevenFirst()));
+  }
+
+  /** Whether ElevenLabs transcribes first: chosen in the config and its key is there. */
+  async function elevenFirst() {
+    return provider === 'elevenlabs' && Boolean(await getElevenKey());
   }
 
   /** `durationMs`: the recording's length as the UI measured it (optional; catches made-up text). */
   async function transcribe(req, hint, durationMs = null) {
-    if (!(await getKey())) throw new HttpError(`voice input is off: no ${KEY_NAME} on this server`, 501);
+    if (!(await enabled())) throw new HttpError(`voice input is off: no ${KEY_NAME} on this server`, 501);
     const type = audioType(req.headers?.['content-type']);
     if (!type) throw new HttpError('expected an audio body (webm, ogg, mp4, mp3 or wav)', 415);
     const audio = await readAudio(req, maxBytes);
@@ -165,8 +195,12 @@ export function createTranscriber({ getKey, keepDir = null, takesDir = null, kee
     }
     try {
       const prompt = buildPrompt(hint);
-      const out = await transcribeAudio(audio, type, prompt, durationMs);
-      if (out.text) await keepTake(audio, type, { text: out.text, model: out.model, prompt, durationMs: Number(durationMs) || null });
+      const terms = keyterms({ hint });
+      const out = await transcribeAudio(audio, type, prompt, durationMs, terms);
+      if (out.text) {
+        const json = await keepTake(audio, type, { text: out.text, model: out.model, prompt, keyterms: terms, durationMs: Number(durationMs) || null });
+        if (json) void compare(json, out.model, audio, type, prompt, durationMs, terms);
+      }
       return out;
     } catch (err) {
       const kept = await keep(audio, type);
@@ -192,9 +226,9 @@ export function createTranscriber({ getKey, keepDir = null, takesDir = null, kee
     }
   }
 
-  /** Save a transcribed take for model comparisons (keepTakes), dropping the oldest beyond it. Best effort. */
+  /** Save a transcribed take for model comparisons (keepTakes), dropping the oldest beyond it; its .json path, or null. Best effort. */
   async function keepTake(audio, type, meta) {
-    if (!takesDir || !(keepTakes > 0)) return;
+    if (!takesDir || !(keepTakes > 0)) return null;
     const base = now().toISOString().replace(/[:.]/g, '-');
     try {
       await fs.mkdir(takesDir, { recursive: true });
@@ -204,13 +238,77 @@ export function createTranscriber({ getKey, keepDir = null, takesDir = null, kee
       for (const stem of stems.slice(0, Math.max(0, stems.length - keepTakes))) {
         for (const f of await fs.readdir(takesDir)) if (f.startsWith(`${stem}.`)) await fs.rm(path.join(takesDir, f), { force: true });
       }
+      return path.join(takesDir, `${base}.json`);
     } catch (err) {
       log(`transcribe: could not keep the take: ${err.message}`);
+      return null;
     }
   }
 
-  /** Audio bytes of a known `type` (audioType) → text; `prompt` steers the model. */
-  async function transcribeAudio(audio, type, prompt = BASE_PROMPT, durationMs = null) {
+  /** A kept take through the service that did not transcribe it; its text into the .json as `alt`. Best effort. */
+  async function compare(json, usedModel, audio, type, prompt, durationMs, terms) {
+    const other = usedModel === elevenModel ? 'openai' : 'elevenlabs';
+    if (other === 'elevenlabs' && !(await getElevenKey())) return;
+    if (other === 'openai' && !(await getKey())) return;
+    const t0 = Date.now();
+    let alt;
+    try {
+      const out = other === 'openai' ? await viaOpenAI(audio, type, prompt, durationMs) : await viaElevenLabs(audio, type, durationMs, terms);
+      alt = { model: out.model, text: out.text, ms: Date.now() - t0 };
+    } catch (err) {
+      alt = { model: other === 'openai' ? model : elevenModel, error: err.message, ms: Date.now() - t0 };
+    }
+    try {
+      const meta = JSON.parse(await fs.readFile(json, 'utf8'));
+      await fs.writeFile(json, `${JSON.stringify({ ...meta, alt }, null, 2)}\n`);
+    } catch {
+      /* pruned meanwhile */
+    }
+  }
+
+  /**
+   * Audio bytes of a known `type` (audioType) → text. `prompt` steers OpenAI; `terms` (default:
+   * from the prompt) are the words Scribe should expect. ElevenLabs first when configured, OpenAI
+   * when it fails or is not set up.
+   */
+  async function transcribeAudio(audio, type, prompt = BASE_PROMPT, durationMs = null, terms = null) {
+    if (await elevenFirst()) {
+      try {
+        return await viaElevenLabs(audio, type, durationMs, terms ?? keyterms({ prompt }));
+      } catch (err) {
+        if (!(await getKey())) throw err;
+        log(`transcribe: ElevenLabs failed (${err.message}), falling back to OpenAI`);
+      }
+    }
+    return viaOpenAI(audio, type, prompt, durationMs);
+  }
+
+  async function viaElevenLabs(audio, type, durationMs, terms) {
+    const key = await getElevenKey();
+    if (!key) throw new HttpError(`no ${ELEVENLABS_KEY_NAME} on this server`, 501);
+    const form = new FormData();
+    form.append('model_id', elevenModel);
+    if (language) form.append('language_code', language);
+    form.append('tag_audio_events', 'false');
+    for (const t of terms ?? []) form.append('keyterms', t);
+    form.append('file', new Blob([audio], { type }), `voice.${EXT[type]}`);
+    let res;
+    try {
+      res = await fetch(ELEVENLABS_ENDPOINT, { method: 'POST', headers: { 'xi-api-key': key }, body: form, signal: AbortSignal.timeout(timeoutMs) });
+    } catch (err) {
+      const timedOut = err?.name === 'TimeoutError';
+      throw new HttpError(timedOut ? 'transcription timed out' : `transcription service unreachable: ${err?.message ?? err}`, timedOut ? 504 : 502);
+    }
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const msg = data?.detail?.message || (typeof data?.detail === 'string' ? data.detail : '') || `HTTP ${res.status}`;
+      log(`transcribe: ElevenLabs ${res.status}: ${msg}`);
+      throw new HttpError(`transcription failed: ${msg}`, res.status === 429 ? 429 : 502);
+    }
+    return checked(String(data?.text ?? '').trim(), elevenModel, audio, type, durationMs, null);
+  }
+
+  async function viaOpenAI(audio, type, prompt, durationMs) {
     const key = await getKey();
     if (!key) throw new HttpError(`voice input is off: no ${KEY_NAME} on this server`, 501);
     const form = new FormData();
@@ -238,10 +336,14 @@ export function createTranscriber({ getKey, keepDir = null, takesDir = null, kee
       // The key's problems are this server's, not the caller's: 502, never a 401 the UI would misread.
       throw new HttpError(`transcription failed: ${msg}`, res.status === 429 ? 429 : 502);
     }
-    const text = String(data?.text ?? '').trim();
+    return checked(String(data?.text ?? '').trim(), model, audio, type, durationMs, prompt);
+  }
+
+  /** The text, or '' when it is made up (a prompt echo, more words than the audio holds); logged. */
+  function checked(text, model, audio, type, durationMs, prompt) {
     const ms = Number.isFinite(Number(durationMs)) && Number(durationMs) > 0 ? Math.round(Number(durationMs)) : null;
     const size = `${audio.length} bytes${ms ? `, ${ms} ms` : ''}, ${type}`;
-    if (promptEcho(text, prompt)) {
+    if (prompt && promptEcho(text, prompt)) {
       log(`transcribe: dropped a prompt echo (${text.length} chars from ${size}) — silent recording?`);
       return { text: '', model };
     }
@@ -249,7 +351,7 @@ export function createTranscriber({ getKey, keepDir = null, takesDir = null, kee
       log(`transcribe: dropped made-up text (${text.length} chars from ${size}) — too many words for the audio`);
       return { text: '', model };
     }
-    log(`transcribe: ${text.length} chars from ${size}`);
+    log(`transcribe: ${text.length} chars from ${size} (${model})`);
     return { text, model };
   }
 

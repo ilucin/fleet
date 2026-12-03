@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
-import { KEY_NAME, audioType, buildPrompt, createKeySource, createTranscriber, promptEcho, tooFastForAudio, voiceLogLine } from '../lib/transcribe.mjs';
+import { KEY_NAME, audioType, buildPrompt, createKeySource, createTranscriber, keyterms, promptEcho, tooFastForAudio, voiceLogLine } from '../lib/transcribe.mjs';
 
 function audioReq(body, type = 'audio/webm;codecs=opus') {
   const req = Readable.from([Buffer.from(body)]);
@@ -193,4 +193,65 @@ test('keepTakes saves transcribed takes with their text and keeps only the newes
   const off = createTranscriber({ getKey: async () => 'sk', fetch: okFetch([]), minBytes: 0, takesDir: path.join(takesDir, 'off') });
   await off.transcribe(audioReq('RIFFfake'), '', '2000');
   assert.equal(fs.existsSync(path.join(takesDir, 'off')), false);
+});
+
+// Answers by endpoint: ElevenLabs or OpenAI, each a text or an HTTP error status.
+function routedFetch(calls, { eleven = 'Napravi novi worktree.', openai = 'Napravi novi work tree.' } = {}) {
+  return async (url, init) => {
+    calls.push({ url, init });
+    const answer = url.includes('elevenlabs') ? eleven : openai;
+    if (typeof answer === 'number') return new Response(JSON.stringify({ detail: { message: 'quota exceeded' }, error: { message: 'boom' } }), { status: answer });
+    return new Response(JSON.stringify({ text: answer }), { status: 200 });
+  };
+}
+
+test('keyterms: base words, the prompt list and the hint words, cleaned and deduped', () => {
+  const terms = keyterms({ hint: 'api-public-specs, fleet', prompt: 'x Pojmovi: Košara, R2-D2.' });
+  for (const t of ['Claude', 'fleet', 'Košara', 'R2 D2', 'api', 'public', 'specs']) assert.ok(terms.includes(t), t);
+  assert.equal(terms.filter((t) => t.toLowerCase() === 'fleet').length, 1);
+  assert.ok(terms.every((t) => /^[\p{L}\p{N} ]+$/u.test(t)));
+});
+
+test('provider elevenlabs: Scribe transcribes, with the language and the session words as keyterms', async () => {
+  const calls = [];
+  const tr = createTranscriber({ getKey: async () => 'sk', getElevenKey: async () => 'xi', provider: 'elevenlabs', language: 'hr', minBytes: 0, fetch: routedFetch(calls) });
+  assert.deepEqual(await tr.transcribe(audioReq('RIFFfake'), 'my-session, fleet', '2000'), { text: 'Napravi novi worktree.', model: 'scribe_v2' });
+  assert.equal(calls.length, 1);
+  const { url, init } = calls[0];
+  assert.equal(url, 'https://api.elevenlabs.io/v1/speech-to-text');
+  assert.equal(init.headers['xi-api-key'], 'xi');
+  assert.equal(init.body.get('model_id'), 'scribe_v2');
+  assert.equal(init.body.get('language_code'), 'hr');
+  const terms = init.body.getAll('keyterms');
+  assert.ok(terms.includes('session') && terms.includes('worktree'));
+});
+
+test('provider elevenlabs falls back to OpenAI when Scribe fails, and is off without its key', async () => {
+  const logs = [];
+  const calls = [];
+  const tr = createTranscriber({ getKey: async () => 'sk', getElevenKey: async () => 'xi', provider: 'elevenlabs', minBytes: 0, fetch: routedFetch(calls, { eleven: 429 }), log: (m) => logs.push(m) });
+  assert.deepEqual(await tr.transcribe(audioReq('RIFFfake'), '', '2000'), { text: 'Napravi novi work tree.', model: 'gpt-4o-transcribe' });
+  assert.ok(logs.some((l) => /ElevenLabs failed .*falling back/.test(l)));
+  // No ElevenLabs key: OpenAI straight away.
+  const calls2 = [];
+  const noXi = createTranscriber({ getKey: async () => 'sk', provider: 'elevenlabs', minBytes: 0, fetch: routedFetch(calls2) });
+  assert.equal((await noXi.transcribe(audioReq('RIFFfake'), '', '2000')).model, 'gpt-4o-transcribe');
+  assert.equal(calls2.length, 1);
+  // Only an ElevenLabs key: still on.
+  const onlyXi = createTranscriber({ getKey: async () => null, getElevenKey: async () => 'xi', provider: 'elevenlabs', minBytes: 0, fetch: routedFetch([]) });
+  assert.equal(await onlyXi.enabled(), true);
+  assert.equal((await onlyXi.transcribe(audioReq('RIFFfake'), '', '2000')).model, 'scribe_v2');
+});
+
+test('a kept take gets the other provider\'s text as alt, in the background', async () => {
+  const takesDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-voice-')), 'takes');
+  const tr = createTranscriber({ getKey: async () => 'sk', getElevenKey: async () => 'xi', provider: 'elevenlabs', minBytes: 0, takesDir, keepTakes: 5, fetch: routedFetch([]), now: () => new Date('2026-12-03T10:00:00Z') });
+  await tr.transcribe(audioReq('RIFFfake'), 'sess', '2000');
+  const json = path.join(takesDir, '2026-12-03T10-00-00-000Z.json');
+  for (let i = 0; i < 50 && !JSON.parse(fs.readFileSync(json, 'utf8')).alt; i += 1) await new Promise((r) => setTimeout(r, 5));
+  const meta = JSON.parse(fs.readFileSync(json, 'utf8'));
+  assert.equal(meta.model, 'scribe_v2');
+  assert.equal(meta.text, 'Napravi novi worktree.');
+  assert.equal(meta.alt.model, 'gpt-4o-transcribe');
+  assert.equal(meta.alt.text, 'Napravi novi work tree.');
 });
