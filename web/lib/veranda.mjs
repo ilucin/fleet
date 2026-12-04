@@ -803,6 +803,8 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
     const messages = (r?.messages ?? []).map((m) => ({
       id: m.id,
       kind: m.kind ?? null,
+      // An agent's post: this session's own, or (in a shared room) the other session's.
+      ...(m.kind === 'agent' ? { own: (m.author?.name ?? '') === (l.label ?? l.sessionName ?? '').slice(0, MAX_LABEL) || !l.sessionName } : {}),
       name: sanitizeName(m.author?.name ?? m.author?.username ?? ''),
       username: sanitizeName(m.author?.username ?? ''),
       text: sanitizeGuestText(m.text, MAX_REPLY),

@@ -293,6 +293,9 @@ pub fn history(limit: Option<u32>, after: Option<u64>, json: bool) -> Result<()>
 
 fn message_text(m: &Value) -> String {
     let who = match m["kind"].as_str() {
+        Some("agent") if m["own"].as_bool() == Some(false) => {
+            format!("{} (agent session)", m["name"].as_str().unwrap_or("agent"))
+        }
         Some("agent") => "[you]".to_string(),
         Some("system") => "[system]".to_string(),
         _ => {
@@ -407,6 +410,8 @@ mod tests {
         assert!(t.ends_with("· id 7\nhi"), "{t}");
         let a = json!({ "id": 8, "kind": "agent", "text": "ok" });
         assert!(message_text(&a).starts_with("• [you] at ?"));
+        let p = json!({ "id": 10, "kind": "agent", "own": false, "name": "kosara-agent", "text": "ok" });
+        assert!(message_text(&p).starts_with("• kosara-agent (agent session) at ?"));
         let f = json!({ "id": 9, "kind": "guest", "name": "Ana", "text": "", "files": [{ "name": "shot.png", "type": "image/png", "size": 3 }] });
         assert!(
             message_text(&f).ends_with("· id 9\n\n[file: shot.png (image/png)]"),

@@ -303,6 +303,8 @@ test('a shared room: each session posts under its own name, hears the other, the
   fx.advance(10000);
   await fx.bridge.tick();
   assert.equal(fx.veranda.rooms.get('demo').state, 'idle');
+  const h = await fx.bridge.history({ pane: '%5' });
+  assert.deepEqual(h.messages.filter((m) => m.kind === 'agent').map((m) => [m.name, m.own]), [['demo', true], ['other', false]]);
   // Expiry of one leaves the room to the other.
   const room = fx.veranda.rooms.get('demo');
   await fx.bridge.extend({ room: undefined, id: (await fx.bridge.list()).links[1].id, minutes: 60 });
