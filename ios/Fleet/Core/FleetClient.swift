@@ -1,0 +1,137 @@
+import Foundation
+
+struct APIError: LocalizedError {
+    var status: Int
+    var message: String
+    var errorDescription: String? { status > 0 ? "\(message) (\(status))" : message }
+}
+
+/// HTTP client for one Fleet web server. Every `/api/hosts/:host/…` route is proxied by that
+/// server to the host that runs the session, so the app only ever talks to one origin.
+struct FleetClient {
+    var baseURL: URL
+    var token: String?
+
+    private static let session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.timeoutIntervalForRequest = 30
+        c.waitsForConnectivity = false
+        return URLSession(configuration: c)
+    }()
+
+    private func url(_ path: String, query: [String: String] = [:]) -> URL {
+        var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
+        comps.path = (comps.path.hasSuffix("/") ? String(comps.path.dropLast()) : comps.path) + path
+        if !query.isEmpty { comps.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) } }
+        return comps.url!
+    }
+
+    private func request(_ method: String, _ path: String, query: [String: String] = [:],
+                         body: Data? = nil, contentType: String? = nil, timeout: TimeInterval? = nil) -> URLRequest {
+        var r = URLRequest(url: url(path, query: query))
+        r.httpMethod = method
+        r.httpBody = body
+        if let contentType { r.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+        if let token, !token.isEmpty { r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let timeout { r.timeoutInterval = timeout }
+        return r
+    }
+
+    private func send(_ r: URLRequest) async throws -> Data {
+        let (data, resp) = try await Self.session.data(for: r)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let msg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
+                ?? (status == 401 ? "Sign-in required: set the server token" : HTTPURLResponse.localizedString(forStatusCode: status))
+            throw APIError(status: status, message: msg)
+        }
+        return data
+    }
+
+    func get<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> T {
+        try JSONDecoder().decode(T.self, from: try await send(request("GET", path, query: query)))
+    }
+
+    @discardableResult
+    func post(_ path: String, json: [String: Any]) async throws -> Data {
+        let body = try JSONSerialization.data(withJSONObject: json)
+        return try await send(request("POST", path, body: body, contentType: "application/json"))
+    }
+
+    // MARK: Endpoints
+
+    func health() async throws -> [String: AnyDecodable] { try await get("/api/health") }
+    func settings() async throws -> SettingsResponse { try await get("/api/settings") }
+    func fleet() async throws -> FleetResponse { try await get("/api/fleet") }
+    func groups() async throws -> GroupsResponse { try await get("/api/groups") }
+
+    private func sessionPath(_ s: Session, _ rest: String) -> String {
+        "/api/hosts/\(s.host.pathEscaped)/sessions/\(s.session_id.pathEscaped)/\(rest)"
+    }
+
+    func messages(_ s: Session, limit: Int) async throws -> MessagesResponse {
+        try await get(sessionPath(s, "messages"), query: ["limit": String(limit)])
+    }
+
+    func send(_ s: Session, text: String) async throws {
+        try await post(sessionPath(s, "send"), json: ["text": text])
+    }
+
+    func queue(_ s: Session, text: String) async throws {
+        try await post(sessionPath(s, "queue"), json: ["text": text])
+    }
+
+    func key(_ s: Session, _ key: String) async throws {
+        try await post(sessionPath(s, "keys"), json: ["key": key])
+    }
+
+    func answer(_ s: Session, toolUseId: String, answers: [[String: Any]]) async throws {
+        try await post(sessionPath(s, "answer"), json: ["toolUseId": toolUseId, "answers": answers])
+    }
+
+    func brief(_ s: Session) async throws -> Brief { try await get(sessionPath(s, "brief")) }
+
+    /// Raw bytes, stored on the session's host; the returned absolute path goes into the message.
+    func upload(host: String, name: String, data: Data, mime: String) async throws -> UploadResponse {
+        let r = request("POST", "/api/hosts/\(host.pathEscaped)/uploads", query: ["name": name],
+                        body: data, contentType: mime, timeout: 120)
+        return try JSONDecoder().decode(UploadResponse.self, from: try await send(r))
+    }
+
+    func transcribe(audio: Data, mime: String, hint: String, ms: Int) async throws -> TranscribeResponse {
+        let r = request("POST", "/api/transcribe", query: ["hint": String(hint.prefix(400)), "ms": String(ms)],
+                        body: audio, contentType: mime, timeout: 90)
+        return try JSONDecoder().decode(TranscribeResponse.self, from: try await send(r))
+    }
+
+    func speak(_ text: String) async throws -> Data {
+        let body = try JSONSerialization.data(withJSONObject: ["text": text])
+        return try await send(request("POST", "/api/speak", body: body, contentType: "application/json", timeout: 60))
+    }
+
+    func voiceLog(_ event: String, _ fields: [String: Any] = [:]) {
+        var json = fields
+        json["event"] = event
+        json["label"] = "ios"
+        Task { _ = try? await post("/api/voice-log", json: json) }
+    }
+
+    func bridge(_ name: String) async throws -> BridgeResponse { try await get("/api/\(name)") }
+}
+
+extension String {
+    var pathEscaped: String { addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? self }
+}
+
+/// Decodes any JSON value; used where only a reachability check matters.
+struct AnyDecodable: Decodable {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { return }
+        if (try? c.decode(Bool.self)) != nil { return }
+        if (try? c.decode(Double.self)) != nil { return }
+        if (try? c.decode(String.self)) != nil { return }
+        if (try? c.decode([AnyDecodable].self)) != nil { return }
+        _ = try? c.decode([String: AnyDecodable].self)
+    }
+}

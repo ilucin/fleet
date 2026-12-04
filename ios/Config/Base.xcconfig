@@ -1,0 +1,4 @@
+// Shared build settings. The signing team stays out of the repo: put
+//   DEVELOPMENT_TEAM = <team id>
+// in Config/Local.xcconfig (gitignored). Simulator builds need no team.
+#include? "Local.xcconfig"
