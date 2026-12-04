@@ -232,4 +232,26 @@ enum SessionKind: String, CaseIterable, Identifiable {
         case .apps: "Apps"
         }
     }
+    var icon: String {
+        switch self {
+        case .sessions: "terminal.fill"
+        case .bots: "gearshape.2.fill"
+        case .slack: "number"
+        case .veranda: "bubble.left.and.bubble.right.fill"
+        case .github: "arrow.triangle.pull"
+        case .productive: "checkmark.seal.fill"
+        case .apps: "square.grid.2x2.fill"
+        }
+    }
+    var tint: Color {
+        switch self {
+        case .sessions: .indigo
+        case .bots: .teal
+        case .slack: .purple
+        case .veranda: .orange
+        case .github: Color(.label)
+        case .productive: .blue
+        case .apps: .pink
+        }
+    }
 }

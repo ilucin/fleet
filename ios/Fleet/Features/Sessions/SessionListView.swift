@@ -16,10 +16,13 @@ struct SessionListView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
+            let sections = model.sections(scope: scope, host: host, kind: kind, search: search)
             List {
-                kindChips
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+                if !sections.isEmpty && search.isEmpty {
+                    StatsStrip(sessions: sections.flatMap(\.sessions))
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
                 if let err = model.listError {
                     Label(err, systemImage: "wifi.exclamationmark").foregroundStyle(.red).font(.footnote)
                 }
@@ -27,12 +30,13 @@ struct SessionListView: View {
                     Label("\(h.name) unreachable", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange).font(.footnote)
                 }
-                let sections = model.sections(scope: scope, host: host, kind: kind, search: search)
                 ForEach(sections) { section in
                     Section {
                         if !collapsed.contains(section.id) {
                             ForEach(section.sessions) { s in
-                                NavigationLink(value: s.id) { SessionRow(session: s, showHost: host == nil) }
+                                NavigationLink(value: s.id) {
+                                SessionRow(session: s, showHost: host == nil, kind: model.kinds(of: s).sorted { $0.rawValue < $1.rawValue }.first ?? .sessions)
+                            }
                             }
                         }
                     } header: {
@@ -40,13 +44,20 @@ struct SessionListView: View {
                             withAnimation { collapsed.formSymmetricDifference([section.id]) }
                         } label: {
                             HStack(spacing: 6) {
-                                Image(systemName: collapsed.contains(section.id) ? "chevron.right" : "chevron.down")
-                                    .font(.caption2.weight(.semibold))
-                                Text(section.label)
+                                Text(section.label).font(.footnote.weight(.semibold)).textCase(nil).foregroundStyle(.primary)
+                                Text("\(section.sessions.count)").font(.caption2.weight(.semibold)).monospacedDigit()
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(Color(.tertiarySystemFill), in: Capsule())
+                                if section.waiting > 0 {
+                                    Text("\(section.waiting) need\(section.waiting == 1 ? "s" : "") you").font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.orange)
+                                }
                                 Spacer()
-                                if section.waiting > 0 { StatusDot(state: .waiting) }
-                                Text("\(section.sessions.count)").monospacedDigit()
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2.weight(.bold))
+                                    .rotationEffect(.degrees(collapsed.contains(section.id) ? -90 : 0))
                             }
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -57,6 +68,9 @@ struct SessionListView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .listSectionSpacing(.compact)
+            .contentMargins(.top, 4, for: .scrollContent)
+            .safeAreaInset(edge: .top, spacing: 0) { kindChips }
             .searchable(text: $search)
             .refreshable { await model.refresh() }
             .navigationBarTitleDisplayMode(.inline)
@@ -108,35 +122,79 @@ struct SessionListView: View {
             HStack(spacing: 8) {
                 if let host {
                     Button { hostFilter = "" } label: {
-                        Label(host, systemImage: "xmark").labelStyle(TrailingIconLabel())
-                    }
-                    .buttonStyle(ChipStyle(selected: true))
-                }
-                ForEach(model.availableKinds(scope, host: host)) { k in
-                    Button { kind = k } label: {
-                        HStack(spacing: 4) {
-                            Text(k.label)
-                            Text("\(model.count(scope, host: host, kind: k))").foregroundStyle(.secondary).monospacedDigit()
+                        HStack(spacing: 5) {
+                            Image(systemName: "desktopcomputer").font(.caption)
+                            Text(host)
+                            Image(systemName: "xmark").font(.caption2.weight(.bold))
                         }
                     }
-                    .buttonStyle(ChipStyle(selected: kind == k))
+                    .buttonStyle(ChipStyle(selected: true, tint: .gray))
+                }
+                ForEach(model.availableKinds(scope, host: host)) { k in
+                    let n = model.count(scope, host: host, kind: k)
+                    Button { withAnimation(.snappy) { kind = k } } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: k.icon).font(.caption.weight(.semibold))
+                            Text(k.label)
+                            Text("\(n)").font(.caption.weight(.bold)).monospacedDigit()
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(kind == k ? Color.white.opacity(0.25) : Color(.tertiarySystemFill), in: Capsule())
+                        }
+                    }
+                    .buttonStyle(ChipStyle(selected: kind == k, tint: k.tint))
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 4)
+            .padding(.vertical, 8)
         }
+        .scrollClipDisabled()
+        .background(.bar)
     }
 }
 
 struct ChipStyle: ButtonStyle {
     var selected: Bool
+    var tint: Color = .accentColor
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(selected ? .semibold : .regular))
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(selected ? Color.accentColor.opacity(0.18) : Color(.secondarySystemGroupedBackground), in: Capsule())
-            .foregroundStyle(selected ? Color.accentColor : Color.primary)
-            .opacity(configuration.isPressed ? 0.6 : 1)
+            .font(.subheadline.weight(.semibold))
+            .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 7)
+            .background {
+                Capsule().fill(selected ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(Color(.secondarySystemGroupedBackground)))
+                    .shadow(color: selected ? tint.opacity(0.35) : .black.opacity(0.06), radius: selected ? 6 : 2, y: 2)
+            }
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .animation(.snappy, value: configuration.isPressed)
+    }
+}
+
+/// Needs you / working / idle at a glance, for what the filters show.
+struct StatsStrip: View {
+    var sessions: [Session]
+    var body: some View {
+        HStack(spacing: 10) {
+            tile(.waiting, "Needs you", "hand.raised.fill", .orange)
+            tile(.busy, "Working", "bolt.fill", .green)
+            tile(.idle, "Idle", "moon.zzz.fill", .gray)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 6)
+    }
+    private func tile(_ st: SessionState, _ label: String, _ icon: String, _ c: Color) -> some View {
+        let n = sessions.filter { $0.state == st }.count
+        return HStack(spacing: 8) {
+            Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(n > 0 ? c : .secondary)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("\(n)").font(.headline.weight(.bold)).monospacedDigit().contentTransition(.numericText())
+                Text(label).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(n > 0 && st != .idle ? AnyShapeStyle(c.opacity(0.12)) : AnyShapeStyle(Color(.secondarySystemGroupedBackground)))
+        }
     }
 }
 
@@ -149,12 +207,23 @@ struct TrailingIconLabel: LabelStyle {
 struct SessionRow: View {
     var session: Session
     var showHost = true
+    var kind: SessionKind = .sessions
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            StatusDot(state: session.state).padding(.top, 6)
+        HStack(alignment: .center, spacing: 12) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(kind.tint.gradient)
+                .frame(width: 38, height: 38)
+                .overlay { Image(systemName: kind.icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(.white) }
+                .overlay(alignment: .bottomTrailing) {
+                    StatusDot(state: session.state)
+                        .padding(2.5)
+                        .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
+                        .offset(x: 4, y: 4)
+                }
+                .opacity(session.state == .idle || session.state == .unknown ? 0.75 : 1)
             VStack(alignment: .leading, spacing: 3) {
-                Text(session.displayTitle).font(.body.weight(.medium)).lineLimit(2)
+                Text(session.displayTitle).font(.body.weight(.semibold)).lineLimit(2)
                 HStack(spacing: 4) {
                     if !subtitle.isEmpty { Text(subtitle) }
                     if let d = session.lastActivity {
@@ -163,12 +232,15 @@ struct SessionRow: View {
                     }
                 }
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if session.state == .waiting, let why = session.waiting_for, !why.isEmpty {
-                    Text("needs you · \(why)").font(.caption).foregroundStyle(.orange).lineLimit(1)
+                if session.state == .waiting {
+                    Label((session.waiting_for?.isEmpty == false ? session.waiting_for! : "needs you"), systemImage: "hand.raised.fill")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.orange).lineLimit(1)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.14), in: Capsule())
                 }
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
     }
 
     private var subtitle: String {
