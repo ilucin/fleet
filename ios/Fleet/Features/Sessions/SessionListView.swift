@@ -7,6 +7,7 @@ struct SessionListView: View {
     @AppStorage("list.host") private var hostFilter = ""
     @State private var search = ""
     @State private var showServer = false
+    @State private var showNew = false
     @State private var path = NavigationPath()
 
     private var host: String? {
@@ -60,18 +61,29 @@ struct SessionListView: View {
                     .fixedSize()
                 }
                 ToolbarItem(placement: .topBarLeading) { hostMenu }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { showServer = true } label: { Image(systemName: "gearshape") }
+                    Button { showNew = true } label: { Image(systemName: "plus") }
+                        .accessibilityLabel("New session")
                 }
             }
             .navigationDestination(for: String.self) { id in
                 ChatScreen(sessionID: id)
             }
             .sheet(isPresented: $showServer) { SettingsView() }
+            .sheet(isPresented: $showNew) { NewSessionView(prefill: nil).newSessionSheet() }
+            .onChange(of: model.openRequest) { _, id in
+                guard let id else { return }
+                model.openRequest = nil
+                var p = NavigationPath()
+                p.append(id)
+                path = p
+            }
             .task {
                 // Debug/screenshot hook: launch with `-openSession <host>/<session_id>`.
                 if let id = UserDefaults.standard.string(forKey: "openSession"), path.isEmpty { path.append(id) }
                 if UserDefaults.standard.bool(forKey: "openSettings") { showServer = true }
+                if UserDefaults.standard.bool(forKey: "openNew") { showNew = true }
             }
             .onChange(of: scope) { _, _ in hostFilter = "" }
             .overlay {

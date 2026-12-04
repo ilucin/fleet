@@ -15,6 +15,54 @@ struct FleetHost: Decodable {
     var shared: Bool?
     var error: String?
     var sessions: [Session]?
+    /// `spawn: false`: the host runs no agent sessions.
+    var spawn: Bool?
+    var spawnDirs: [SpawnDir]?
+    /// Allowed, offered only on request in New session.
+    var hiddenSpawnDirs: [SpawnDir]?
+}
+
+struct SpawnDir: Decodable, Hashable { var label: String; var path: String }
+struct ModelOption: Decodable, Hashable { var id: String; var label: String }
+
+struct HarnessInfo: Decodable, Hashable {
+    var id: String
+    var label: String
+    var command: String?
+    var installed: Bool?
+    var models: [ModelOption]?
+    var defaultModel: String?
+    var defaultEffort: String?
+}
+struct HarnessesResponse: Decodable { var harnesses: [HarnessInfo]? }
+
+struct SpawnResponse: Decodable {
+    var host: String?
+    var name: String
+    var tmuxSession: String?
+    var harness: String?
+    var usage: Usage?
+    struct Usage: Decodable { var primary: String?; var note: String?; var fellBack: Bool? }
+}
+
+struct StackSpawnResponse: Decodable {
+    var host: String?
+    var stack: StackView?
+    var created: Bool?
+    var generated: Bool?
+    var spawn: Spawned?
+    struct StackView: Decodable { var label: String? }
+    struct Spawned: Decodable { var host: String?; var name: String?; var tmuxSession: String? }
+}
+
+struct UsageCheck: Decodable {
+    var enabled: Bool
+    var harness: String?
+    var fellBack: Bool?
+    var primaryState: State?
+    var fallback: Fallback?
+    struct State: Decodable { var exhausted: Bool?; var reasons: [String]? }
+    struct Fallback: Decodable { var harness: String?; var usable: Bool?; var whyNot: String? }
 }
 
 struct Session: Decodable, Identifiable, Hashable {
@@ -146,6 +194,8 @@ struct SettingsResponse: Decodable {
     var uploads: Uploads?
     var transcribe: Flag?
     var speak: Flag?
+    var models: [ModelOption]?
+    var stacks: Flag?
     struct Uploads: Decodable { var maxMB: Double? }
     struct Flag: Decodable { var enabled: Bool? }
 }
@@ -158,6 +208,7 @@ struct Brief: Decodable {
     var markdown: String?
     var parsed: Parsed?
     var generating: Bool?
+    var continuePrompt: String?
     struct Parsed: Decodable { var summary: String?; var resources: [Resource]?; var todos: [Todo]? }
     struct Resource: Decodable, Hashable { var kind: String?; var label: String?; var url: String?; var path: String?; var text: String; var prState: String? }
     struct Todo: Decodable, Hashable { var done: Bool; var text: String }

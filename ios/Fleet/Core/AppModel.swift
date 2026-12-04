@@ -108,13 +108,48 @@ final class AppModel {
     /// The list's sessions: snoozed ones are set aside until their time.
     var sessions: [Session] { allSessions.filter { !$0.isSnoozed } }
 
+    // MARK: New session
+
+    /// Hosts a session can start on: reachable, not `spawn: false`; mine first, shared sheds last.
+    var spawnTargets: [FleetHost] {
+        let ok = hosts.filter { $0.ok != false && $0.spawn != false }
+        return ok.filter { $0.shared != true } + ok.filter { $0.shared == true }
+    }
+
+    /// GET …/harnesses per host, asked once per app run (nil inside: unknown / older server).
+    var harnessCache: [String: [HarnessInfo]?] = [:]
+    func loadHarnesses(_ host: String) async {
+        guard harnessCache[host] == nil, let client else { return }
+        let r = try? await client.harnesses(host: host)
+        harnessCache[host] = .some(r?.harnesses)
+    }
+
+    /// The list opens this session (a freshly spawned one): replaces whatever is open.
+    var openRequest: String?
+
+    /// After a spawn: poll the fleet until the session registers (its tmux session or name), up to 45 s.
+    func watchForSpawned(host: String, name: String, tmux: String?) async -> Session? {
+        let deadline = Date().addingTimeInterval(45)
+        while Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(1500))
+            await refresh()
+            if let s = allSessions.first(where: { $0.host == host && (($0.tmux_session != nil && $0.tmux_session == (tmux ?? name)) || $0.name == name) }) {
+                return s
+            }
+        }
+        return nil
+    }
+
     /// A short confirmation at the bottom of the screen (web: the toasts).
     var toast: Toast?
-    struct Toast: Equatable { var title: String; var detail: String?; var error = false; var id = UUID() }
-    func show(_ title: String, _ detail: String? = nil, error: Bool = false) {
-        let t = Toast(title: title, detail: detail, error: error)
+    struct Toast: Equatable { var title: String; var detail: String?; var error = false; var loading = false; var id = UUID() }
+    /// `sticky`: stays until replaced (a spawn being watched).
+    @discardableResult
+    func show(_ title: String, _ detail: String? = nil, error: Bool = false, loading: Bool = false, sticky: Bool = false) -> UUID {
+        let t = Toast(title: title, detail: detail, error: error, loading: loading)
         toast = t
-        Task { try? await Task.sleep(for: .seconds(3)); if toast?.id == t.id { toast = nil } }
+        if !sticky { Task { try? await Task.sleep(for: .seconds(error ? 5 : 3)); if toast?.id == t.id { toast = nil } } }
+        return t.id
     }
 
     var unreachableHosts: [FleetHost] { hosts.filter { $0.ok == false } }

@@ -11,6 +11,7 @@ struct ChatScreen: View {
     @State private var draft = ""
     @State private var sendError: String?
     @State private var showDetails = false
+    @State private var newPrefill: SpawnPrefill?
     @State private var countdown: Countdown?
     @State private var fileLinks = FileLinks()
     @State private var preview: FileStat?
@@ -59,12 +60,16 @@ struct ChatScreen: View {
             }
         }
         .sheet(isPresented: $showDetails) {
-            SessionDetailsView(sessionID: sessionID, onLeave: { dismissChat() })
+            SessionDetailsView(sessionID: sessionID, onLeave: { dismissChat() }, onNewFromHere: { p in
+                // After the drawer is gone (one sheet at a time).
+                Task { try? await Task.sleep(for: .milliseconds(450)); newPrefill = p }
+            })
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(Theme.background)
                 .presentationCornerRadius(24)
         }
+        .sheet(item: $newPrefill) { p in NewSessionView(prefill: p).newSessionSheet() }
         .task {
             // Debug/screenshot hook: `-openDetails YES` with `-openSession`.
             if UserDefaults.standard.bool(forKey: "openDetails") { showDetails = true }

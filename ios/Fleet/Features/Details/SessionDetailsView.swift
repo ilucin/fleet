@@ -8,6 +8,8 @@ struct SessionDetailsView: View {
     var sessionID: String
     /// After close / deactivate / snooze: back to the list.
     var onLeave: () -> Void
+    /// "New session from here" (Hand off / Sibling).
+    var onNewFromHere: (SpawnPrefill) -> Void = { _ in }
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -137,6 +139,9 @@ struct SessionDetailsView: View {
 
     private var actions: some View {
         HStack(spacing: 6) {
+            if let s = session {
+                OutlineButton("New", systemImage: "arrow.triangle.branch") { newFromHere(s) }
+            }
             if let cmd = attachCommand {
                 OutlineButton("Attach", systemImage: "apple.terminal") {
                     UIPasteboard.general.string = cmd
@@ -146,6 +151,22 @@ struct SessionDetailsView: View {
             OutlineButton(hideNotes ? "Show notes" : "Hide notes", systemImage: "text.alignleft") { hideNotes.toggle() }
         }
         .padding(.top, 2).padding(.bottom, 8)
+    }
+
+    /// Web: SessionScreen newFromHere: this host and directory, the brief's continue prompt, Sibling offered.
+    private func newFromHere(_ s: Session) {
+        let home = s.stack.map { $0.host ?? s.host } ?? s.host
+        let sibling: SiblingTarget? = app.settings?.stacks?.enabled == false ? nil : SiblingTarget(
+            host: home,
+            sessionId: s.stack != nil && home != s.host ? nil : s.session_id,
+            stackId: s.stack != nil && home != s.host ? s.stack?.id : nil,
+            cwd: s.cwd, cwdHost: s.host,
+            label: s.stack?.label ?? s.displayTitle,
+            creates: s.stack == nil)
+        let cp = brief?.continuePrompt?.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression) ?? ""
+        let prefill = SpawnPrefill(host: s.host, dir: s.cwd, prompt: cp.isEmpty ? "" : cp + "\n\n", sibling: sibling)
+        dismiss()
+        onNewFromHere(prefill)
     }
 
     private var attachCommand: String? {

@@ -58,6 +58,10 @@ struct FleetClient {
         return try await send(request("POST", path, body: body, contentType: "application/json"))
     }
 
+    func postJSON<T: Decodable>(_ path: String, json: [String: Any]) async throws -> T {
+        try JSONDecoder().decode(T.self, from: try await post(path, json: json))
+    }
+
     // MARK: Endpoints
 
     func health() async throws -> [String: AnyDecodable] { try await get("/api/health") }
@@ -100,6 +104,27 @@ struct FleetClient {
     }
 
     func brief(_ s: Session) async throws -> Brief { try await get(sessionPath(s, "brief")) }
+
+    // MARK: New session
+
+    func harnesses(host: String) async throws -> HarnessesResponse { try await get("/api/hosts/\(host.pathEscaped)/harnesses") }
+
+    func spawn(host: String, body: [String: Any]) async throws -> SpawnResponse {
+        try await postJSON("/api/hosts/\(host.pathEscaped)/spawn", json: body)
+    }
+    /// A sibling of `sessionId` in its stack (the stack is created around it when it has none).
+    func spawnSibling(host: String, sessionId: String, body: [String: Any]) async throws -> StackSpawnResponse {
+        try await postJSON("/api/hosts/\(host.pathEscaped)/sessions/\(sessionId.pathEscaped)/stack/spawn", json: body)
+    }
+    /// A new session in an existing stack (the stack's home host).
+    func spawnInStack(host: String, stackId: String, body: [String: Any]) async throws -> StackSpawnResponse {
+        try await postJSON("/api/hosts/\(host.pathEscaped)/stacks/\(stackId.pathEscaped)/spawn", json: body)
+    }
+    func usageCheck(host: String, harness: String, model: String) async throws -> UsageCheck {
+        var q = ["harness": harness]
+        if !model.isEmpty { q["model"] = model }
+        return try await get("/api/hosts/\(host.pathEscaped)/usage/check", query: q)
+    }
 
     struct ActionResponse: Decodable { var name: String?; var title: String?; var terminal: String? }
     /// Close: ends the agent and its terminal.

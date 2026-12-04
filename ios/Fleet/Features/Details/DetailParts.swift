@@ -161,8 +161,12 @@ struct ToastView: View {
     var toast: AppModel.Toast
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: toast.error ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(toast.error ? Theme.destructive : Theme.busy)
+            if toast.loading {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: toast.error ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(toast.error ? Theme.destructive : Theme.busy)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(toast.title).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.foreground)
                 if let d = toast.detail { Text(d).font(.caption).foregroundStyle(Theme.mutedForeground).lineLimit(2) }
