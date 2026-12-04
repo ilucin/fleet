@@ -812,6 +812,8 @@ export function normalizeConfig(
   }
   if (ib.comms != null && typeof ib.comms !== 'boolean') throw new Error('config.inbox.comms must be true or false');
   if (ib.comms != null) inbox.comms = ib.comms;
+  // `tasks` as the CLI reads it (its Productive token): one of the inbox's token sources.
+  inbox.tasks = isObject(raw.tasks) ? { token: typeof raw.tasks.token === 'string' ? raw.tasks.token : null, keychain: typeof raw.tasks.keychain === 'string' ? raw.tasks.keychain : null } : null;
   inbox.enabled = inbox.host != null && inbox.host === self.trim();
   if (env.FLEET_WEB_INBOX != null && env.FLEET_WEB_INBOX !== '' && /^(0|false|off|no)$/i.test(env.FLEET_WEB_INBOX)) inbox.enabled = false;
   if (!featureOn(features, 'inbox')) {

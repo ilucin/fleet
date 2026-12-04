@@ -8,6 +8,7 @@ import { createHttpServer } from '../lib/app.mjs';
 import { createFleet } from '../lib/fleet.mjs';
 import { normalizeConfig } from '../lib/config.mjs';
 import { FEATURE_IDS, featureSwitches, featuresView } from '../lib/features.mjs';
+import { hasInboxToken, INBOX_TOKEN_HINT, inboxTokens } from '../lib/inbox.mjs';
 
 function listen(server) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
@@ -107,4 +108,27 @@ test('POST /api/features/<id> writes the switch through the CLI; bad input is re
   assert.equal((await call(`${url}/api/features/inbox`, 'POST', { enabled: 'yes' })).status, 400);
   assert.equal((await call(`${url}/api/features/inbox`)).status, 405);
   assert.equal(sets.length, 1);
+});
+
+test('inboxTokens: a Slack user token, a Productive token or a GitHub login; none → the inbox does not run', async () => {
+  const none = await inboxTokens({ env: {}, gh: async () => Promise.reject(new Error('not logged in')) });
+  assert.deepEqual(none, { slack: false, productive: false, github: false });
+  assert.equal(hasInboxToken(none), false);
+  assert.equal((await inboxTokens({ env: {}, slackToken: 'xoxp-1' })).slack, true);
+  assert.equal((await inboxTokens({ env: { PRODUCTIVE_API_TOKEN: 't' } })).productive, true);
+  assert.equal((await inboxTokens({ env: {}, tasks: { token: 't' } })).productive, true);
+  const asked = [];
+  const kc = await inboxTokens({ env: {}, tasks: { keychain: 'PRODUCTIVE_TOKEN' }, keychain: async (n) => (asked.push(n), 'secret') });
+  assert.deepEqual([kc.productive, asked], [true, ['PRODUCTIVE_TOKEN']]);
+  assert.equal((await inboxTokens({ env: {}, gh: async () => ({ stdout: 'gho_x\n' }) })).github, true);
+  assert.equal((await inboxTokens({ env: { GH_TOKEN: 'x' } })).github, true);
+});
+
+test('the inbox host without a token: Settings says what it needs, /api/inbox says why it is off', async (t) => {
+  const { url } = await startApi(t, { inbox: { host: 'laptop' } }, { inboxTokens: { slack: false, productive: false, github: false } });
+  const by = Object.fromEntries((await call(`${url}/api/features`)).body.features.map((f) => [f.id, f]));
+  assert.deepEqual(by.inbox.missing, [INBOX_TOKEN_HINT]);
+  const r = await call(`${url}/api/inbox`);
+  assert.equal(r.body.enabled, false);
+  assert.match(r.body.error, /token/);
 });

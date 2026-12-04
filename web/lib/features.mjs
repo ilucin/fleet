@@ -15,7 +15,10 @@ export const FEATURES = [
     id: 'inbox',
     label: 'Inbox',
     summary: 'One live to-do list of what waits on you: pull requests, Productive tasks, sessions, Slack and mail, with an AI brief of the day.',
-    requires: ['inbox.host: the machine that scans (fleet config set inbox.host \'"<host>"\')'],
+    requires: [
+      'inbox.host: the machine that scans (fleet config set inbox.host \'"<host>"\')',
+      'on that machine, a token for at least one source: FLEET_INBOX_SLACK_TOKEN (Slack user token), a Productive API token (tasks.token / tasks.keychain) or a GitHub login (gh auth login)',
+    ],
     beta: true,
   },
   {

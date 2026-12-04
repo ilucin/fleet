@@ -42,7 +42,7 @@ import { createBriefExtractor } from './lib/brief-extract.mjs';
 import { createBeads } from './lib/beads.mjs';
 import { createBriefStore, createBriefs, createClaudeAsk, gitInfo } from './lib/briefs.mjs';
 import { createStacks } from './lib/stacks.mjs';
-import { createAgentAsk, createInbox } from './lib/inbox.mjs';
+import { createAgentAsk, createInbox, hasInboxToken, INBOX_TOKEN_HINT, inboxTokens } from './lib/inbox.mjs';
 import { SLACK_USER_TOKEN_NAME } from './lib/inbox-slack.mjs';
 import { createPromptQueue } from './lib/queue.mjs';
 import { TOKEN_NAMES, createSlackApi, createSlackBridge, createSlackDownload, createSocketClient } from './lib/slack.mjs';
@@ -180,9 +180,20 @@ const stacks = createStacks({
 // Inbox: the live to-do list, run by the `inbox.host` server only (the others proxy to it).
 // Its Slack poller reads Slack as the user (FLEET_INBOX_SLACK_TOKEN, env or Keychain) — only when
 // the token is there at start; without it the connector scan reads Slack too.
+// It runs only with a token for at least one source (Slack, Productive, GitHub): without one,
+// Settings → Features says what it needs.
 const inboxSlackToken = config.inbox.enabled ? await createKeySource({ name: SLACK_USER_TOKEN_NAME, run })() : null;
 const inboxSlackApi = inboxSlackToken ? createSlackApi({ getToken: async () => inboxSlackToken }) : null;
-const inbox = config.inbox.enabled
+const inboxTokenSources = config.inbox.enabled
+  ? await inboxTokens({
+      slackToken: inboxSlackToken,
+      tasks: config.inbox.tasks,
+      keychain: (name) => createKeySource({ name, run })(),
+      gh: (args) => run(ghBin, args, { timeout: 10_000 }),
+    })
+  : null;
+if (config.inbox.enabled && !hasInboxToken(inboxTokenSources)) log(`[fleet-web] inbox off: no token (needs ${INBOX_TOKEN_HINT})`);
+const inbox = config.inbox.enabled && hasInboxToken(inboxTokenSources)
   ? createInbox({
       settings: config.inbox,
       cli,
@@ -639,6 +650,7 @@ const handleApi = createApi({
   dormant,
   grouper,
   inbox,
+  inboxTokens: inboxTokenSources,
   slack,
   veranda,
   github,

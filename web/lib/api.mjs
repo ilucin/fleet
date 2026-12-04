@@ -18,7 +18,7 @@ import {
 } from './peers.mjs';
 import { createSnapshot } from './snapshot.mjs';
 import { DISABLED_GROUPS } from './grouping.mjs';
-import { checkInboxSettings } from './inbox.mjs';
+import { checkInboxSettings, hasInboxToken, INBOX_TOKEN_HINT } from './inbox.mjs';
 import { DEFAULT_CONNECTION_KEEP, DEFAULT_MODELS, noSpawnMessage, slackSpawn, spawnRoots } from './config.mjs';
 import { parseKeep } from './keep.mjs';
 import { parseNameOutput } from './autoname.mjs';
@@ -246,6 +246,8 @@ export const DEFAULT_QUICK_REPLIES = [
  *               grouping host, or a disabled response)
  *   inbox       lib/inbox.mjs instance when THIS host runs the inbox (absent → proxy to
  *               config.inbox.host, or a disabled response)
+ *   inboxTokens on the inbox host: which token sources it has ({ slack, productive, github },
+ *               lib/inbox.mjs inboxTokens); null elsewhere
  *   warmFleet   keep the merged /api/fleet warm in the background (lib/snapshot.mjs)
  *   loadMonitor lib/load.mjs#createLoadMonitor when `resources.enabled` (GET /api/load, `load` on this host)
  *   name, version, startedAt   for /api/health
@@ -302,6 +304,7 @@ export function createApi({
   focus = null,
   grouper = null,
   inbox = null,
+  inboxTokens = null,
   slack = null,
   veranda = null,
   github = null,
@@ -840,7 +843,7 @@ export function createApi({
     const off = (error) => ({ status: 200, body: { enabled: false, host, ...(error ? { error } : {}), updatedAt: null, brief: null, sources: {}, items: [] } });
     const fail = (error) => (action === 'get' ? off(error) : { status: 409, body: { error: error ?? 'no server runs the inbox (inbox.host)' } });
     if (!host) return fail(null);
-    if (host === config.self) return fail('the inbox is off on this server (FLEET_WEB_INBOX)');
+    if (host === config.self) return fail(inboxTokens && !hasInboxToken(inboxTokens) ? `the inbox needs ${INBOX_TOKEN_HINT}` : 'the inbox is off on this server (FLEET_WEB_INBOX)');
     if (url.searchParams.get('local') === '1') return fail(null); // never chain
     const peerUrl = config.peers[host];
     if (!peerUrl) return fail(`inbox.host "${host}" is not a peer with a web URL`);
@@ -1494,7 +1497,7 @@ export function createApi({
     const tts = Boolean(await speaker?.enabled());
     const sttKey = 'OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY';
     return featuresView(config.features, {
-      inbox: config.inbox?.host ? [] : ['inbox.host'],
+      inbox: !config.inbox?.host ? ['inbox.host'] : inboxTokens && !hasInboxToken(inboxTokens) ? [INBOX_TOKEN_HINT] : [],
       operator: [...(tts ? [] : ['OPENAI_TEXT_TO_SPEECH_API_KEY']), ...(stt ? [] : [sttKey])],
       dictation: stt ? [] : [sttKey],
       memos: stt ? [] : [sttKey],

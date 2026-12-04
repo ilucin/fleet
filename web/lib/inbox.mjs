@@ -562,6 +562,40 @@ function saveState(file, state) {
   fs.renameSync(tmp, file);
 }
 
+// ------------------------------------------------------------------ tokens
+
+/** What Settings says when the inbox host has no token for any source. */
+export const INBOX_TOKEN_HINT = 'a token for at least one source: FLEET_INBOX_SLACK_TOKEN (a Slack user token, env or Keychain), a Productive API token (tasks.token, tasks.keychain or $PRODUCTIVE_API_TOKEN), or a GitHub login (gh auth login)';
+
+/**
+ * Which of the inbox's token sources this host has: `{ slack, productive, github }` booleans. The
+ * inbox runs only with at least one (the sessions source alone is not a reason to run it).
+ *   slackToken   the Slack user token or null (already looked up)
+ *   tasks        config `tasks` ({ token?, keychain? }), as the CLI reads it for `fleet tasks`
+ *   keychain     async (service) => secret | null (env first, then the Keychain: createKeySource)
+ *   gh           async (args) => { stdout } (rejects without a login)
+ */
+export async function inboxTokens({ env = process.env, slackToken = null, tasks = null, keychain = async () => null, gh = null } = {}) {
+  const productive = Boolean(
+    env.FLEET_PRODUCTIVE_TOKEN?.trim() ||
+      (typeof tasks?.token === 'string' && tasks.token.trim()) ||
+      (typeof tasks?.keychain === 'string' && tasks.keychain.trim() && (await keychain(tasks.keychain.trim()))) ||
+      env.PRODUCTIVE_API_TOKEN?.trim(),
+  );
+  let github = Boolean(env.GH_TOKEN?.trim() || env.GITHUB_TOKEN?.trim());
+  if (!github && gh) {
+    try {
+      github = Boolean((await gh(['auth', 'token'])).stdout?.trim());
+    } catch {
+      /* no gh login */
+    }
+  }
+  return { slack: Boolean(slackToken), productive, github };
+}
+
+/** Has at least one source a token? */
+export const hasInboxToken = (t) => Boolean(t && (t.slack || t.productive || t.github));
+
 // ------------------------------------------------------------------ the pass
 
 /**
