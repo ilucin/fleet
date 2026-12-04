@@ -24,19 +24,21 @@ struct SessionListView: View {
                         .listRowBackground(Color.clear)
                 }
                 if let err = model.listError {
-                    Label(err, systemImage: "wifi.exclamationmark").foregroundStyle(.red).font(.footnote)
+                    Label(err, systemImage: "wifi.exclamationmark").foregroundStyle(Theme.destructive).font(.footnote)
                 }
                 ForEach(model.unreachableHosts.filter { scope.contains($0) }, id: \.name) { h in
                     Label("\(h.name) unreachable", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange).font(.footnote)
+                        .foregroundStyle(Theme.waiting).font(.footnote)
                 }
                 ForEach(sections) { section in
                     Section {
                         if !collapsed.contains(section.id) {
                             ForEach(section.sessions) { s in
                                 NavigationLink(value: s.id) {
-                                SessionRow(session: s, showHost: host == nil, kind: model.kinds(of: s).sorted { $0.rawValue < $1.rawValue }.first ?? .sessions)
+                                SessionRow(session: s, showHost: host == nil, kind: model.kinds(of: s).sorted { $0.rawValue < $1.rawValue }.first ?? .sessions,
+                                           hostColor: model.hostColor(s.host))
                             }
+                            .listRowBackground(Theme.card)
                             }
                         }
                     } header: {
@@ -44,13 +46,13 @@ struct SessionListView: View {
                             withAnimation { collapsed.formSymmetricDifference([section.id]) }
                         } label: {
                             HStack(spacing: 6) {
-                                Text(section.label).font(.footnote.weight(.semibold)).textCase(nil).foregroundStyle(.primary)
+                                Text(section.label).font(.footnote.weight(.semibold)).textCase(nil).foregroundStyle(Theme.foreground)
                                 Text("\(section.sessions.count)").font(.caption2.weight(.semibold)).monospacedDigit()
                                     .padding(.horizontal, 6).padding(.vertical, 1)
-                                    .background(Color(.tertiarySystemFill), in: Capsule())
+                                    .background(Theme.muted, in: Capsule())
                                 if section.waiting > 0 {
                                     Text("\(section.waiting) need\(section.waiting == 1 ? "s" : "") you").font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.orange)
+                                        .foregroundStyle(Theme.waiting)
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.down")
@@ -68,6 +70,8 @@ struct SessionListView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
             .listSectionSpacing(.compact)
             .contentMargins(.top, 4, for: .scrollContent)
             .safeAreaInset(edge: .top, spacing: 0) { kindChips }
@@ -128,7 +132,7 @@ struct SessionListView: View {
                             Image(systemName: "xmark").font(.caption2.weight(.bold))
                         }
                     }
-                    .buttonStyle(ChipStyle(selected: true, tint: .gray))
+                    .buttonStyle(ChipStyle(selected: true, tint: Theme.mutedForeground))
                 }
                 ForEach(model.availableKinds(scope, host: host)) { k in
                     let n = model.count(scope, host: host, kind: k)
@@ -138,32 +142,33 @@ struct SessionListView: View {
                             Text(k.label)
                             Text("\(n)").font(.caption.weight(.bold)).monospacedDigit()
                                 .padding(.horizontal, 6).padding(.vertical, 1)
-                                .background(kind == k ? Color.white.opacity(0.25) : Color(.tertiarySystemFill), in: Capsule())
+                                .background(kind == k ? Theme.primaryForeground.opacity(0.22) : Theme.muted, in: Capsule())
                         }
                     }
-                    .buttonStyle(ChipStyle(selected: kind == k, tint: k.tint))
+                    .buttonStyle(ChipStyle(selected: kind == k))
                 }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
         .scrollClipDisabled()
-        .background(.bar)
+        .background(Theme.background)
+        .overlay(alignment: .bottom) { Theme.border.frame(height: 0.5) }
     }
 }
 
 struct ChipStyle: ButtonStyle {
     var selected: Bool
-    var tint: Color = .accentColor
+    var tint: Color = Theme.primary
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
             .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 7)
             .background {
-                Capsule().fill(selected ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(Color(.secondarySystemGroupedBackground)))
-                    .shadow(color: selected ? tint.opacity(0.35) : .black.opacity(0.06), radius: selected ? 6 : 2, y: 2)
+                Capsule().fill(selected ? tint : Theme.card)
+                    .overlay { Capsule().stroke(selected ? Color.clear : Theme.border, lineWidth: 1) }
             }
-            .foregroundStyle(selected ? Color.white : Color.primary)
+            .foregroundStyle(selected ? Theme.primaryForeground : Theme.foreground)
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .animation(.snappy, value: configuration.isPressed)
     }
@@ -174,9 +179,9 @@ struct StatsStrip: View {
     var sessions: [Session]
     var body: some View {
         HStack(spacing: 10) {
-            tile(.waiting, "Needs you", "hand.raised.fill", .orange)
-            tile(.busy, "Working", "bolt.fill", .green)
-            tile(.idle, "Idle", "moon.zzz.fill", .gray)
+            tile(.waiting, "Needs you", "hand.raised.fill", Theme.waiting)
+            tile(.busy, "Working", "bolt.fill", Theme.busy)
+            tile(.idle, "Idle", "moon.zzz.fill", Theme.idle)
         }
         .padding(.horizontal, 16).padding(.vertical, 6)
     }
@@ -193,7 +198,8 @@ struct StatsStrip: View {
         .padding(.horizontal, 10).padding(.vertical, 8)
         .background {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(n > 0 && st != .idle ? AnyShapeStyle(c.opacity(0.12)) : AnyShapeStyle(Color(.secondarySystemGroupedBackground)))
+                .fill(n > 0 && st != .idle ? AnyShapeStyle(c.opacity(0.14)) : AnyShapeStyle(Theme.card))
+                .stroke(Theme.border, lineWidth: 1)
         }
     }
 }
@@ -208,35 +214,38 @@ struct SessionRow: View {
     var session: Session
     var showHost = true
     var kind: SessionKind = .sessions
+    var hostColor: Color = Theme.mutedForeground
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(kind.tint.gradient)
+                .fill(Theme.accent)
                 .frame(width: 38, height: 38)
-                .overlay { Image(systemName: kind.icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(.white) }
+                .overlay { Image(systemName: kind.icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.primary) }
                 .overlay(alignment: .bottomTrailing) {
                     StatusDot(state: session.state)
                         .padding(2.5)
-                        .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
+                        .background(Circle().fill(Theme.card))
                         .offset(x: 4, y: 4)
                 }
                 .opacity(session.state == .idle || session.state == .unknown ? 0.75 : 1)
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.displayTitle).font(.body.weight(.semibold)).lineLimit(2)
                 HStack(spacing: 4) {
+                    if showHost { Text(session.host).foregroundStyle(hostColor) }
+                    if showHost && !subtitle.isEmpty { Text("·") }
                     if !subtitle.isEmpty { Text(subtitle) }
                     if let d = session.lastActivity {
-                        if !subtitle.isEmpty { Text("·") }
+                        if showHost || !subtitle.isEmpty { Text("·") }
                         Text(d, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
                     }
                 }
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 if session.state == .waiting {
                     Label((session.waiting_for?.isEmpty == false ? session.waiting_for! : "needs you"), systemImage: "hand.raised.fill")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.orange).lineLimit(1)
+                        .font(.caption.weight(.semibold)).foregroundStyle(Theme.waiting).lineLimit(1)
                         .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Color.orange.opacity(0.14), in: Capsule())
+                        .background(Theme.waiting.opacity(0.14), in: Capsule())
                 }
             }
         }
@@ -244,7 +253,7 @@ struct SessionRow: View {
     }
 
     private var subtitle: String {
-        var parts = showHost ? [session.host] : []
+        var parts: [String] = []
         if let bg = session.background {
             let a = bg.agents?.count ?? 0, sh = bg.shells ?? 0
             if a > 0 { parts.append("\(a) agent\(a == 1 ? "" : "s")") }
@@ -270,10 +279,10 @@ struct StatusDot: View {
     }
     private var color: Color {
         switch state {
-        case .waiting: .orange
-        case .busy: .green
-        case .idle: .secondary.opacity(0.5)
-        case .unknown: .gray.opacity(0.3)
+        case .waiting: Theme.waiting
+        case .busy: Theme.busy
+        case .idle: Theme.idle.opacity(0.6)
+        case .unknown: Theme.unknown.opacity(0.4)
         }
     }
 }

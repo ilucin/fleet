@@ -61,7 +61,7 @@ struct MarkdownView: View {
                 Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                     GridRow {
                         ForEach(Array(head.enumerated()), id: \.offset) { _, c in
-                            cell(c).font(.footnote.weight(.semibold)).background(Color(.tertiarySystemFill))
+                            cell(c).font(.footnote.weight(.semibold)).background(Theme.muted)
                         }
                     }
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
@@ -70,7 +70,7 @@ struct MarkdownView: View {
                         }
                     }
                 }
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(.separator), lineWidth: 0.5))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Theme.border, lineWidth: 0.5))
             }
         case .code(let lang, let code):
             CodeBlock(lang: lang, code: code)
@@ -83,7 +83,7 @@ struct MarkdownView: View {
             .fixedSize()
             .padding(.horizontal, 8).padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .border(Color(.separator), width: 0.5)
+            .border(Theme.border, width: 0.5)
     }
 }
 
@@ -96,7 +96,7 @@ struct CodeBlock: View {
         ScrollView(.horizontal, showsIndicators: false) {
             Text(code).font(.system(.footnote, design: .monospaced)).padding(10)
         }
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 8))
         .overlay(alignment: .topTrailing) {
             Button {
                 UIPasteboard.general.string = code

@@ -12,6 +12,7 @@ struct SetupView: View {
     @State private var token = ""
     @State private var checking = false
     @State private var error: String?
+    @AppStorage("appearance") private var appearance: Appearance = .dark
 
     var body: some View {
         NavigationStack {
@@ -29,7 +30,7 @@ struct SetupView: View {
                     Text("The web server of any machine in your fleet; it reaches the others for you.")
                 }
                 if let error {
-                    Section { Text(error).foregroundStyle(.red).font(.footnote) }
+                    Section { Text(error).foregroundStyle(Theme.destructive).font(.footnote) }
                 }
                 Section {
                     Button {
@@ -43,6 +44,12 @@ struct SetupView: View {
                     .disabled(urlText.isEmpty || checking)
                 }
                 if isSheet {
+                    Section("Appearance") {
+                        Picker("Theme", selection: $appearance) {
+                            ForEach(Appearance.allCases) { Text($0.label).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                    }
                     Section {
                         Button("Sign out", role: .destructive) { model.signOut(); dismiss() }
                     }

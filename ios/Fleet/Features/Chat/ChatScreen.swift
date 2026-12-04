@@ -29,7 +29,7 @@ struct ChatScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            messages
+            messages.background(Theme.background)
             if let countdown { CountdownBar(countdown: countdown, send: { sendVoice(countdown.text) }, cancel: cancelCountdown) }
             Composer(draft: $draft, focused: $composerFocused, session: session,
                      voiceMode: chat.voiceMode, error: $sendError,
@@ -159,7 +159,7 @@ struct ChatScreen: View {
                         TypingLine(status: chat.status, waitingFor: session?.waiting_for, asking: asking != nil, activity: activity)
                     }
                     if chat.loaded, chat.status == .idle, let done = session?.done { DoneCard(done: done) }
-                    if let err = chat.error { Label(err, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.red) }
+                    if let err = chat.error { Label(err, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(Theme.destructive) }
                     if !chat.loaded && chat.error == nil { ProgressView("Loading conversation…").frame(maxWidth: .infinity).padding(.top, 40) }
                     Color.clear.frame(height: 1).id("bottom")
                 }

@@ -27,13 +27,13 @@ struct Composer: View {
         VStack(spacing: 6) {
             if let error {
                 HStack {
-                    Text(error).font(.caption).foregroundStyle(.red).lineLimit(3)
+                    Text(error).font(.caption).foregroundStyle(Theme.destructive).lineLimit(3)
                     Spacer()
                     Button { self.error = nil } label: { Image(systemName: "xmark") }.font(.caption)
                 }
             }
             if case .failed(let msg) = recorder.phase {
-                Text(msg).font(.caption).foregroundStyle(.red)
+                Text(msg).font(.caption).foregroundStyle(Theme.destructive)
             }
             if voiceMode && draft.isEmpty {
                 bigMic
@@ -50,7 +50,7 @@ struct Composer: View {
                             .lineLimit(1...8)
                             .focused(focused)
                             .padding(.horizontal, 12).padding(.vertical, 8)
-                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
                     }
                     if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && recorder.phase == .idle {
                         Button(action: onSend) {
@@ -67,7 +67,8 @@ struct Composer: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.bar)
+        .background(Theme.background)
+        .overlay(alignment: .top) { Theme.border.frame(height: 0.5) }
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 10, matching: .any(of: [.images, .videos, .screenshots]))
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
@@ -127,7 +128,7 @@ struct Composer: View {
                     Text(Speaker.label(speaker.rate))
                         .font(.footnote.weight(.semibold).monospacedDigit())
                         .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(Color(.secondarySystemBackground), in: Capsule())
+                        .background(Theme.card, in: Capsule())
                 }
                 .accessibilityLabel("Reading speed \(Speaker.label(speaker.rate))")
                 if speaker.isSpeaking {
@@ -151,7 +152,7 @@ struct Composer: View {
         let recording = recorder.phase == .recording
         return ZStack {
             Circle()
-                .fill(recording ? Color.red : Color.accentColor)
+                .fill(recording ? Theme.destructive : Color.accentColor)
                 .frame(width: size, height: size)
                 .scaleEffect(recording ? 1 + CGFloat(recorder.level) * 0.35 : 1)
                 .animation(.easeOut(duration: 0.08), value: recorder.level)
@@ -275,7 +276,7 @@ struct RecordingStrip: View {
             Button(action: cancel) { Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary) }
             HStack(alignment: .center, spacing: 2) {
                 ForEach(Array(history.enumerated()), id: \.offset) { _, v in
-                    Capsule().fill(Color.red.opacity(0.8)).frame(width: 3, height: max(3, CGFloat(v) * 28))
+                    Capsule().fill(Theme.destructive.opacity(0.8)).frame(width: 3, height: max(3, CGFloat(v) * 28))
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 30, alignment: .trailing)
@@ -285,7 +286,7 @@ struct RecordingStrip: View {
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 10).padding(.vertical, 4)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
         .onChange(of: level) { _, v in history.removeFirst(); history.append(min(1, v * 2.5)) }
     }
 }

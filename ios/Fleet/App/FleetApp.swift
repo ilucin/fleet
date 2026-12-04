@@ -6,6 +6,7 @@ struct FleetApp: App {
     @State private var recorder = VoiceRecorder()
     @State private var speaker = Speaker()
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("appearance") private var appearance: Appearance = .dark
 
     var body: some Scene {
         WindowGroup {
@@ -16,6 +17,8 @@ struct FleetApp: App {
                     SetupView()
                 }
             }
+            .tint(Theme.primary)
+            .preferredColorScheme(appearance.scheme)
             .environment(model)
             .environment(recorder)
             .environment(speaker)

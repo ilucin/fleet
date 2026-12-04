@@ -32,9 +32,9 @@ struct MessageView: View {
             } else {
                 Text(message.text.isEmpty ? (message.name ?? "") : message.text)
                     .font(.caption.monospaced())
-                    .foregroundStyle(.orange.opacity(0.9))
+                    .foregroundStyle(Theme.waiting.opacity(0.9))
                     .padding(.horizontal, 10).padding(.vertical, 3)
-                    .background(Color(.tertiarySystemFill), in: Capsule())
+                    .background(Theme.muted, in: Capsule())
                     .frame(maxWidth: .infinity)
             }
         case "system":
@@ -54,7 +54,7 @@ struct MessageView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.leading, 10)
-                        .overlay(alignment: .leading) { Rectangle().fill(Color(.separator)).frame(width: 2) }
+                        .overlay(alignment: .leading) { Rectangle().fill(Theme.border).frame(width: 2) }
                     Caption(text: caption)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -87,7 +87,7 @@ extension View {
         self
             .padding(.horizontal, 12).padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(user ? Color.accentColor.opacity(0.13) : Color(.secondarySystemBackground),
+            .background(user ? Color.accentColor.opacity(0.13) : Theme.card,
                         in: UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: user ? 16 : 5,
                                                    bottomTrailingRadius: user ? 5 : 16, topTrailingRadius: 16))
     }
@@ -99,9 +99,9 @@ struct CommandChip: View {
         let shell = name == "!"
         Label(shell ? "shell" : name, systemImage: shell ? "terminal" : "command")
             .font(.caption2.monospaced())
-            .foregroundStyle(.orange.opacity(0.9))
+            .foregroundStyle(Theme.waiting.opacity(0.9))
             .padding(.horizontal, 8).padding(.vertical, 2)
-            .background(Color(.tertiarySystemFill), in: Capsule())
+            .background(Theme.muted, in: Capsule())
     }
 }
 
@@ -203,7 +203,7 @@ struct Thumbnail: View {
             if let url = FileURL.make(stat.input) { openURL(url) }
         } label: {
             ZStack {
-                RoundedRectangle(cornerRadius: 10).fill(Color(.tertiarySystemFill))
+                RoundedRectangle(cornerRadius: 10).fill(Theme.muted)
                 if let image { Image(uiImage: image).resizable().scaledToFill() } else { ProgressView() }
             }
             .frame(width: 96, height: 96)
@@ -227,7 +227,7 @@ struct MiniChip: View {
         .font(.caption2)
         .foregroundStyle(.secondary)
         .padding(.horizontal, 6).padding(.vertical, 2)
-        .background(Color(.systemBackground).opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+        .background(Theme.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor.opacity(0.3)))
     }
 }
@@ -295,7 +295,7 @@ struct PastedBlock: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .background(Color(.systemBackground).opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+        .background(Theme.background.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor.opacity(0.2)))
     }
 }
@@ -326,10 +326,10 @@ struct QuestionCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
         .overlay {
             RoundedRectangle(cornerRadius: 16)
-                .stroke(live ? Color.orange.opacity(0.6) : Color(.separator), lineWidth: live ? 1.5 : 0.5)
+                .stroke(live ? Theme.waiting.opacity(0.6) : Theme.border, lineWidth: live ? 1.5 : 0.5)
         }
     }
 
@@ -368,9 +368,9 @@ struct QuestionHeading: View {
             if let h = q.header, !h.isEmpty {
                 Label(h, systemImage: "questionmark.circle")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Theme.waiting)
                     .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Color.orange.opacity(0.15), in: Capsule())
+                    .background(Theme.waiting.opacity(0.15), in: Capsule())
             }
             Text(q.question).font(.body.weight(.medium))
         }
@@ -413,15 +413,15 @@ private struct AnswerForm: View {
                             if q.multiSelect != true && !line.trimmingCharacters(in: .whitespaces).isEmpty { drafts[i].options = [] }
                         }))
                         .padding(.horizontal, 12).padding(.vertical, 10)
-                        .background(Color(.systemBackground).opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(drafts[i].text.isEmpty ? Color(.separator) : Color.accentColor))
+                        .background(Theme.background.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(drafts[i].text.isEmpty ? Theme.border : Color.accentColor))
                         .submitLabel(.send)
                         .onSubmit { if ready { run("answer") } }
                 }
             }
             .disabled(busy != nil)
         }
-        if let error { Text(error).font(.caption).foregroundStyle(.red) }
+        if let error { Text(error).font(.caption).foregroundStyle(Theme.destructive) }
         HStack {
             Spacer()
             Button { run("dismiss") } label: {
@@ -463,7 +463,7 @@ private struct AnswerForm: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(rec.label).font(.callout.weight(.medium)).foregroundStyle(.primary)
-                        if rec.recommended { Text("Recommended").font(.caption2).foregroundStyle(.orange) }
+                        if rec.recommended { Text("Recommended").font(.caption2).foregroundStyle(Theme.waiting) }
                     }
                     if let d = o.description, !d.isEmpty { Text(d).font(.caption).foregroundStyle(.secondary) }
                 }
@@ -471,8 +471,8 @@ private struct AnswerForm: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             .frame(minHeight: 44)
-            .background(on ? Color.accentColor.opacity(0.12) : Color(.systemBackground).opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(on ? Color.accentColor : Color(.separator)))
+            .background(on ? Color.accentColor.opacity(0.12) : Theme.background.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(on ? Color.accentColor : Theme.border))
             .contentShape(RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
@@ -521,7 +521,7 @@ struct TypingLine: View {
             HStack(spacing: 8) {
                 HStack(spacing: 3) {
                     ForEach(0..<3, id: \.self) { i in
-                        Circle().fill(Color.green).frame(width: 5, height: 5)
+                        Circle().fill(Theme.busy).frame(width: 5, height: 5)
                             .opacity(phase ? 1 : 0.3)
                             .animation(.easeInOut(duration: 0.6).repeatForever().delay(Double(i) * 0.18), value: phase)
                     }
@@ -532,7 +532,7 @@ struct TypingLine: View {
             .onAppear { phase = true }
         case .waiting:
             Label(waitingText, systemImage: "hand.raised")
-                .font(.caption.weight(.medium)).foregroundStyle(.orange)
+                .font(.caption.weight(.medium)).foregroundStyle(Theme.waiting)
         default:
             EmptyView()
         }
@@ -550,7 +550,7 @@ struct DoneCard: View {
     var done: Session.Done
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).font(.title3)
+            Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.busy).font(.title3)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text("Done").font(.subheadline.weight(.semibold))
@@ -564,8 +564,8 @@ struct DoneCard: View {
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.green.opacity(0.3)))
+        .background(Theme.busy.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.busy.opacity(0.3)))
     }
 }
 

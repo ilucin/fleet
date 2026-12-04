@@ -120,6 +120,13 @@ final class AppModel {
     }
 
     /// The kinds a session belongs to: bots, app panels and the bridges it is linked to.
+    /// A stable colour per host, as on the web (sorted host names → host-0…3).
+    func hostColor(_ host: String) -> Color {
+        let names = hosts.map(\.name).sorted()
+        let i = names.firstIndex(of: host) ?? abs(host.hashValue)
+        return Theme.hosts[i % Theme.hosts.count]
+    }
+
     func kinds(of s: Session) -> Set<SessionKind> {
         var k: Set<SessionKind> = []
         if s.origin != nil { k.insert(.bots) }
