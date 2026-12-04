@@ -59,18 +59,26 @@ struct UserBubble: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 3) {
-            Text(display)
-                .font(mono ? .callout.monospaced() : .body)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(queued || pending ? Color.clear : Color.accentColor.opacity(0.15),
-                            in: RoundedRectangle(cornerRadius: 16))
-                .overlay {
-                    if queued || pending {
-                        RoundedRectangle(cornerRadius: 16)
-                            .strokeBorder(Color.accentColor.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(Self.segments(text).enumerated()), id: \.offset) { _, seg in
+                    switch seg {
+                    case .text(let t):
+                        Text(t).font(mono ? .callout.monospaced() : .body)
+                    case .pasted(let t):
+                        PastedBlock(text: t)
                     }
                 }
-                .textSelection(.enabled)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(queued || pending ? Color.clear : Color.accentColor.opacity(0.15),
+                        in: RoundedRectangle(cornerRadius: 16))
+            .overlay {
+                if queued || pending {
+                    RoundedRectangle(cornerRadius: 16)
+                        .strokeBorder(Color.accentColor.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                }
+            }
+            .textSelection(.enabled)
             if queued { Text("Queued").font(.caption2).foregroundStyle(.secondary) }
             else if pending { Text("Sending…").font(.caption2).foregroundStyle(.secondary) }
             else if let date { Text(date, style: .time).font(.caption2).foregroundStyle(.secondary) }
@@ -79,12 +87,52 @@ struct UserBubble: View {
         .padding(.leading, 40)
     }
 
-    /// Pasted blocks collapse to a short marker, as in the web chat.
-    private var display: String {
-        text.replacing(/<pasted_content[^>]*>[\s\S]*?<\/pasted_content[^>]*>/) { m in
-            let lines = m.output.split(separator: "\n").count
-            return "[pasted · \(max(lines - 2, 1)) lines]"
+    enum Segment { case text(String), pasted(String) }
+
+    /// Splits out `<pasted_content …>…</pasted_content …>` blocks, as the web chat does.
+    static func segments(_ text: String) -> [Segment] {
+        var out: [Segment] = []
+        var rest = Substring(text)
+        let pattern = /<pasted_content[^>]*>([\s\S]*?)<\/pasted_content[^>]*>/
+        while let m = rest.firstMatch(of: pattern) {
+            let before = rest[..<m.range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !before.isEmpty { out.append(.text(before)) }
+            out.append(.pasted(String(m.output.1).trimmingCharacters(in: .whitespacesAndNewlines)))
+            rest = rest[m.range.upperBound...]
         }
+        let tail = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty || out.isEmpty { out.append(.text(tail)) }
+        return out
+    }
+}
+
+/// A pasted block: collapsed to its first lines, tap to see all of it.
+struct PastedBlock: View {
+    var text: String
+    @State private var expanded = false
+
+    private var lines: Int { text.split(separator: "\n", omittingEmptySubsequences: false).count }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption2.weight(.semibold))
+                    Text("Pasted · \(lines) line\(lines == 1 ? "" : "s")").font(.caption.weight(.medium))
+                }
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            Text(text)
+                .font(.callout)
+                .lineLimit(expanded ? nil : 3)
+                .foregroundStyle(expanded ? .primary : .secondary)
+                .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } }
+        }
+        .padding(.leading, 8)
+        .overlay(alignment: .leading) { Rectangle().fill(Color.accentColor.opacity(0.4)).frame(width: 2) }
     }
 }
 
