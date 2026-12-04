@@ -275,6 +275,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
       if (track) {
         track.onended = () => vlog('track-ended', { label, ms: Date.now() - began })
         track.onmute = () => vlog('track-muted', { label, ms: Date.now() - began })
+        track.onunmute = () => vlog('track-unmuted', { label, ms: Date.now() - began })
       }
       rec.onerror = (e) => vlog('recorder-error', { label, error: String((e as Event & { error?: Error }).error?.message ?? e.type) })
       rec.onstop = () => {
@@ -310,7 +311,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
       }
       stream.current = media
       recorder.current = rec
-      meter.current = startMeter(ctx, media)
+      meter.current = startMeter(ctx, media, (event, data) => vlog(event, { label, ...data }))
       rec.start(CHUNK_MS)
       const beat = window.setInterval(() => quiet(voiceStore.update(take.id, { heartbeat: Date.now() })), HEARTBEAT_MS)
       const limit = window.setTimeout(() => {
