@@ -12,6 +12,10 @@ struct ChatScreen: View {
     @State private var sendError: String?
     @State private var showDetails = false
     @State private var countdown: Countdown?
+    @State private var fileLinks = FileLinks()
+    @State private var preview: FileStat?
+    @State private var atBottom = true
+    @AppStorage("chat.hideNotes") private var hideNotes = false
     @FocusState private var composerFocused: Bool
 
     struct Countdown: Equatable { var text: String; var id = UUID() }
@@ -49,13 +53,31 @@ struct ChatScreen: View {
                     Image(systemName: chat.voiceMode ? "waveform.circle.fill" : "waveform.circle")
                 }
                 .accessibilityLabel("Voice mode")
-                Button { showDetails = true } label: { Image(systemName: "info.circle") }
+                Menu {
+                    Button("Details", systemImage: "info.circle") { showDetails = true }
+                    Toggle("Progress notes", systemImage: "text.alignleft", isOn: Binding(get: { !hideNotes }, set: { hideNotes = !$0 }))
+                } label: { Image(systemName: "ellipsis.circle") }
             }
         }
         .sheet(isPresented: $showDetails) {
             if let session { SessionDetailsView(session: session) }
         }
+        .sheet(item: $preview) { f in
+            if let session { FilePreview(root: f, session: session).environment(fileLinks) }
+        }
+        .environment(fileLinks)
+        .environment(\.openURL, OpenURLAction { url in
+            guard let raw = FileURL.raw(url) else { return .systemAction }
+            if let f = fileLinks.file(raw) { preview = f }
+            return .handled
+        })
+        .onChange(of: chat.messages) { _, list in requestFileStats(list) }
+        .onChange(of: chat.queue) { _, q in fileLinks.request(q.flatMap { Paths.textCandidates($0.text) }) }
         .onAppear {
+            fileLinks.client = { [app, sessionID] in
+                guard let c = app.client, let s = app.session(id: sessionID) else { return nil }
+                return (c, s)
+            }
             recorder.prewarm()
             chat.start(app: app) { reply in
                 guard let c = app.client, recorder.phase != .recording else { return }
@@ -78,55 +100,111 @@ struct ChatScreen: View {
 
     // MARK: Messages
 
+    private var visible: [Message] {
+        chat.messages.filter { m in
+            if hideNotes && m.kind == "assistant" && m.final == false { return false }
+            return !(m.text.isEmpty && m.kind != "question" && m.kind != "command")
+        }
+    }
+
+    /// Only the prompt Claude waits on right now takes answers (web: pendingQuestion).
+    private var pendingQuestion: Message? {
+        guard chat.status == .waiting, let q = chat.messages.last(where: { $0.kind == "question" }),
+              q.answers == nil, q.declined != true else { return nil }
+        return q
+    }
+
+    private var questionActions: QuestionActions {
+        QuestionActions(
+            answer: { id, answers in
+                guard let c = app.client, let s = session else { return }
+                try await c.answer(s, toolUseId: id, answers: answers)
+                try? await Task.sleep(for: .milliseconds(800))
+                await chat.load(c, s)
+            },
+            dismiss: {
+                guard let c = app.client, let s = session else { return }
+                try await c.key(s, "Escape")
+                try? await Task.sleep(for: .milliseconds(500))
+                await chat.load(c, s)
+            })
+    }
+
     private var messages: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                if chat.truncated {
-                    Button("Load older") {
-                        chat.limit = chat.limit < 200 ? 200 : 500
-                        Task { if let c = app.client, let s = session { await chat.load(c, s) } }
+        let list = visible
+        let asking = pendingQuestion
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if chat.truncated {
+                        Button {
+                            chat.limit = chat.limit < 200 ? 200 : 500
+                            Task { if let c = app.client, let s = session { await chat.load(c, s) } }
+                        } label: { Label("Load older", systemImage: "chevron.up.2") }
+                            .buttonStyle(.bordered).font(.footnote).frame(maxWidth: .infinity)
                     }
-                    .font(.footnote).frame(maxWidth: .infinity)
-                }
-                let list = chat.messages.filter { !(($0.text.isEmpty) && $0.kind != "question") }
-                ForEach(Array(list.enumerated()), id: \.offset) { i, m in
-                    if m.kind == "question" {
-                        QuestionCard(message: m, answerable: isPendingQuestion(m, in: list),
-                                     submit: { await answer(m, $0) },
-                                     dismiss: { await pressEscape() })
-                    } else {
-                        MessageView(message: m, showTime: showsTime(list, i),
+                    if chat.loaded && list.isEmpty {
+                        ContentUnavailableView(chat.messages.isEmpty ? "No messages yet" : "Only progress notes here",
+                                               systemImage: "bubble.left.and.bubble.right")
+                    }
+                    ForEach(Array(list.enumerated()), id: \.offset) { i, m in
+                        MessageView(message: m,
+                                    caption: ChatFormat.sameGroup(m, i + 1 < list.count ? list[i + 1] : nil) ? "" : ChatFormat.clock(m.ts),
+                                    actions: m == asking ? questionActions : nil,
                                     speak: m.isFinalAssistant ? { if let c = app.client { speaker.speak(m.text, client: c) } } : nil)
                     }
+                    ForEach(chat.queue, id: \.self) { q in UserBubble(text: q.text, queued: true, caption: "") }
+                    ForEach(chat.pending) { p in UserBubble(text: p.text, queued: false, caption: "", pending: true) }
+                    if chat.loaded {
+                        TypingLine(status: chat.status, waitingFor: session?.waiting_for, asking: asking != nil, activity: activity)
+                    }
+                    if chat.loaded, chat.status == .idle, let done = session?.done { DoneCard(done: done) }
+                    if let err = chat.error { Label(err, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.red) }
+                    if !chat.loaded && chat.error == nil { ProgressView("Loading conversation…").frame(maxWidth: .infinity).padding(.top, 40) }
+                    Color.clear.frame(height: 1).id("bottom")
                 }
-                ForEach(chat.queue, id: \.self) { q in UserBubble(text: q.text, queued: true, date: nil) }
-                ForEach(chat.pending) { p in UserBubble(text: p.text, queued: false, date: nil, pending: true) }
-                if chat.status == .busy { TypingLine(text: activity ?? "Working…") }
-                if let err = chat.error { Label(err, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.red) }
-                if !chat.loaded && chat.error == nil { ProgressView().frame(maxWidth: .infinity) }
-                Color.clear.frame(height: 1).id("bottom")
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .onScrollGeometryChange(for: Bool.self) { g in
+                g.visibleRect.maxY >= g.contentSize.height - 80
+            } action: { _, near in atBottom = near }
+            .onChange(of: chat.messages.count + chat.pending.count) { _, _ in
+                if atBottom { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !atBottom {
+                    Button { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } } label: {
+                        Image(systemName: "arrow.down").font(.callout.weight(.semibold))
+                            .padding(10).background(.regularMaterial, in: Circle())
+                            .shadow(radius: 2)
+                    }
+                    .padding(14)
+                    .accessibilityLabel("Latest")
+                }
+            }
         }
-        .defaultScrollAnchor(.bottom)
-        .scrollDismissesKeyboard(.interactively)
+    }
+
+    /// Ask the host which paths in the chat exist (batched, cached): Claude's markdown, and the
+    /// plain text of prompts and command arguments.
+    private func requestFileStats(_ list: [Message]) {
+        var out: [String] = []
+        for m in list {
+            switch m.kind {
+            case "assistant": out += Paths.markdownCandidates(m.text)
+            case "user": out += Paths.textCandidates(m.text)
+            case "command" where m.name != "!": out += Paths.textCandidates(m.args ?? "")
+            default: break
+            }
+        }
+        if !out.isEmpty { fileLinks.request(Array(Set(out))) }
     }
 
     private var activity: String? {
         session?.background?.agents?.compactMap(\.activity).first
-    }
-
-    private func showsTime(_ list: [Message], _ i: Int) -> Bool {
-        guard i + 1 < list.count else { return true }
-        let a = list[i], b = list[i + 1]
-        guard a.kind == b.kind, let t1 = a.ts, let t2 = b.ts else { return true }
-        return t2 - t1 > 120_000
-    }
-
-    private func isPendingQuestion(_ m: Message, in list: [Message]) -> Bool {
-        chat.status == .waiting && m.answers == nil && m.declined != true
-            && list.last(where: { $0.kind == "question" }) == m
     }
 
     // MARK: Actions
@@ -185,30 +263,6 @@ struct ChatScreen: View {
         }
     }
 
-    private func answer(_ m: Message, _ answers: [[String: Any]]) async {
-        guard let c = app.client, let s = session, let id = m.id else { return }
-        do {
-            try await c.answer(s, toolUseId: id, answers: answers)
-            try? await Task.sleep(for: .milliseconds(800))
-            await chat.load(c, s)
-        } catch { sendError = error.localizedDescription }
-    }
-
-    private func pressEscape() async {
-        guard let c = app.client, let s = session else { return }
-        try? await c.key(s, "Escape")
-        await chat.load(c, s)
-    }
-}
-
-struct TypingLine: View {
-    var text: String
-    var body: some View {
-        HStack(spacing: 6) {
-            ProgressView().controlSize(.mini)
-            Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-        }
-    }
 }
 
 /// Voice mode: the transcript goes out after a short countdown unless cancelled (then it is

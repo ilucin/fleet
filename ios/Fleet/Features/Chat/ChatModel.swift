@@ -36,7 +36,8 @@ final class ChatModel {
             while !Task.isCancelled {
                 guard let self else { return }
                 if let c = app.client, let s = app.session(id: id) { await self.load(c, s, onReply: onReply) }
-                try? await Task.sleep(for: .seconds(3))
+                // Until the first load (the list may still be on its way), retry quickly.
+                try? await Task.sleep(for: self.loaded ? .seconds(3) : .milliseconds(300))
             }
         }
     }

@@ -89,6 +89,17 @@ struct FleetClient {
         try await post(sessionPath(s, "answer"), json: ["toolUseId": toolUseId, "answers": answers])
     }
 
+    func fileStat(_ s: Session, paths: [String]) async throws -> FileStatResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["paths": paths])
+        return try JSONDecoder().decode(FileStatResponse.self,
+                                        from: try await send(request("POST", sessionPath(s, "files/stat"), body: body, contentType: "application/json")))
+    }
+
+    /// The file's bytes as served by the session's host (`…/files/raw?path=`).
+    func fileRaw(_ s: Session, path: String) async throws -> Data {
+        try await send(request("GET", sessionPath(s, "files/raw"), query: ["path": path], timeout: 60))
+    }
+
     func brief(_ s: Session) async throws -> Brief { try await get(sessionPath(s, "brief")) }
 
     /// Raw bytes, stored on the session's host; the returned absolute path goes into the message.
