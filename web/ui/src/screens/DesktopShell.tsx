@@ -100,6 +100,7 @@ import { parsePrReviewLocation, parseReviewLocation, reviewHref } from '@/lib/re
 import { SessionScreen, type PaneApi } from '@/screens/SessionScreen'
 import { SettingsScreen } from '@/screens/SettingsScreen'
 import { UsageScreen } from '@/screens/UsageScreen'
+import { ConnectionsScreen } from '@/screens/ConnectionsScreen'
 import { InboxScreen } from '@/screens/InboxScreen'
 import { JobsScreen } from '@/screens/JobsScreen'
 import { MemosScreen } from '@/screens/MemosScreen'
@@ -122,6 +123,7 @@ export function DesktopShell() {
   const [match, params] = useRoute('/s/:host/:id')
   const [settingsOpen] = useRoute('/settings/:section?')
   const [usageOpen] = useRoute('/usage')
+  const [connectionsOpen] = useRoute('/connections')
   const [jobsOpen] = useRoute(/^\/(?:bots|jobs)$/)
   const [inboxOpen] = useRoute('/inbox')
   const [operatorOpen] = useRoute('/operator')
@@ -324,7 +326,7 @@ export function DesktopShell() {
           navigate(prHref(prReviewLoc))
           return true
         }
-        if (selectedKey || settingsOpen || usageOpen || jobsOpen || inboxOpen || operatorOpen || memosOpen || notesOpen || prsOpen || tasksOpen) {
+        if (selectedKey || settingsOpen || usageOpen || connectionsOpen || jobsOpen || inboxOpen || operatorOpen || memosOpen || notesOpen || prsOpen || tasksOpen) {
           navigate('/')
           return true
         }
@@ -614,6 +616,13 @@ export function DesktopShell() {
           run: () => navigate('/bots'),
         },
         {
+          id: 'connections',
+          label: 'Connections…',
+          icon: <Link2Icon />,
+          keywords: ['connections', 'slack', 'github', 'productive', 'veranda', 'links', 'asleep', 'sleep', 'wake', 'disconnect'],
+          run: () => navigate('/connections'),
+        },
+        {
           id: 'usage',
           label: 'Usage limits…',
           icon: <GaugeIcon />,
@@ -660,7 +669,7 @@ export function DesktopShell() {
   ]
 
   // Anything but `/`, `/settings`, `/usage`, `/bots`, `/inbox`, `/prs`, `/tasks`, notes and `/s/:host/:id` → the list (same as mobile).
-  if (!match && !settingsOpen && !usageOpen && !jobsOpen && !inboxOpen && !operatorOpen && !memosOpen && !notesOpen && !prsOpen && !tasksOpen && !reviewOpen && !archOpen && location !== '/') return <Redirect to="/" replace />
+  if (!match && !settingsOpen && !usageOpen && !connectionsOpen && !jobsOpen && !inboxOpen && !operatorOpen && !memosOpen && !notesOpen && !prsOpen && !tasksOpen && !reviewOpen && !archOpen && location !== '/') return <Redirect to="/" replace />
 
   const onSearchNav = (a: 'next' | 'prev' | 'open') => {
     if (a === 'open') {
@@ -683,6 +692,8 @@ export function DesktopShell() {
     <SettingsScreen layout="pane" />
   ) : usageOpen ? (
     <UsageScreen layout="pane" />
+  ) : connectionsOpen ? (
+    <ConnectionsScreen layout="pane" />
   ) : jobsOpen ? (
     <JobsScreen layout="pane" />
   ) : inboxOpen ? (

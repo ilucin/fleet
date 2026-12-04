@@ -33,24 +33,49 @@ export function detectConnectionKind(input: string, available: readonly Connecti
   return kind && available.includes(kind) ? kind : null
 }
 
-/** "Sleep after idle" for GitHub and Productive connections (the bridges' `keep`, in minutes; null: never). */
-export const KEEP_OPTIONS: { label: string; value: string | null }[] = [
-  { label: 'Never', value: null },
-  { label: '12h', value: '12h' },
-  { label: '1d', value: '1d' },
-  { label: '1w', value: '7d' },
+/**
+ * "Sleep after idle" for every connection (the bridges' `keep`): `default` follows
+ * `connections.keep` (Connections → Settings), `never` never sleeps, else a duration.
+ * Asleep is not disconnected: the next event on the connection wakes the session.
+ */
+export const KEEP_OPTIONS: { label: string; value: string }[] = [
+  { label: 'Default', value: 'default' },
+  { label: '15m', value: '15m' },
+  { label: '30m', value: '30m' },
+  { label: '1h', value: '60m' },
+  { label: '4h', value: '240m' },
+  { label: '1d', value: '1440m' },
+  { label: 'Never', value: 'never' },
 ]
 
-/** A `keep` in minutes → the option it matches ('1d' for 1440), or the minutes as a duration. */
-export function keepValue(minutes: number | null): string | null {
-  if (minutes == null) return null
-  const known: Record<number, string> = { 720: '12h', 1440: '1d', 10080: '7d' }
-  return known[minutes] ?? `${minutes}m`
+/** The settings' choices for `connections.keep` (minutes; 0 = never). */
+export const DEFAULT_KEEP_OPTIONS: { label: string; minutes: number }[] = [
+  { label: '15m', minutes: 15 },
+  { label: '30m', minutes: 30 },
+  { label: '1h', minutes: 60 },
+  { label: '2h', minutes: 120 },
+  { label: '4h', minutes: 240 },
+  { label: '1d', minutes: 1440 },
+  { label: 'Never', minutes: 0 },
+]
+
+/** A link's own `keep` (null: the default, 0: never, minutes) → the option value it matches, or minutes as a duration. */
+export function keepValue(keep: number | null | undefined): string {
+  if (keep == null) return 'default'
+  if (keep === 0) return 'never'
+  return `${keep}m`
 }
 
-export function keepLabel(minutes: number | null): string {
-  if (minutes == null) return 'never sleeps'
-  if (minutes % 1440 === 0) return `sleeps after ${minutes / 1440}d idle`
-  if (minutes % 60 === 0) return `sleeps after ${minutes / 60}h idle`
-  return `sleeps after ${minutes}m idle`
+/** Minutes → `45m`, `2h`, `1d`, `1d 6h`. */
+export function minutesLabel(m: number): string {
+  if (m % 1440 === 0) return `${m / 1440}d`
+  if (m >= 1440) return `${Math.floor(m / 1440)}d ${Math.round((m % 1440) / 60)}h`
+  if (m % 60 === 0) return `${m / 60}h`
+  return `${m}m`
+}
+
+/** What applies now (`sleepsAfter`: minutes, null = never). */
+export function keepLabel(sleepsAfter: number | null | undefined): string {
+  if (sleepsAfter == null) return 'never sleeps'
+  return `sleeps after ${minutesLabel(sleepsAfter)} idle`
 }

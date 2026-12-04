@@ -58,6 +58,7 @@ import { randomBytes } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 
+import { effectiveKeep, keepView, parseKeep } from './keep.mjs';
 import { findSession } from './util.mjs';
 
 export const API = 'https://slack.com/api';
@@ -104,6 +105,7 @@ const TS_RE = /^\d{10}\.\d{6}$/;
 const FILE_ID_RE = /^F[A-Z0-9]{6,}$/;
 const USER_RE = /^[UW][A-Z0-9]+$/;
 const MAX_STARTED = 200;
+const REST_MS = 60_000; // how often idle sessions are checked against their link's keep
 const WAKE_RETRY_MS = 60_000; // a restore is tried at most this often per link
 const WAKE_TRIES = 2; // real failures (not "under heavy load") before a new session takes over
 const SPAWN_WAIT_MS = 90_000; // a new session has this long to show its session id
@@ -529,8 +531,10 @@ export function createSocketClient({ getAppToken, onEvent, fetch = globalThis.fe
  *   restore       async (args, host) => `fleet restore … --json` report on that host (args: [id] or
  *                 ['--closed', id]); throws with `overloaded` under heavy load, `status` 404 when
  *                 not in that list (null: a gone session is never restored)
+ *   sleepSession  async (sessionId, host) => `fleet sleep` on that host (null: links never put a session to sleep)
+ *   defaultKeep   () => minutes an idle linked session stays up when its link sets no `keep` (0: never)
  */
-export function createSlackBridge({ settings = {}, self = null, call, socket = null, listSessions, send, spawn = null, restore = null, file, download = null, sessionUrl = null, now = Date.now, log = () => {}, tickMs = TICK_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export function createSlackBridge({ settings = {}, self = null, call, socket = null, listSessions, send, spawn = null, restore = null, sleepSession = null, defaultKeep = () => 0, file, download = null, sessionUrl = null, now = Date.now, log = () => {}, tickMs = TICK_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   let links = []; // active
   let ended = [];
   let held = []; // mentions waiting for a host under heavy load: { ev, threadTs, at }
@@ -545,6 +549,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
   const lastDelivery = new Map(); // link id → ms
   const waitingSince = new Map(); // link id → ms its session was first seen waiting
   let lastWatch = 0;
+  let lastRest = 0;
   const starting = new Set(); // `channel/threadTs` a mention is opening a session for
   const started = []; // mention ts that opened one (Slack may send an event twice)
 
@@ -678,6 +683,10 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     blocked: l.blocked ? { at: l.blocked.at, what: l.blocked.what } : null,
     // Its session is gone and the bridge is bringing it back (a restore; `why`: what holds it).
     waking: l.wake ? { since: l.wake.since ?? null, tries: l.wake.tries ?? 0, why: l.wake.why ?? null } : null,
+    // Its session is not running (slept after `keep`, closed, a reboot): the next message for it wakes it.
+    asleep: Boolean(l.asleep),
+    lastActive: l.lastActive ?? null,
+    ...keepView(l, defaultKeep),
   });
 
   function fromSlack(m) {
@@ -708,12 +717,13 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
    * POST link: the session (on `host`, default this one) follows the Slack link for `minutes`. `first`: the
    * owner's first request, for a session spawned linked (it has had no prompt yet).
    */
-  async function link({ session: sessionId, pane, tmuxSession, url, user, minutes, task, mode, host, first, firstFrom }, again = null) {
+  async function link({ session: sessionId, pane, tmuxSession, url, user, minutes, task, mode, keep, host, first, firstFrom }, again = null) {
     await load();
     const person = again ? null : user ?? (isPersonTarget(url) ? url : null);
     const target = again ? { channel: again.channel, threadTs: again.threadTs } : person != null ? null : parseSlackUrl(url);
     if (mode != null && !MODES.includes(mode)) throw new SlackError(`mode must be one of: ${MODES.join(', ')}`);
     const mins = linkMinutes(minutes);
+    const keepMin = parseKeep(keep, SlackError);
     const taskText = typeof task === 'string' ? task.trim() : '';
     if (taskText.length > MAX_TASK) throw new SlackError(`task is too long (max ${MAX_TASK} chars)`);
     if (first != null && typeof first !== 'string') throw new SlackError('first must be a string');
@@ -775,6 +785,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       same.minutes = mins;
       if (taskText) same.task = taskText;
       if (mode) same.mode = mode;
+      if (keepMin !== undefined) same.keep = keepMin;
       await save();
       return { ...view(same), renewed: true };
     }
@@ -797,6 +808,8 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       createdAt: now(),
       until,
       minutes: mins,
+      ...(Number.isInteger(keepMin) ? { keep: keepMin } : {}),
+      lastActive: now(),
       pending: [],
       intro: null,
       seen: history.map((m) => m.ts).slice(-MAX_SEEN),
@@ -835,9 +848,21 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     if (!l) throw new SlackError(`no connection ${id}`, 404);
     const mins = minutes === undefined ? view(l).minutes ?? FOREVER : minutes;
     return link(
-      { session: l.session, minutes: mins, task: l.task, mode: l.mode ?? 'mention', host: l.host },
+      { session: l.session, minutes: mins, task: l.task, mode: l.mode ?? 'mention', keep: Number.isInteger(l.keep) ? l.keep : undefined, host: l.host },
       { channel: l.channel, threadTs: l.threadTs, dm: l.dm ?? null, permalink: l.permalink },
     );
+  }
+
+  /** POST links/:id/keep `{ keep }`: how long its session may idle before it sleeps (null: the default, 0: never). */
+  async function setKeep(id, keep) {
+    await load();
+    const l = links.find((x) => x.id === id);
+    if (!l) throw new SlackError(`no active connection ${id}`, 404);
+    const k = parseKeep(keep === undefined ? null : keep, SlackError);
+    if (k === null) delete l.keep;
+    else l.keep = k;
+    await save();
+    return view(l);
   }
 
   /** POST unlink. */
@@ -1032,6 +1057,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     });
     l.posts = [...(l.posts ?? []), r.ts].slice(-MAX_POSTS);
     l.replies = (l.replies ?? 0) + 1;
+    l.lastActive = now();
     // Its thread: later messages there wake it (mention mode) — a top-level post starts one.
     l.postedIn = [...new Set([...(l.postedIn ?? []), threadTs ?? r.ts])].slice(-MAX_POSTED_IN);
     l.seen = [...(l.seen ?? []), r.ts].slice(-MAX_SEEN);
@@ -1289,10 +1315,14 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     // Every WATCH_MS: the links whose session has been in the thread, to tell it is blocked.
     const watched = now() - lastWatch >= WATCH_MS ? links.filter((l) => l.blocked || l.delivered > 0 || l.replies > 0) : [];
     if (watched.length) lastWatch = now();
-    if (!waiting.length && !watched.length) return;
+    // Every REST_MS: every other link, to put an idle session to sleep (`keep`) and see which are asleep.
+    const restDue = links.length && now() - lastRest >= REST_MS;
+    if (restDue) lastRest = now();
+    const resting = restDue ? links.filter((l) => !waiting.includes(l) && !busy.has(l.id)) : [];
+    if (!waiting.length && !watched.length && !resting.length) return;
     // One fresh list per host that has a link waiting; an unreachable host waits for the next tick.
     const byHost = new Map();
-    for (const l of [...waiting, ...watched]) {
+    for (const l of [...waiting, ...watched, ...resting]) {
       const h = l.host || self;
       if (!byHost.has(h)) byHost.set(h, Promise.resolve(listSessions(h)).then((x) => x ?? [], () => null));
     }
@@ -1305,11 +1335,24 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
         log(`[slack] ${l.id}: blocked notice failed: ${err?.message ?? err}`);
       }
     }
+    for (const l of resting) {
+      const sessions = await byHost.get(l.host || self);
+      if (!sessions) continue;
+      const s = findSession(sessions, l.session);
+      if (s) {
+        seenAlive(l, s);
+        await rest(l, s);
+      } else if (!l.asleep) {
+        l.asleep = true;
+        await save();
+      }
+    }
     for (const l of waiting) {
       const sessions = await byHost.get(l.host || self);
       if (!sessions) continue;
       const s = findSession(sessions, l.session);
       if (s) seenAlive(l, s);
+      if (s && s.status !== 'idle') l.lastActive = now();
       if (s && s.status !== 'idle') continue;
       // Ticks overlap (a scheduled one while this one waited on a host): what waits may be gone.
       if (busy.has(l.id) || !wakes(l)) continue;
@@ -1329,6 +1372,11 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
   /** The link's session is listed: its name, its directory (for a takeover); a wake is over. */
   function seenAlive(l, s) {
     rename(l, s);
+    if (l.asleep) {
+      delete l.asleep;
+      l.lastActive = now();
+      save();
+    }
     if (typeof s.cwd === 'string' && s.cwd && s.cwd !== l.cwd) l.cwd = s.cwd;
     if (l.wake) {
       const w = l.wake;
@@ -1489,6 +1537,31 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     }
   }
 
+  /**
+   * A session idle longer than its link's `keep` goes to sleep (`fleet sleep`: closed, kept
+   * dormant); the next message for it wakes it (`wake`). Never while something waits for it.
+   */
+  async function rest(l, s) {
+    const keep = effectiveKeep(l, defaultKeep);
+    if (!keep || !sleepSession || l.asleep || l.wake || wakes(l) || busy.has(l.id)) return;
+    if (s.status !== 'idle') {
+      l.lastActive = now();
+      return;
+    }
+    if (now() - (l.lastActive ?? l.createdAt) < keep * 60_000) return;
+    busy.add(l.id);
+    try {
+      await sleepSession(l.session, l.host || self);
+      l.asleep = true;
+      await save();
+      log(`[slack] ${l.id}: ${l.sessionName ?? l.session} asleep after ${keep} min idle`);
+    } catch (err) {
+      log(`[slack] ${l.id}: sleep failed: ${err?.message ?? err}`);
+    } finally {
+      busy.delete(l.id);
+    }
+  }
+
   /** Whether the session should get what waits: the intro, else (mention mode) a message for it. */
   function wakes(l) {
     if (l.intro) return true;
@@ -1507,6 +1580,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     const text = l.intro ?? messagesPrompt(l, msgs, { names });
     await send(s, text, l.host || self);
     lastDelivery.set(l.id, now());
+    l.lastActive = now();
     if (l.intro) {
       l.intro = null;
       l.delivered = (l.delivered ?? 0) + 1;
@@ -1621,6 +1695,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     link,
     relink,
     unlink,
+    setKeep,
     reply,
     react,
     history,

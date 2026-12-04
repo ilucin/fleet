@@ -218,7 +218,7 @@ async function sendToLinked(session, text, host) {
   });
   if (r.status !== 200) throw new Error(r.body?.error ?? `HTTP ${r.status} from ${host}`);
 }
-// Put a linked session to sleep, or resume one, on its host (GitHub and Productive links' `keep`).
+// Put a linked session to sleep, or resume one, on its host (every connection's `keep`).
 async function sleepLinked(sessionId, host) {
   if (!host || host === config.self) return cli.sleep({ target: sessionId });
   const peerUrl = config.peers[host];
@@ -301,6 +301,9 @@ if (config.slack.enabled) {
     },
     // A message for a link whose session is asleep wakes it (`fleet restore` on its host).
     restore: restoreLinked,
+    // An idle linked session sleeps after its link's keep (default `connections.keep`, read live).
+    sleepSession: sleepLinked,
+    defaultKeep: () => config.connections?.keep ?? 0,
     file: path.join(fleetStateDir(process.env), 'slack-links.json'),
     download: createSlackDownload({ getToken: getBotToken }),
     // The owner's DM about a blocked session links to it in the web UI of the session's host.
@@ -319,6 +322,10 @@ const veranda = config.veranda.enabled
       client: createVerandaClient({ socket: config.veranda.socket }),
       listSessions: linkedSessions,
       send: sendToLinked,
+      // Like Slack: a guest message for a sleeping session wakes it; an idle one sleeps after keep.
+      restore: restoreLinked,
+      sleepSession: sleepLinked,
+      defaultKeep: () => config.connections?.keep ?? 0,
       file: path.join(fleetStateDir(process.env), 'veranda-links.json'),
       auditFile: path.join(fleetStateDir(process.env), 'veranda-audit.log'),
       log,
@@ -350,6 +357,7 @@ const github = config.github.enabled
       },
       sleep: sleepLinked,
       restore: restoreLinked,
+      defaultKeep: () => config.connections?.keep ?? 0,
       file: path.join(fleetStateDir(process.env), 'github-links.json'),
       log,
     })
@@ -380,6 +388,7 @@ const productive = config.productive.enabled
       },
       sleep: sleepLinked,
       restore: restoreLinked,
+      defaultKeep: () => config.connections?.keep ?? 0,
       file: path.join(fleetStateDir(process.env), 'productive-links.json'),
       log,
     })
@@ -723,7 +732,7 @@ servers[0].listen(config.port, addresses[0], () => {
     log(`[fleet-web] inbox: served by ${config.inbox.host}`);
   }
   queue.start();
-  if (slack || github || productive) {
+  if (slack || github || productive || veranda) {
     // slack.owner / slack.spawn / github.spawn: live from the config file (`fleet config set`), no restart.
     const reloadSlack = createSlackSettingsReloader({ config, log });
     setInterval(() => {

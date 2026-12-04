@@ -68,6 +68,7 @@ import type {
   SessionKey,
   Settings,
   SlackLink,
+  ConnectionsSettings,
   SlackMinutes,
   SlackSpawn,
   SlackStatus,
@@ -600,7 +601,7 @@ export const api = {
   /** Slack connections: the bridge's state, from the `slack.host` server (proxied). */
   slack: (o: Opts = {}) => request<SlackStatus>('/api/slack', o),
   /** Link a session to a Slack thread / channel / DM for `minutes`. */
-  slackLink: (body: { host: string; session: string; url: string; minutes: SlackMinutes; task?: string; mode?: 'mention' | 'proactive' }, o: Opts = {}) =>
+  slackLink: (body: { host: string; session: string; url: string; minutes: SlackMinutes; task?: string; mode?: 'mention' | 'proactive'; keep?: string | null }, o: Opts = {}) =>
     request<SlackLink>('/api/slack/link', { ...o, method: 'POST', body }),
   /** Settings → Slack: a bridge's `slack.spawn` (null = off), saved in its config and live at once. */
   setSlackSpawn: (bridge: string, spawn: SlackSpawn | null, o: Opts = {}) =>
@@ -624,13 +625,27 @@ export const api = {
   /** Veranda links (opt-in): the bridge's state, from the `veranda.host` server (proxied). */
   veranda: (o: Opts = {}) => request<VerandaStatus>('/api/veranda', o),
   /** Open (or reopen) a Veranda room with a new passphrase and link a session to it; the answer carries the passphrase, shown only this once. */
-  verandaLink: (body: { host: string; session: string; room: string; minutes: number; title?: string; note?: string }, o: Opts = {}) =>
+  verandaLink: (body: { host: string; session: string; room: string; minutes: number; title?: string; note?: string; keep?: string | null }, o: Opts = {}) =>
     request<VerandaLink & { passphrase: string }>('/api/veranda/link', { ...o, method: 'POST', body }),
   /** Close a Veranda room and end its link. */
   verandaUnlink: (room: string, o: Opts = {}) => request<VerandaLink>('/api/veranda/unlink', { ...o, method: 'POST', body: { room } }),
   /** A Veranda link (and its room) lasts `minutes` longer. */
   verandaExtend: (room: string, minutes: number, o: Opts = {}) =>
     request<VerandaLink>('/api/veranda/extend', { ...o, method: 'POST', body: { room, minutes } }),
+  /**
+   * How long a connection's session may idle before it sleeps (the next event wakes it): a duration
+   * like `30m` / `2h`, `never`, or `default` (null) for `connections.keep`.
+   */
+  slackKeep: (id: string, keep: string | null, o: Opts = {}) => request<SlackLink>(`/api/slack/links/${enc(id)}/keep`, { ...o, method: 'POST', body: { keep } }),
+  githubKeep: (id: string, keep: string | null, bridge?: string, o: Opts = {}) =>
+    request<GithubLink>(`/api/github/links/${enc(id)}/keep`, { ...o, method: 'POST', body: { keep, ...(bridge ? { bridge } : {}) } }),
+  productiveKeep: (id: string, keep: string | null, bridge?: string, o: Opts = {}) =>
+    request<ProductiveLink>(`/api/productive/links/${enc(id)}/keep`, { ...o, method: 'POST', body: { keep, ...(bridge ? { bridge } : {}) } }),
+  verandaKeep: (room: string, keep: string | null, o: Opts = {}) => request<VerandaLink>('/api/veranda/keep', { ...o, method: 'POST', body: { room, keep } }),
+  /** Connections → Settings: what every connection does by default (`connections.keep`). */
+  connectionsSettings: (o: Opts = {}) => request<ConnectionsSettings>('/api/connections/settings', o),
+  setConnectionsSettings: (keep: string | number | null, o: Opts = {}) =>
+    request<ConnectionsSettings>('/api/connections/settings', { ...o, method: 'PUT', body: { keep } }),
   /** The live inbox: brief + everything waiting on you, from the inbox host (proxied). */
   inbox: (o: Opts = {}) => request<InboxResponse>('/api/inbox', o),
   /** Scan now: the Slack & email scan starts in the background, every other source is re-read. */

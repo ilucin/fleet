@@ -615,7 +615,8 @@ test('config: github.host enables the bridge on that host; spawn.from is a login
   assert.equal(cfg.github.spawn.keep, 720);
   assert.equal(normalizeConfig({ self: 'laptop', github: { host: 'shed' } }, { env: {} }).github.enabled, false);
   assert.equal(normalizeConfig({ self: 'shed', github: { host: 'shed' } }, { env: { FLEET_WEB_GITHUB: '0' } }).github.enabled, false);
-  assert.equal(githubSpawn({ keep: 'never' }).keep, null);
+  assert.equal(githubSpawn({ keep: 'never' }).keep, 0);
+  assert.equal(githubSpawn({}).keep, null); // unset: connections.keep
   assert.deepEqual(githubSpawn({}).from, []);
   assert.throws(() => githubSpawn({ from: ['not a login!'] }), /list of GitHub logins/);
   assert.throws(() => githubSpawn({ keep: '1m' }), /keep must be/);

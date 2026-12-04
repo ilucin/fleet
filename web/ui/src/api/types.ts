@@ -412,6 +412,15 @@ export interface SlackLink {
   pending: number
   delivered: number
   replies: number
+  /** Its session is not running (slept, closed, a reboot): the next message for it wakes it. */
+  asleep?: boolean
+  /** Being brought back (a restore): since when, tries, what holds it. */
+  waking?: { since: number | null; tries: number; why: string | null } | null
+  lastActive?: number | null
+  /** Its own idle limit in minutes before the session sleeps (woken by the next event): null = the default (`connections.keep`), 0 = never. */
+  keep: number | null
+  /** What applies now (its own, else the default): minutes, null = never sleeps. */
+  sleepsAfter: number | null
   endedAt: number | null
   endReason: string | null
   renewed?: boolean
@@ -437,6 +446,14 @@ export interface VerandaLink {
   replies: number
   /** What the room shows: the session's state as last mirrored. */
   state: 'busy' | 'idle' | 'waiting' | null
+  /** Its session is not running (slept, closed, a reboot): the next guest message wakes it. */
+  asleep?: boolean
+  waking?: { since: number | null; tries: number; why: string | null } | null
+  lastActive?: number | null
+  /** Its own idle limit in minutes before the session sleeps (woken by the next event): null = the default (`connections.keep`), 0 = never. */
+  keep: number | null
+  /** What applies now (its own, else the default): minutes, null = never sleeps. */
+  sleepsAfter: number | null
   endedAt: number | null
   endReason: string | null
 }
@@ -467,8 +484,10 @@ export interface GithubLink {
   login: string
   /** Instructions from whoever linked it ('' = the work of this session). */
   task: string
-  /** Minutes idle before the session sleeps (woken by the next event); null = never. */
+  /** Its own idle limit in minutes before the session sleeps (woken by the next event): null = the default (`connections.keep`), 0 = never. */
   keep: number | null
+  /** What applies now (its own, else the default): minutes, null = never sleeps. */
+  sleepsAfter: number | null
   startedBy: string | null
   pending: number
   waking: boolean
@@ -507,8 +526,10 @@ export interface ProductiveLink {
   me: { id: string; name: string | null }
   /** Instructions from whoever linked it ('' = the work of this session). */
   task: string
-  /** Minutes idle before the session sleeps (woken by the next event); null = never. */
+  /** Its own idle limit in minutes before the session sleeps (woken by the next event): null = the default (`connections.keep`), 0 = never. */
   keep: number | null
+  /** What applies now (its own, else the default): minutes, null = never sleeps. */
+  sleepsAfter: number | null
   startedBy: string | null
   pending: number
   waking: boolean
@@ -530,6 +551,17 @@ export interface ProductiveStatus {
   error?: string | null
   links: ProductiveLink[]
   ended: ProductiveLink[]
+}
+
+/** GET/PUT /api/connections/settings: what every connection does unless it says otherwise. */
+export interface ConnectionsSettings {
+  host: string
+  /** Minutes a connected session idles before it sleeps; 0 = never. */
+  keep: number
+  defaultKeep: number
+  /** The servers that run a bridge (each keeps its own copy of the setting). */
+  bridges: string[]
+  failed?: { host: string; error: string }[]
 }
 
 /** A link's duration: minutes, or `forever` (no end). */

@@ -31,6 +31,7 @@ import { promises as fsp } from 'node:fs';
 import { sanitizeName, sanitizeText } from './untrusted.mjs';
 import path from 'node:path';
 
+import { effectiveKeep, keepView, parseKeep } from './keep.mjs';
 import { findSession } from './util.mjs';
 
 export const DEFAULT_MINUTES = 120;
@@ -57,7 +58,8 @@ export const POLL_MS = 3000;
 const STATE_MS = 6000; // how often the linked sessions' state is read (and mirrored to the room)
 const DELIVER_GAP_MS = 8000; // after a delivery the session needs a moment to show as busy
 export const WAITING_AFTER_MS = 30000;
-const GONE_AFTER_MS = 60000; // a session missing from its host's list this long has ended
+const WAKE_RETRY_MS = 60000; // a gone session with guest messages waiting is restored at most this often
+const WAKE_TRIES = 2; // restores that fail (not refused for load) before the link ends
 const NOTICE_TTL_MS = 10 * 60 * 1000;
 export const READ_LIMIT = 50;
 export const MAX_READ_LIMIT = 200;
@@ -318,7 +320,7 @@ const msgId = (v) => {
  *   send          async (session, text, host) — types a prompt into it, on its host
  *   file          the state file; auditFile the audit log
  */
-export function createVerandaBridge({ settings = {}, self = null, client, listSessions, send, file, auditFile = null, now = Date.now, log = () => {}, tickMs = POLL_MS, passphrase = makePassphrase }) {
+export function createVerandaBridge({ settings = {}, self = null, client, listSessions, send, restore = null, sleepSession = null, defaultKeep = () => 0, file, auditFile = null, now = Date.now, log = () => {}, tickMs = POLL_MS, passphrase = makePassphrase }) {
   let links = []; // active
   let ended = [];
   let notices = []; // { host, session, text, at }: told to a session once it is idle
@@ -388,6 +390,11 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
     delivered: l.delivered ?? 0,
     replies: l.replies ?? 0,
     state: l.state ?? null,
+    // Its session is not running (slept after `keep`, closed, a reboot): the next guest message wakes it.
+    asleep: Boolean(l.asleep),
+    waking: l.wake ? { since: l.wake.since ?? null, tries: l.wake.tries ?? 0, why: l.wake.why ?? null } : null,
+    lastActive: l.lastActive ?? null,
+    ...keepView(l, defaultKeep),
     endedAt: l.endedAt ?? null,
     endReason: l.endReason ?? null,
   });
@@ -454,7 +461,7 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
    * `pane` | `tmuxSession` on `host`) to it for `minutes`. Answers the link with the passphrase —
    * the only time it is shown; it is never stored.
    */
-  async function link({ session: sessionId, pane, tmuxSession, host, room, minutes, title, note, callerPane, callerHost }) {
+  async function link({ session: sessionId, pane, tmuxSession, host, room, minutes, title, note, keep, callerPane, callerHost }) {
     await load();
     if (!validRoom(room)) throw new VerandaError('room must be 1–48 lowercase letters, digits or dashes (like team-demo)');
     const mins = verandaMinutes(minutes ?? settings.defaultMinutes ?? DEFAULT_MINUTES);
@@ -462,6 +469,7 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
     if (titleText.length > MAX_TITLE) throw new VerandaError(`title is too long (max ${MAX_TITLE} chars)`);
     const noteText = typeof note === 'string' ? note.trim() : '';
     if (noteText.length > MAX_NOTE) throw new VerandaError(`note is too long (max ${MAX_NOTE} chars)`);
+    const keepMin = parseKeep(keep, VerandaError);
     host = host || self;
     await refuseLinkedCaller({ callerPane: callerPane ?? pane, callerHost: callerHost ?? host }, 'connect a room');
     const s = await findLinkSession({ session: sessionId, pane, tmuxSession, host });
@@ -502,6 +510,8 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
         delivered: 0,
         replies: 0,
         state: null,
+        ...(Number.isInteger(keepMin) ? { keep: keepMin } : {}),
+        lastActive: now(),
       };
       l.intro = introPrompt(l);
       links.push(l);
@@ -622,6 +632,18 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
     return view(l);
   }
 
+  /** POST keep `{ id | room, keep }`: how long its session may idle before it sleeps (null: the default, 0: never). Never from a linked session. */
+  async function setKeep({ keep, callerPane, callerHost, ...who }) {
+    await load();
+    await refuseLinkedCaller({ callerPane: callerPane ?? who.pane, callerHost: callerHost ?? who.host }, 'change a connection');
+    const l = await findLink(who);
+    const k = parseKeep(keep === undefined ? null : keep, VerandaError);
+    if (k === null) delete l.keep;
+    else l.keep = k;
+    await save();
+    return view(l);
+  }
+
   /** POST reply: the linked session (by its pane) posts in its room. */
   async function reply({ text, pane, session: sessionId, host }) {
     const l = await callerLink({ pane, session: sessionId, host }, 'nothing posted');
@@ -639,6 +661,7 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
       throw err;
     }
     l.replies = (l.replies ?? 0) + 1;
+    l.lastActive = now();
     await save();
     await audit('reply', l, { chars: body.length });
     return { ok: true, link: l.id, room: l.room, id: r?.message?.id ?? r?.id ?? null };
@@ -730,6 +753,7 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
     const text = l.intro ?? guestPrompt(l, msgs);
     await send(s, text, l.host || self);
     lastDelivery.set(l.id, now());
+    l.lastActive = now();
     if (l.intro) {
       l.intro = null;
       await audit('deliver', l, { intro: true });
@@ -785,11 +809,17 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
         if (!sessions) continue;
         const s = findSession(sessions, l.session);
         if (!s) {
-          l.missingSince ??= now();
-          if (now() - l.missingSince >= GONE_AFTER_MS) await end(l, 'session-gone');
+          // Not running (slept, closed, a reboot): asleep — guest messages waiting wake it.
+          if (!l.asleep) l.asleep = true;
+          if (l.intro || l.pending.length) await wake(l);
           continue;
         }
-        delete l.missingSince;
+        if (l.asleep || l.wake) {
+          delete l.asleep;
+          delete l.wake;
+          l.lastActive = now();
+          log(`[veranda] ${l.id}: ${l.sessionName ?? l.session} is up again`);
+        }
         const name = sessionTitle(s);
         if (name && name !== l.sessionName) l.sessionName = name;
         await mirror(l, s);
@@ -799,7 +829,7 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
           } catch (err) {
             log(`[veranda] ${l.id}: delivery failed: ${err?.message ?? err}`);
           }
-        }
+        } else if (!due(l) && !l.intro && !l.pending.length) await rest(l, s);
       }
       for (const n of [...notices]) {
         const s = findSession((await byHost.get(n.host || self)) ?? [], n.session);
@@ -817,6 +847,52 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
     }
   }
 
+  /** A session idle longer than its link's `keep` goes to sleep (`fleet sleep`); the next guest message wakes it. */
+  async function rest(l, s) {
+    const keep = effectiveKeep(l, defaultKeep);
+    if (!keep || !sleepSession || l.asleep) return;
+    if (s.status !== 'idle') {
+      l.lastActive = now();
+      return;
+    }
+    if (now() - (l.lastActive ?? l.createdAt) < keep * 60000) return;
+    try {
+      await sleepSession(l.session, l.host || self);
+      l.asleep = true;
+      await audit('sleep', l, { keep });
+      log(`[veranda] ${l.id}: ${l.sessionName ?? l.session} asleep after ${keep} min idle`);
+    } catch (err) {
+      log(`[veranda] ${l.id}: sleep failed: ${err?.message ?? err}`);
+    }
+  }
+
+  /**
+   * Guest messages wait for a session that is not running: restore it (`fleet restore`, else from
+   * the recently closed). A host under heavy load is not a failure (it waits); after WAKE_TRIES real
+   * failures the link ends (`session-gone`) and the room closes.
+   */
+  async function wake(l) {
+    if (l.wake && now() - (l.wake.at ?? 0) < WAKE_RETRY_MS) return;
+    const w = (l.wake = { since: now(), tries: 0, ...(l.wake ?? {}), at: now() });
+    if (!restore) return end(l, 'session-gone');
+    for (const args of [[l.session], ['--closed', l.session]]) {
+      try {
+        await restore(args, l.host || self);
+        delete w.why;
+        log(`[veranda] ${l.id}: waking ${l.sessionName ?? l.session}${args[0] === '--closed' ? ' (from recently closed)' : ''}`);
+        return;
+      } catch (err) {
+        if (err?.overloaded) {
+          w.why = err.message;
+          return;
+        }
+        if (err?.status !== 404 && err?.exitCode !== 3) log(`[veranda] ${l.id}: restore failed: ${err?.message ?? err}`);
+      }
+    }
+    w.tries += 1;
+    if (w.tries >= WAKE_TRIES) await end(l, 'session-gone');
+  }
+
   function schedule(ms) {
     const t = setTimeout(() => tick().catch((err) => log(`[veranda] tick: ${err?.message ?? err}`)), ms);
     t.unref?.();
@@ -828,6 +904,7 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
     extend,
     reply,
     history,
+    setKeep,
     tick,
     async list() {
       await load();

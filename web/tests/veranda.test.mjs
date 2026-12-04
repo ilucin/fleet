@@ -221,8 +221,8 @@ test('link opens the room with a generated passphrase, shown once and never stor
 test('one session per room, one room per session', async (t) => {
   const fx = await fixture(t);
   await fx.bridge.link({ pane: '%5', room: 'demo' });
-  await assert.rejects(fx.bridge.link({ session: OTHER, room: 'demo' }), (e) => e.status === 409 && /already linked to session "demo"/.test(e.message));
-  await assert.rejects(fx.bridge.link({ session: SID, room: 'another' }), (e) => e.status === 409 && /already linked to room demo/.test(e.message));
+  await assert.rejects(fx.bridge.link({ session: OTHER, room: 'demo' }), (e) => e.status === 409 && /already connected to session "demo"/.test(e.message));
+  await assert.rejects(fx.bridge.link({ session: SID, room: 'another' }), (e) => e.status === 409 && /already connected to room demo/.test(e.message));
   // Unlinked: free again.
   await fx.bridge.unlink({ room: 'demo' });
   assert.equal(fx.veranda.rooms.get('demo').status, 'closed');
@@ -245,7 +245,7 @@ test('guest messages go in only while the session is idle: intro first, then bat
   fx.advance(10000);
   await fx.bridge.tick();
   assert.equal(fx.sent.length, 1);
-  assert.match(fx.sent[0].text, /^\[veranda demo\] You are now linked to the Veranda room "demo"/);
+  assert.match(fx.sent[0].text, /^\[veranda demo\] You are now connected to the Veranda room "demo"/);
   assert.match(fx.sent[0].text, /fleet veranda reply/);
   assert.match(fx.sent[0].text, /AskUserQuestion/);
   fx.veranda.guest('demo', 'Hello!');
@@ -320,7 +320,7 @@ test('sanitisation end to end: no guest text at the start of the prompt or of an
 test('reply: only from the linked pane, only while linked; history reads the own room', async (t) => {
   const fx = await fixture(t);
   await fx.bridge.link({ pane: '%5', room: 'demo', minutes: 30 });
-  await assert.rejects(fx.bridge.reply({ pane: '%6', text: 'hi' }), (e) => e.status === 403 && /not linked/.test(e.message));
+  await assert.rejects(fx.bridge.reply({ pane: '%6', text: 'hi' }), (e) => e.status === 403 && /not connected/.test(e.message));
   await assert.rejects(fx.bridge.reply({ pane: '%9', text: 'hi' }), (e) => e.status === 403);
   await assert.rejects(fx.bridge.reply({ text: 'hi' }), (e) => e.status === 400);
   await assert.rejects(fx.bridge.reply({ pane: '%5', text: 'x'.repeat(20001) }), /too long/);
@@ -355,23 +355,93 @@ test('expiry: Fleet closes the room itself, says goodbye there and tells the ses
   const st = await fx.bridge.list();
   assert.equal(st.links.length, 0);
   assert.equal(st.ended[0].endReason, 'expired');
-  assert.match(fx.sent.at(-1).text, /^\[veranda demo\] The link to the Veranda room has ended \(its time ran out\)/);
+  assert.match(fx.sent.at(-1).text, /^\[veranda demo\] The connection to the Veranda room has ended \(its time ran out\)/);
   assert.equal(fx.bridge.polling(), false);
 });
 
-test('a room closed in Veranda ends the link; a session that is gone closes the room', async (t) => {
+test('a room closed in Veranda ends the link; a session that cannot be woken closes the room', async (t) => {
   const fx = await fixture(t);
   await fx.bridge.link({ pane: '%5', room: 'demo' });
   fx.veranda.rooms.get('demo').status = 'closed';
   await assert.rejects(fx.bridge.reply({ pane: '%5', text: 'x' }), (e) => e.status === 410 && /closed in Veranda/.test(e.message));
   await fx.bridge.link({ pane: '%6', room: 'other-room' });
   fx.sessions.splice(1, 1);
-  await fx.bridge.tick();
-  assert.equal(fx.veranda.rooms.get('other-room').status, 'open', 'not on the first miss');
-  fx.advance(61000);
+  // No restore: guest text (here the intro) waiting for a gone session ends the link.
   await fx.bridge.tick();
   assert.equal(fx.veranda.rooms.get('other-room').status, 'closed');
   assert.equal((await fx.bridge.list()).ended[0].endReason, 'session-gone');
+});
+
+test('asleep: a gone session keeps its room; a guest message wakes it (restore, else --closed); two failures end it', async (t) => {
+  const fx = await fixture(t);
+  const restores = [];
+  let fail = false;
+  const bridge = createVerandaBridge({
+    ...fx.opts,
+    file: path.join(fx.dir, 'asleep.json'),
+    restore: async (args) => {
+      restores.push(args);
+      if (fail || args[0] !== '--closed') throw Object.assign(new Error('no match'), { status: 404 });
+      return { restored: [args[1]] };
+    },
+  });
+  t.after(() => bridge.stop());
+  await bridge.link({ pane: '%5', room: 'demo' });
+  await bridge.tick(); // the intro goes in
+  const gone = fx.sessions.splice(0, 1)[0];
+  fx.advance(10000);
+  await bridge.tick();
+  let l = (await bridge.list()).links[0];
+  assert.equal(l.asleep, true, 'asleep, not ended');
+  assert.equal(fx.veranda.rooms.get('demo').status, 'open');
+  assert.equal(restores.length, 0, 'nothing waits: nothing woken');
+  fx.veranda.guest('demo', 'anyone there?');
+  fx.advance(10000);
+  await bridge.tick();
+  assert.deepEqual(restores, [[SID], ['--closed', SID]]);
+  fx.sessions.unshift(gone); // the restore brought it back
+  fx.advance(10000);
+  await bridge.tick();
+  l = (await bridge.list()).links[0];
+  assert.equal(l.asleep, false);
+  assert.match(fx.sent.at(-1).text, /anyone there\?/);
+  // Gone again, and it cannot come back: two real failures end the link.
+  fx.sessions.splice(0, 1);
+  fail = true;
+  fx.veranda.guest('demo', 'hello?');
+  fx.advance(10000);
+  await bridge.tick();
+  assert.equal((await bridge.list()).links.length, 1, 'one failure is not the end');
+  fx.advance(61000);
+  await bridge.tick();
+  assert.equal((await bridge.list()).ended[0].endReason, 'session-gone');
+});
+
+test('keep: an idle session sleeps after its keep (default from defaultKeep), never while guest text waits', async (t) => {
+  const fx = await fixture(t);
+  const slept = [];
+  let def = 30;
+  const bridge = createVerandaBridge({ ...fx.opts, file: path.join(fx.dir, 'keep.json'), sleepSession: async (id) => void slept.push(id), defaultKeep: () => def });
+  t.after(() => bridge.stop());
+  const v = await bridge.link({ pane: '%5', room: 'demo' });
+  assert.equal(v.keep, null);
+  assert.equal(v.sleepsAfter, 30);
+  await bridge.tick();
+  fx.advance(29 * 60000);
+  await bridge.tick();
+  assert.deepEqual(slept, []);
+  fx.advance(2 * 60000);
+  await bridge.tick();
+  assert.deepEqual(slept, [SID]);
+  assert.equal((await bridge.list()).links[0].asleep, true);
+  // Its own keep wins over the default; 0 = never.
+  const k = await bridge.setKeep({ room: 'demo', keep: 'never' });
+  assert.equal(k.keep, 0);
+  assert.equal(k.sleepsAfter, null);
+  assert.equal((await bridge.setKeep({ room: 'demo', keep: '2h' })).sleepsAfter, 120);
+  def = 0;
+  assert.equal((await bridge.setKeep({ room: 'demo', keep: null })).sleepsAfter, null);
+  await assert.rejects(bridge.setKeep({ room: 'demo', keep: '1m' }), /keep must be/);
 });
 
 test('state mirrored to the room; waiting 30 s gets one notice (configurable)', async (t) => {

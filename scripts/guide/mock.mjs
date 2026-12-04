@@ -741,20 +741,37 @@ function schedule(host) {
     E({ id: 'sc-91aa', at: new Date(`${ymd(now() + 2 * D)}T08:00`).getTime(), time: '08:00', task: { id: '2090', number: '430', title: 'Re-issue the three affected invoices', url: 'https://app.productive.io/acme/tasks/2090', startDate: ymd(now() + 2 * D), checkedAt: now() - 20 * M }, prompt: 'Prepare the credit notes and the re-issued invoices for finance.', name: 'task-430' }),
   ] }
 }
+// Connections: Slack threads, a PR, a task and a Veranda room; some sessions are asleep (not in the fleet list) and wake on the next event.
+const ASLEEP = (n) => `a1b2c3d4-2222-4000-8000-00000000000${n}`
+const keep = (k, def = 60) => ({ keep: k, sleepsAfter: k == null ? def : k === 0 ? null : k })
 function slack() {
   const t = now()
-  return { enabled: true, host: 'workstation', socket: { connected: true, error: null }, ended: [],
+  const base = { host: 'workstation', dm: null, mode: 'mention', pending: 0, endedAt: null, endReason: null, waking: null, lastActive: t - 5 * M, ...keep(null) }
+  return { enabled: true, host: 'workstation', socket: { connected: true, error: null },
     bot: { userId: 'U0FLEET', name: 'acme-fleet', team: 'Acme', url: 'https://acme.slack.com' },
     spawn: { host: 'workstation', dir: '~/Code/acme-api', model: 'claude-opus-5-5', harness: 'claude', ghIdentity: null, mode: 'mention', task: null, minutes: '1d', from: 'anyone' },
-    links: [{ id: 'sl-3c9e1a', host: 'workstation', session: SID(8), sessionName: 'Billing questions (#billing)', channel: 'C04BILLING', threadTs: '1761.0001', permalink: 'https://acme.slack.com/archives/C04BILLING/p1761', dm: null,
-      task: 'Answer questions about the invoice rounding fix and when the affected invoices can be re-issued. Do not promise dates.', mode: 'mention', createdAt: t - 2 * HR, until: t + 6 * HR, minutes: 480, pending: 0, delivered: 5, replies: 3, endedAt: null, endReason: null }] }
+    links: [
+      { ...base, id: 'sl-3c9e1a', session: SID(8), sessionName: 'Billing questions (#billing)', channel: 'C04BILLING', threadTs: '1761.0001', permalink: 'https://acme.slack.com/archives/C04BILLING/p1761',
+        task: 'Answer questions about the invoice rounding fix and when the affected invoices can be re-issued. Do not promise dates.', createdAt: t - 2 * HR, until: t + 6 * HR, minutes: 480, delivered: 5, replies: 3 },
+      { ...base, id: 'sl-81f0d2', session: ASLEEP(1), sessionName: 'Deploy checklist help', channel: 'C04RELEASE', threadTs: '1760.0042', permalink: 'https://acme.slack.com/archives/C04RELEASE/p1760',
+        task: 'Help the release crew with the deploy checklist.', createdAt: t - 26 * HR, until: null, minutes: null, delivered: 9, replies: 7, asleep: true, lastActive: t - 3 * HR },
+      { ...base, id: 'sl-2a7c44', session: ASLEEP(2), sessionName: 'Support triage', channel: 'C04SUPPORT', threadTs: null, permalink: 'https://acme.slack.com/archives/C04SUPPORT', mode: 'proactive',
+        task: 'Triage new support questions; step in only when you know the answer.', createdAt: t - 5 * 24 * HR, until: null, minutes: null, delivered: 41, replies: 12, pending: 1, waking: { since: t - 20_000, tries: 0, why: null }, ...keep(30) },
+      { ...base, id: 'sl-c4d9e7', session: ASLEEP(3), sessionName: 'Onboarding DM', channel: 'D04ANA', threadTs: null, permalink: 'https://acme.slack.com/team/U04ANA', dm: { user: 'U04ANA', name: 'Ana' },
+        task: '', createdAt: t - 50 * HR, until: t + 4 * 24 * HR, minutes: 10080, delivered: 3, replies: 3, asleep: true, ...keep(0) },
+    ],
+    ended: [{ ...base, id: 'sl-0be311', session: ASLEEP(4), sessionName: 'Incident 2025-11-30', channel: 'C04INCIDENT', threadTs: '1759.0007', permalink: 'https://acme.slack.com/archives/C04INCIDENT/p1759', task: 'Keep the incident timeline.', createdAt: t - 4 * 24 * HR, until: t - 2 * 24 * HR, minutes: 2880, delivered: 22, replies: 15, endedAt: t - 2 * 24 * HR, endReason: 'expired' }] }
 }
 // GitHub and Productive connections: the bridges run on workstation; the #billing session follows a task, and followed #482 before
-const followLink = (o) => ({ host: 'workstation', session: SID(8), sessionName: 'Billing questions (#billing)', task: '', keep: 1440, startedBy: null, pending: 0, waking: false, delivered: 0, asleep: false, createdAt: now() - 3 * HR, endedAt: null, endReason: null, retired: false, ...o })
-const github = () => ({ enabled: true, host: 'workstation', links: [],
-  ended: [followLink({ id: 'gl-5b20aa', repo: 'acme/acme-api', number: 482, url: 'https://github.com/acme/acme-api/pull/482', title: 'Fix invoice total rounding', login: 'acme-fleet', task: 'Answer review comments on the rounding fix.', delivered: 2, endedAt: now() - HR, endReason: 'unlinked' })] })
-const productive = () => ({ enabled: true, host: 'workstation', ended: [],
+const followLink = (o) => ({ host: 'workstation', session: SID(8), sessionName: 'Billing questions (#billing)', task: '', ...keep(null), startedBy: null, pending: 0, waking: false, delivered: 0, asleep: false, createdAt: now() - 3 * HR, endedAt: null, endReason: null, retired: false, ...o })
+const github = () => ({ enabled: true, host: 'workstation', login: 'acme-fleet',
+  links: [followLink({ id: 'gl-9a01f3', session: ASLEEP(5), sessionName: 'review-acme-web-1207', repo: 'acme/acme-web', number: 1207, url: 'https://github.com/acme/acme-web/pull/1207', title: 'Statement export as CSV', login: 'acme-fleet', task: 'Review and answer follow-ups.', delivered: 6, asleep: true, startedBy: { login: 'mara', at: now() - 30 * HR }, ...keep(1440) })],
+  ended: [followLink({ id: 'gl-5b20aa', repo: 'acme/acme-api', number: 482, url: 'https://github.com/acme/acme-api/pull/482', title: 'Fix invoice total rounding', login: 'acme-fleet', task: 'Answer review comments on the rounding fix.', delivered: 2, endedAt: now() - HR, endReason: 'merged' })] })
+const productive = () => ({ enabled: true, host: 'workstation', me: { id: '9001', name: 'Acme Fleet' }, ended: [],
   links: [followLink({ id: 'pl-7d10c2', taskId: '2090', number: '430', url: 'https://app.productive.io/1-acme/tasks/2090', title: 'Re-issue the three affected invoices', me: { id: '9001', name: 'Acme Fleet' }, task: 'Answer finance on the task and post the credit notes there.', delivered: 4 })] })
+const veranda = () => ({ configured: true, enabled: true, host: 'workstation', url: 'https://chat.acme.dev', ended: [],
+  links: [{ id: 'vl-41c0aa', host: 'workstation', session: ASLEEP(6), sessionName: 'Partner demo Q&A', room: 'partner-demo', title: 'Acme API demo', note: 'Answer questions about the public API only.', url: 'https://chat.acme.dev', createdAt: now() - 4 * HR, until: now() + 20 * HR, minutes: 1440, pending: 0, delivered: 7, replies: 7, state: 'idle', asleep: true, waking: null, lastActive: now() - 2 * HR, ...keep(null), endedAt: null, endReason: null }] })
+const connectionsSettings = () => ({ host: 'laptop', keep: 60, defaultKeep: 60, bridges: ['workstation'] })
 const focusStatus = (host) => ({ host, active: false, remainingMs: 0, endsAt: null, apps: ['Slack', 'Mail'], stale: false })
 
 // ---------------------------------------------------------------- server
@@ -772,6 +789,8 @@ function route(method, p, q, b) {
   if (p === '/api/slack' || p.startsWith('/api/slack/')) return slack()
   if (p === '/api/github' || p.startsWith('/api/github/')) return github()
   if (p === '/api/productive' || p.startsWith('/api/productive/')) return productive()
+  if (p === '/api/veranda' || p.startsWith('/api/veranda/')) return veranda()
+  if (p === '/api/connections/settings') return connectionsSettings()
   if (p === '/api/transcribe') return { text: 'run the e2e suite twenty times and tell me how many fail', model: 'demo' }
   if (!(m = p.match(/^\/api\/hosts\/([^/]+)\/(.*)$/))) return null
   const host = decodeURIComponent(m[1]); const rest = m[2]

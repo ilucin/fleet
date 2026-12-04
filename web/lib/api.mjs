@@ -18,7 +18,8 @@ import {
 import { createSnapshot } from './snapshot.mjs';
 import { DISABLED_GROUPS } from './grouping.mjs';
 import { checkInboxSettings } from './inbox.mjs';
-import { DEFAULT_MODELS, noSpawnMessage, slackSpawn, spawnRoots } from './config.mjs';
+import { DEFAULT_CONNECTION_KEEP, DEFAULT_MODELS, noSpawnMessage, slackSpawn, spawnRoots } from './config.mjs';
+import { parseKeep } from './keep.mjs';
 import { parseNameOutput } from './autoname.mjs';
 import { SESSION_ID_RE } from './briefs.mjs';
 import { parseBrief } from './brief-format.mjs';
@@ -178,13 +179,13 @@ const HARNESS_DEFAULTS_ROUTE = /^\/api\/hosts\/([^/]+)\/harness-defaults$/;
 const HARNESS_IDS = ['claude', 'codex', 'pi'];
 // Fallback effort levels for a CLI that predates `efforts` in `fleet harness list`.
 const DEFAULT_EFFORTS = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], codex: ['minimal', 'low', 'medium', 'high', 'xhigh'], pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] };
-const SLACK_LINK_ACTION_ROUTE = /^\/api\/slack\/links\/([^/]+)\/(unlink|relink)$/;
+const SLACK_LINK_ACTION_ROUTE = /^\/api\/slack\/links\/([^/]+)\/(unlink|relink|keep)$/;
 /** Veranda links (opt-in): POST /api/veranda/<action>. */
-const VERANDA_ACTIONS = new Set(['link', 'unlink', 'extend', 'reply', 'history']);
+const VERANDA_ACTIONS = new Set(['link', 'unlink', 'extend', 'keep', 'reply', 'history']);
 /** The actions a session runs from its own pane: the caller's host is this server's, unless proxied. */
 const VERANDA_FROM_PANE = new Set(['reply', 'history']);
-const GITHUB_UNLINK_ROUTE = /^\/api\/github\/links\/([^/]+)\/unlink$/;
-const PRODUCTIVE_UNLINK_ROUTE = /^\/api\/productive\/links\/([^/]+)\/unlink$/;
+const GITHUB_UNLINK_ROUTE = /^\/api\/github\/links\/([^/]+)\/(unlink|keep)$/;
+const PRODUCTIVE_UNLINK_ROUTE = /^\/api\/productive\/links\/([^/]+)\/(unlink|keep)$/;
 /** `fleet slack history | thread | file`: the linked session reads its conversation (read-only). */
 const SLACK_READS = new Set(['history', 'thread', 'file']);
 const SLACK_ACTIONS = new Set(['/api/slack/link', '/api/slack/reply', '/api/slack/react', ...[...SLACK_READS].map((a) => `/api/slack/${a}`)]);
@@ -879,6 +880,7 @@ export function createApi({
     try {
       if (action === 'status') return { host: config.self, ...(await slack.status()) };
       if (action === 'unlink') return await slack.unlink(id);
+      if (action === 'keep') return await slack.setKeep(id, body?.keep ?? null);
       if (action === 'relink') {
         const link = await slack.relink(id, { minutes: body?.minutes ?? undefined });
         refreshFleet();
@@ -1002,6 +1004,61 @@ export function createApi({
     return { status: 200, body: { host: config.self, ...(await slack.status()) } };
   }
 
+  /** Every server that runs a connection bridge (Slack, GitHub, Productive, Veranda): they read `connections` themselves. */
+  function connectionBridgeHosts() {
+    return [
+      ...new Set(
+        [
+          ...allBridges(),
+          ...followBridges(config.github),
+          ...followBridges(config.productive),
+          config.veranda?.configured ? config.veranda.host : null,
+        ].filter(Boolean),
+      ),
+    ];
+  }
+
+  function connectionsSettings() {
+    const keep = config.connections?.keep ?? DEFAULT_CONNECTION_KEEP;
+    return { host: config.self, keep, defaultKeep: DEFAULT_CONNECTION_KEEP, bridges: connectionBridgeHosts() };
+  }
+
+  /**
+   * PUT /api/connections/settings `{ keep }` (minutes 10–43200, 0 / "never", or null: the default) →
+   * written with `fleet config set connections.keep` here and on every other bridge server (each
+   * reads its own config), live at once. `?local=1`: this server only (a peer's forward).
+   */
+  async function handleConnectionsSettings(req, url) {
+    const body = (await readJsonBody(req)) ?? {};
+    if (!('keep' in body)) throw new HttpError('keep is required: minutes, "never" (0) or null (the default)', 400);
+    let keep;
+    try {
+      keep = parseKeep(body.keep, HttpError);
+    } catch (err) {
+      throw new HttpError(err.message, 400);
+    }
+    if (typeof cli?.configSet !== 'function') throw new HttpError('config writes are not available on this server', 501);
+    try {
+      await cli.configSet({ key: 'connections.keep', value: keep ?? DEFAULT_CONNECTION_KEEP, configFile: config.configFile ?? null });
+    } catch (err) {
+      throw new HttpError(`could not save connections.keep: ${err?.message ?? err}`, 502);
+    }
+    config.connections = { ...(config.connections ?? {}), keep: keep ?? DEFAULT_CONNECTION_KEEP };
+    const failed = [];
+    if (url.searchParams.get('local') !== '1') {
+      for (const h of connectionBridgeHosts().filter((x) => x !== config.self)) {
+        const peerUrl = config.peers[h];
+        if (!peerUrl) {
+          failed.push({ host: h, error: 'not a peer with a web URL' });
+          continue;
+        }
+        const r = await proxyToPeer(peerUrl, { method: 'PUT', pathname: '/api/connections/settings', body: JSON.stringify({ keep: body.keep }), timeoutMs: peerProxyTimeoutMs }).catch((err) => ({ status: 502, body: { error: err.message } }));
+        if (r.status !== 200) failed.push({ host: h, error: r.body?.error ?? `HTTP ${r.status}` });
+      }
+    }
+    return { status: 200, body: { ...connectionsSettings(), ...(failed.length ? { failed } : {}) } };
+  }
+
   /** The host of a session a GitHub / Productive link is asked for: this one, or a peer with a web URL. */
   function linkHost(raw) {
     const host = typeof raw === 'string' && raw ? raw : config.self;
@@ -1064,7 +1121,7 @@ export function createApi({
         },
       };
     }
-    if (action === 'unlink') {
+    if (action === 'unlink' || action === 'keep') {
       const bridge = typeof body.bridge === 'string' && body.bridge ? body.bridge : cfg.host ?? all[0];
       if (!all.includes(bridge)) throw new HttpError(`unknown ${label} bridge: ${bridge}`, 404);
       return at(bridge);
@@ -1089,6 +1146,10 @@ export function createApi({
             if (!validGithubLinkId(linkId)) throw new HttpError('connection must look like gl-xxxxxx', 400);
             return { status: 200, body: await github.unlink(linkId) };
           }
+          if (act === 'keep') {
+            if (!validGithubLinkId(linkId)) throw new HttpError('connection must look like gl-xxxxxx', 400);
+            return { status: 200, body: await github.setKeep(linkId, body?.keep ?? null) };
+          }
           // A session on any host: the bridge lists and types into a peer's through its web server.
           const host = linkHost(body?.host);
           const { url: prUrl, session, pane, tmuxSession, task, keep } = body ?? {};
@@ -1112,6 +1173,10 @@ export function createApi({
           if (act === 'unlink') {
             if (!validProductiveLinkId(linkId)) throw new HttpError('connection must look like pl-xxxxxx', 400);
             return { status: 200, body: await productive.unlink(linkId) };
+          }
+          if (act === 'keep') {
+            if (!validProductiveLinkId(linkId)) throw new HttpError('connection must look like pl-xxxxxx', 400);
+            return { status: 200, body: await productive.setKeep(linkId, body?.keep ?? null) };
           }
           const host = linkHost(body?.host);
           const { url: taskUrl, session, pane, tmuxSession, task, keep, link, body: text } = body ?? {};
@@ -1182,6 +1247,7 @@ export function createApi({
         refreshFleet();
         return { status: 200, body: l };
       }
+      if (action === 'keep') return { status: 200, body: await veranda.setKeep(body) };
       return { status: 200, body: await veranda[action](body) };
     } catch (err) {
       if (err instanceof VerandaError) throw new HttpError(err.message, err.status);
@@ -1194,7 +1260,7 @@ export function createApi({
     if (action === 'status') return slackStatus(local);
     const body = await readJsonBody(req);
     const none = { status: 409, body: { error: 'no server runs Slack connections (slack.host)' } };
-    if (action === 'unlink' || action === 'relink') {
+    if (action === 'unlink' || action === 'relink' || action === 'keep') {
       if (!validLinkId(id)) throw new HttpError('connection must look like sl-xxxxxx', 400);
       // A link lives on one bridge: the first that knows it answers.
       const names = local ? (slack ? [config.self] : []) : allBridges();
@@ -1611,7 +1677,7 @@ export function createApi({
     const gu = GITHUB_UNLINK_ROUTE.exec(url.pathname);
     if (gu) {
       if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
-      return handleGithub(req, url, 'unlink', decodeURIComponent(gu[1]));
+      return handleGithub(req, url, gu[2], decodeURIComponent(gu[1]));
     }
 
     if (url.pathname === '/api/productive') {
@@ -1627,7 +1693,7 @@ export function createApi({
     const pu = PRODUCTIVE_UNLINK_ROUTE.exec(url.pathname);
     if (pu) {
       if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
-      return handleProductive(req, url, 'unlink', decodeURIComponent(pu[1]));
+      return handleProductive(req, url, pu[2], decodeURIComponent(pu[1]));
     }
 
     if (url.pathname === '/api/veranda') {
@@ -1638,6 +1704,12 @@ export function createApi({
     if (url.pathname.startsWith('/api/veranda/') && VERANDA_ACTIONS.has(url.pathname.slice('/api/veranda/'.length))) {
       if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
       return handleVeranda(req, url, url.pathname.slice('/api/veranda/'.length));
+    }
+
+    if (url.pathname === '/api/connections/settings') {
+      if (req.method === 'GET') return { status: 200, body: connectionsSettings() };
+      if (req.method !== 'PUT') throw new HttpError('method not allowed', 405);
+      return handleConnectionsSettings(req, url);
     }
 
     if (url.pathname === '/api/slack/spawn') {

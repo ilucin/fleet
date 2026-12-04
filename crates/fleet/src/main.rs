@@ -887,6 +887,10 @@ enum SlackCmd {
         /// context)
         #[arg(long)]
         proactive: bool,
+        /// How long the session may idle before it is put to sleep (the connection stays; the next
+        /// message wakes it): like 30m, 2h, 1d, `never`, or `default` (`connections.keep`, 1h unless set)
+        #[arg(long, value_name = "DURATION")]
+        keep: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1009,6 +1013,10 @@ enum VerandaCmd {
         /// Your instructions for the session: what it may help the guests with
         #[arg(long)]
         note: Option<String>,
+        /// How long the session may idle before it is put to sleep (the connection stays; the next
+        /// guest message wakes it): like 30m, 2h, 1d, `never`, or `default` (`connections.keep`, 1h unless set)
+        #[arg(long, value_name = "DURATION")]
+        keep: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1875,6 +1883,7 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 duration,
                 title,
                 note,
+                keep,
                 json,
             } => veranda_cmd::link(
                 session.as_deref(),
@@ -1882,6 +1891,7 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 duration.as_deref(),
                 title.as_deref(),
                 note.as_deref(),
+                keep.as_deref(),
                 json,
             )?,
             VerandaCmd::Unlink { room, json } => veranda_cmd::unlink(room.as_deref(), json)?,
@@ -1902,6 +1912,7 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 session,
                 task,
                 proactive,
+                keep,
                 json,
             } => slack_cmd::link(
                 &url,
@@ -1909,6 +1920,7 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 session.as_deref(),
                 task.as_deref(),
                 proactive,
+                keep.as_deref(),
                 json,
             )?,
             SlackCmd::Unlink { link, json } => slack_cmd::unlink(&link, json)?,

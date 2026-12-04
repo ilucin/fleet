@@ -79,7 +79,7 @@ interface Draft {
   mode: 'mention' | 'proactive'
   title: string
   note: string
-  keep: string | null
+  keep: string
 }
 
 const freshDraft = (): Draft => ({
@@ -92,7 +92,7 @@ const freshDraft = (): Draft => ({
   mode: 'mention',
   title: '',
   note: '',
-  keep: '1d',
+  keep: 'default',
 })
 
 /** Button size: the Details panel's one size (xs on desktop, sm in the mobile drawer). */
@@ -182,7 +182,7 @@ export function ConnectionsSection({ host, session: s, size = 'sm' }: { host: st
       toast.success(`Disconnected from ${CONNECTION_LABEL[kind]}`)
     })
 
-  const linkVeranda = async (body: { room: string; minutes: number; title?: string; note?: string }) => {
+  const linkVeranda = async (body: { room: string; minutes: number; title?: string; note?: string; keep?: string }) => {
     const l = await api.verandaLink({ host, session: sid, ...body })
     shown.set(key, { room: l.room, passphrase: l.passphrase, url: l.url })
     setTick((n) => n + 1)
@@ -190,7 +190,7 @@ export function ConnectionsSection({ host, session: s, size = 'sm' }: { host: st
     await refreshVeranda()
   }
 
-  const follow = async (kind: 'github' | 'productive', body: { url: string; task?: string; keep?: string | null }) => {
+  const follow = async (kind: 'github' | 'productive', body: { url: string; task?: string; keep?: string }) => {
     const l = kind === 'github' ? await api.githubLink({ host, session: sid, ...body }) : await api.productiveLink({ host, session: sid, ...body })
     const what = kind === 'github' ? `${(l as GithubLink).repo}#${l.number}` : `task #${l.number ?? (l as ProductiveLink).taskId}`
     toast.success(l.renewed ? `${CONNECTION_LABEL[kind]} connection updated` : `Connected to ${CONNECTION_LABEL[kind]}`, { description: [what, l.title].filter(Boolean).join(' · ') })
@@ -204,11 +204,11 @@ export function ConnectionsSection({ host, session: s, size = 'sm' }: { host: st
     const note = d.note.trim()
     const ok = await act('link', d.editing ? 'Save' : `Connect to ${CONNECTION_LABEL[d.kind!]}`, async () => {
       if (d.kind === 'slack') {
-        const l = await api.slackLink({ host, session: sid, url, minutes: d.slackMinutes, mode: d.mode, ...(note ? { task: note } : {}) })
+        const l = await api.slackLink({ host, session: sid, url, minutes: d.slackMinutes, mode: d.mode, keep: d.keep, ...(note ? { task: note } : {}) })
         toast.success(l.renewed ? 'Slack connection renewed' : 'Connected to Slack', { description: slackUntil(l.until) })
         await refreshSlack()
       } else if (d.kind === 'veranda') {
-        await linkVeranda({ room: url, minutes: d.minutes, ...(d.title.trim() ? { title: d.title.trim() } : {}), ...(note ? { note } : {}) })
+        await linkVeranda({ room: url, minutes: d.minutes, keep: d.keep, ...(d.title.trim() ? { title: d.title.trim() } : {}), ...(note ? { note } : {}) })
       } else {
         await follow(d.kind!, { url, keep: d.keep, ...(note || d.editing ? { task: note } : {}) })
       }
@@ -279,7 +279,7 @@ export function ConnectionsSection({ host, session: s, size = 'sm' }: { host: st
             kind="slack"
             href={l.permalink}
             title={`${slackPlaceName(l)} · ${l.until == null ? 'no end' : `${slackLeft(l.until, now)} left`}`}
-            sub={[l.mode === 'proactive' ? 'Proactive' : 'When mentioned', l.task || 'the work of this session', `${l.delivered} in · ${l.replies} out`, l.pending ? `${l.pending} waiting` : null]}
+            sub={[l.mode === 'proactive' ? 'Proactive' : 'When mentioned', l.task || 'the work of this session', l.asleep ? 'asleep' : keepLabel(l.sleepsAfter), `${l.delivered} in · ${l.replies} out`, l.pending ? `${l.pending} waiting` : null]}
           >
             <UnlinkButton size={size} busy={busy === l.id} disabled={busy != null} onClick={() => unlink('slack', l.id)} />
           </LinkRow>
@@ -306,7 +306,8 @@ export function ConnectionsSection({ host, session: s, size = 'sm' }: { host: st
             title={`Room ${verandaLink.room} · ${slackLeft(verandaLink.until, now)} left`}
             sub={[
               verandaLink.title,
-              verandaLink.state ? VERANDA_STATE[verandaLink.state] : null,
+              verandaLink.asleep ? 'asleep' : verandaLink.state ? VERANDA_STATE[verandaLink.state] : null,
+              verandaLink.asleep ? null : keepLabel(verandaLink.sleepsAfter),
               `${verandaLink.delivered} in · ${verandaLink.replies} out`,
               verandaLink.pending ? `${verandaLink.pending} waiting` : null,
               verandaLink.note || null,
@@ -441,18 +442,9 @@ export function ConnectionsSection({ host, session: s, size = 'sm' }: { host: st
                 </ToggleGroup>
                 <Input value={draft.title} onChange={(e) => setDraft((d) => d && { ...d, title: e.target.value })} maxLength={120} placeholder="Title the guests see (optional)" className="h-9 text-sm" />
               </>
-            ) : kind === 'github' || kind === 'productive' ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-dimmer">Sleep after idle</span>
-                <ToggleGroup type="single" value={draft.keep ?? 'never'} onValueChange={(v) => v && setDraft((d) => d && { ...d, keep: v === 'never' ? null : v })} aria-label="Sleep after idle" className="flex-wrap justify-start">
-                  {KEEP_OPTIONS.map((o) => (
-                    <ToggleGroupItem key={o.label} value={o.value ?? 'never'} title={o.value ? `Sleeps after ${o.label} idle; the next event wakes it` : 'Never put to sleep'} className={chip}>
-                      {o.label}
-                    </ToggleGroupItem>
-                  ))}
-                </ToggleGroup>
-              </div>
             ) : null}
+
+            {kind ? <KeepPicker value={draft.keep} onChange={(keep) => setDraft((d) => d && { ...d, keep })} /> : null}
 
             {kind ? (
               <Textarea
@@ -535,6 +527,27 @@ function LinkRow({
   )
 }
 
+/** "Sleep after idle": the connection's own keep, the default (Connections → Settings), or never. */
+export function KeepPicker({ value, onChange }: { value: string; onChange: (keep: string) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="text-xs text-dimmer">Sleep after idle</span>
+      <ToggleGroup type="single" value={value} onValueChange={(v) => v && onChange(v)} aria-label="Sleep after idle" className="flex-wrap justify-start">
+        {KEEP_OPTIONS.map((o) => (
+          <ToggleGroupItem
+            key={o.value}
+            value={o.value}
+            title={o.value === 'default' ? 'As set in Connections → Settings' : o.value === 'never' ? 'Never put to sleep' : `Sleeps after ${o.label} idle; the next event wakes it`}
+            className={chip}
+          >
+            {o.label}
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+    </div>
+  )
+}
+
 function UnlinkButton({ busy, disabled, onClick, size }: { busy: boolean; disabled: boolean; onClick: () => void; size: Size }) {
   return (
     <Button variant="outline" size={size} disabled={disabled} onClick={onClick}>
@@ -565,8 +578,7 @@ function AgainButton({ busy, disabled, onClick, label = 'Reconnect', size }: { b
 const followSub = (l: GithubLink | ProductiveLink, as: string | null) => [
   as ? `as ${as}` : null,
   l.task || 'the work of this session',
-  keepLabel(l.keep),
-  l.asleep ? 'asleep' : null,
+  l.asleep ? 'asleep' : keepLabel(l.sleepsAfter),
   `${l.delivered} in`,
   l.pending ? `${l.pending} waiting` : null,
 ]

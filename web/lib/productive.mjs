@@ -25,7 +25,7 @@
 // Mentions made before the bridge first ran never start one.
 //
 // Lifetime: a link ends when its task is closed (or by `unlink`). `keep` (spawned ones:
-// `spawn.keep`, default 1d) puts its session to sleep once idle that long; the next event resumes
+// `spawn.keep`; unset: `connections.keep`, read live) puts its session to sleep once idle that long; the next event resumes
 // it, and when that fails a new session takes the link over and reads the task first. A restore
 // the host refuses because it is under heavy load is not a failure: the link waits and tries
 // again until the host recovers (docs/architecture.md → Host load → Restore).
@@ -39,6 +39,7 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 
 import { sanitizeName, sanitizeText } from './untrusted.mjs';
+import { effectiveKeep, keepView, parseKeep } from './keep.mjs';
 import { findSession } from './util.mjs';
 
 const LINK_ID_RE = /^pl-[0-9a-f]{6}$/;
@@ -348,7 +349,7 @@ const tmuxName = (task) => `task-${task.number ?? task.id}`.replace(/[^A-Za-z0-9
  *   restore       (args, host) => Promise<report>
  *   file          the state file
  */
-export function createProductiveBridge({ settings = {}, self = null, api, listSessions, send, spawn = null, sleep = null, restore = null, file, now = Date.now, log = () => {}, tickMs = TICK_MS }) {
+export function createProductiveBridge({ settings = {}, self = null, api, listSessions, send, spawn = null, sleep = null, restore = null, defaultKeep = () => 0, file, now = Date.now, log = () => {}, tickMs = TICK_MS }) {
   let state = { since: null, links: [], ended: [], started: [], handled: {}, held: [] };
   let loaded = false;
   let saving = Promise.resolve();
@@ -483,7 +484,7 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
     title: l.title ?? null,
     me: l.me,
     task: l.task ?? '',
-    keep: l.keep ?? null,
+    ...keepView(l, defaultKeep),
     createdAt: l.createdAt,
     startedBy: l.startedBy ?? null,
     pending: l.pending.length,
@@ -523,17 +524,12 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
     l.intro = linkPrompt(l, task, { first });
     state.links.push(l);
     await save();
-    log(`[productive] ${l.id}: ${l.sessionName ?? l.session} ↔ ${taskRef(l)}${keep ? `, sleeps after ${keep} min idle` : ''}`);
+    log(`[productive] ${l.id}: ${l.sessionName ?? l.session} ↔ ${taskRef(l)}${effectiveKeep({ keep }, defaultKeep) ? `, sleeps after ${effectiveKeep({ keep }, defaultKeep)} min idle` : ''}`);
     return l;
   }
 
   function keepMinutes(v) {
-    if (v == null || v === '' || v === 'never') return null;
-    const s = String(v).trim().toLowerCase();
-    const m = /^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m?)?$/.exec(s);
-    const mins = m && (m[1] || m[2] || m[3]) ? Number(m[1] ?? 0) * 1440 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0) : NaN;
-    if (!Number.isFinite(mins) || mins < 10 || mins > 30 * 1440) throw new ProductiveError('keep must be a duration from 10m to 30d (like 12h, 1d), or never');
-    return mins;
+    return parseKeep(v, ProductiveError);
   }
 
   async function findLiveSession({ session: sessionId, pane, tmuxSession, host = null }) {
@@ -572,7 +568,7 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
     if (existing) {
       if (existing.session === s.session_id) {
         if (note) existing.task = note;
-        if (keep !== undefined) existing.keep = keepMin;
+        if (keepMin !== undefined) existing.keep = keepMin;
         await save();
         return { ...view(existing), renewed: true };
       }
@@ -584,6 +580,17 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
   }
 
   /** POST unlink. */
+  /** POST links/:id/keep `{ keep }`: how long its session may idle before it sleeps (null: the default, 0: never). */
+  async function setKeep(id, keep) {
+    await load();
+    const l = state.links.find((x) => x.id === id);
+    if (!l) throw new ProductiveError(`no active connection ${id}`, 404);
+    const k = parseKeep(keep === undefined ? null : keep, ProductiveError);
+    l.keep = k;
+    await save();
+    return view(l);
+  }
+
   async function unlink(id) {
     await load();
     const l = state.links.find((x) => x.id === id);
@@ -757,7 +764,7 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
       schedule(0);
       return takeOver;
     }
-    const l = await addLink({ session: s, task, seenId, note: cfg.task ?? '', keep: cfg.keep ?? DEFAULT_KEEP_MINUTES, startedBy, first });
+    const l = await addLink({ session: s, task, seenId, note: cfg.task ?? '', keep: cfg.keep ?? null, startedBy, first });
     l.sessionName = s.name ?? s.title ?? r?.name ?? l.sessionName;
     await save();
     schedule(0);
@@ -836,17 +843,18 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
   }
 
   async function rest(l, s) {
-    if (!l.keep || !sleep || l.asleep || wants(l)) return;
+    const keep = effectiveKeep(l, defaultKeep);
+    if (!keep || !sleep || l.asleep || wants(l)) return;
     if (s.status !== 'idle') {
       l.lastActive = now();
       return;
     }
-    if (now() - (l.lastActive ?? l.createdAt) < l.keep * 60_000) return;
+    if (now() - (l.lastActive ?? l.createdAt) < keep * 60_000) return;
     try {
       await sleep(l.session, l.host);
       l.asleep = true;
       await save();
-      log(`[productive] ${l.id}: ${l.sessionName ?? l.session} asleep after ${l.keep} min idle`);
+      log(`[productive] ${l.id}: ${l.sessionName ?? l.session} asleep after ${keep} min idle`);
     } catch (err) {
       log(`[productive] ${l.id}: sleep failed: ${err?.message ?? err}`);
     }
@@ -920,6 +928,11 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
           l.wakeTries = 0;
           if (l.asleep) l.asleep = false;
         }
+        // Its host answered without it: asleep (slept, closed, relief, a reboot) until an event wakes it.
+        if (!s && !l.asleep) {
+          l.asleep = true;
+          await save();
+        }
         if (!wants(l)) {
           if (s) await rest(l, s);
           continue;
@@ -967,6 +980,7 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
     status,
     link,
     unlink,
+    setKeep,
     comment,
     _state: () => state,
   };

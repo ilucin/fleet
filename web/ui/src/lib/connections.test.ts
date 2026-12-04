@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { detectConnectionKind, keepLabel, keepValue, CONNECTION_KINDS } from '@/lib/connections'
+import { detectConnectionKind, keepLabel, keepValue, minutesLabel, CONNECTION_KINDS } from '@/lib/connections'
 
 describe('detectConnectionKind', () => {
   it('tells the kind from what was pasted', () => {
@@ -25,11 +25,14 @@ describe('detectConnectionKind', () => {
 
 describe('keep', () => {
   it('minutes to the option and the words', () => {
-    expect(keepValue(null)).toBeNull()
-    expect(keepValue(1440)).toBe('1d')
+    expect(keepValue(null)).toBe('default')
+    expect(keepValue(0)).toBe('never')
+    expect(keepValue(1440)).toBe('1440m')
     expect(keepValue(90)).toBe('90m')
     expect(keepLabel(null)).toBe('never sleeps')
     expect(keepLabel(720)).toBe('sleeps after 12h idle')
     expect(keepLabel(10080)).toBe('sleeps after 7d idle')
+    expect(keepLabel(45)).toBe('sleeps after 45m idle')
+    expect(minutesLabel(1800)).toBe('1d 6h')
   })
 })

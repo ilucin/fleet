@@ -59,7 +59,7 @@ function fakeSlack() {
   return { call, calls, handlers };
 }
 
-function fixture(t, { status = 'idle', download = null, settings = { owner: 'UOWNER' }, spawn = null, restore = null, self = null, sessionUrl = null, dir: reuse = null } = {}) {
+function fixture(t, { status = 'idle', download = null, settings = { owner: 'UOWNER' }, spawn = null, restore = null, sleepSession = null, defaultKeep = undefined, self = null, sessionUrl = null, dir: reuse = null } = {}) {
   const dir = reuse ?? fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-slack-'));
   if (!reuse) t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const slack = fakeSlack();
@@ -77,6 +77,8 @@ function fixture(t, { status = 'idle', download = null, settings = { owner: 'UOW
     send: async (s, text) => void sent.push({ id: s.session_id, text }),
     spawn,
     restore,
+    sleepSession,
+    ...(defaultKeep ? { defaultKeep } : {}),
     file: path.join(dir, 'slack-links.json'),
     download,
     sessionUrl,
@@ -790,6 +792,12 @@ test('HTTP: /api/slack on the bridge host, proxied elsewhere, off without slack.
   assert.equal(again.body.until, null);
   assert.equal((await call(`${servers.bridge}/api/slack/links/sl-000000/relink`, 'POST', {})).status, 404);
   assert.equal((await call(`${servers.bridge}/api/slack/reply`, 'GET')).status, 405);
+  // keep: set through any server, on the bridge that has the link.
+  const kept = await call(`${servers.peer}/api/slack/links/${again.body.id}/keep`, 'POST', { keep: '3h' });
+  assert.equal(kept.status, 200, JSON.stringify(kept.body));
+  assert.equal(kept.body.keep, 180);
+  assert.equal((await call(`${servers.bridge}/api/slack/links/${again.body.id}/keep`, 'POST', { keep: '1m' })).status, 400);
+  assert.equal((await call(`${servers.bridge}/api/slack/links/sl-000000/keep`, 'POST', { keep: '1h' })).status, 404);
 });
 
 test('history / thread / file: the linked session reads its own conversation, a page at a time', async (t) => {
@@ -1357,4 +1365,61 @@ test('slack.spawn under heavy load: the mention is held in the state file (a res
   assert.equal(JSON.parse(fs.readFileSync(path.join(fx.dir, 'slack-links.json'), 'utf8')).held, undefined);
   await again.bridge.tick();
   assert.equal(spawns.length, 1, 'once');
+});
+
+test('keep: an idle linked session sleeps after its keep (default: defaultKeep); asleep shows; a mention wakes it', async (t) => {
+  const slept = [];
+  const restores = [];
+  let def = 45;
+  const fx = fixture(t, {
+    sleepSession: async (id, host) => void slept.push({ id, host }),
+    defaultKeep: () => def,
+    restore: async (args) => {
+      restores.push(args);
+      return { restored: [{ session: 'artifacts-demo', launched: [{ sessionId: SID }] }], failed: [] };
+    },
+  });
+  const link = await fx.bridge.link({ session: SID, url: URL_, minutes: 'forever', host: 'h' });
+  assert.equal(link.keep, null);
+  assert.equal(link.sleepsAfter, 45);
+  assert.equal(link.asleep, false);
+  await fx.bridge.tick(); // the intro goes in
+  fx.advance(44 * 60_000);
+  await fx.bridge.tick();
+  assert.deepEqual(slept, [], 'not before its keep');
+  // Busy counts as activity: the clock starts over.
+  fx.sessions[0].status = 'busy';
+  fx.advance(2 * 60_000);
+  await fx.bridge.tick();
+  fx.sessions[0].status = 'idle';
+  fx.advance(44 * 60_000);
+  await fx.bridge.tick();
+  assert.deepEqual(slept, []);
+  fx.advance(2 * 60_000);
+  await fx.bridge.tick();
+  assert.deepEqual(slept, [{ id: SID, host: 'h' }]);
+  const gone = fx.sessions.splice(0, 1)[0];
+  let st = await fx.bridge.list();
+  assert.equal(st.links[0].asleep, true);
+  assert.equal(st.links.length, 1, 'asleep, not ended');
+  // A mention wakes it.
+  await fx.bridge.handleEvent({ type: 'message', channel: 'C0123ABCDEF', user: 'UOWNER', text: '<@UBOT> are you there?', ts: '1792777999.000100', thread_ts: THREAD });
+  fx.advance(5000);
+  await fx.bridge.tick();
+  assert.deepEqual(restores, [[SID]]);
+  fx.sessions.unshift(gone);
+  fx.advance(5000);
+  await fx.bridge.tick();
+  st = await fx.bridge.list();
+  assert.equal(st.links[0].asleep, false);
+  assert.match(fx.sent.at(-1).text, /are you there/);
+  // Its own keep, then the default again; 0 = never.
+  assert.equal((await fx.bridge.setKeep(link.id, '2h')).sleepsAfter, 120);
+  assert.equal((await fx.bridge.setKeep(link.id, 'never')).sleepsAfter, null);
+  def = 0;
+  const back = await fx.bridge.setKeep(link.id, null);
+  assert.equal(back.keep, null);
+  assert.equal(back.sleepsAfter, null);
+  await assert.rejects(fx.bridge.setKeep(link.id, '5m'), /keep must be/);
+  await assert.rejects(fx.bridge.setKeep('sl-000000', '1h'), (e) => e.status === 404);
 });

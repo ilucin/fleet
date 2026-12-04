@@ -129,9 +129,13 @@ pub fn link(
     duration: Option<&str>,
     title: Option<&str>,
     note: Option<&str>,
+    keep: Option<&str>,
     json: bool,
 ) -> Result<()> {
     let mut body = json!({ "room": room });
+    if let Some(k) = keep {
+        body["keep"] = json!(k);
+    }
     if let Some(d) = duration {
         body["minutes"] = json!(d);
     }

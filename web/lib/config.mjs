@@ -16,6 +16,7 @@
 //     inbox: { host, scanMinutes, workHours, workDays, model, briefModel, briefMinutes, language, comms, scanRules, slackMinutes, slackModel, slackRules },
 //     slack: { host, owner, owners, bridges, spawn },
 //     veranda: { host, socket, url, defaultMinutes, notices: { waiting, ended } }   (opt-in),
+//     connections: { keep }   (minutes idle before a connected session sleeps; 0 = never),
 //     spawn (false: this host runs no agent sessions),
 //     tmux, fleetBin, claude, spawnDirs: [ { label, paths: { host: dir }, hidden? } ] }
 //
@@ -333,7 +334,7 @@ function bridgeMap(raw, section) {
  * opens a new session for it, linked to the PR (lib/github.mjs). Read only on the bridge's own
  * server. `{ dir?, model?, harness?, keep?, task?, from }` — `dir` a spawn dir (`~/…` is this
  * host's home), `keep` how long an idle session stays open (a duration like 12h or 1d, or
- * "never"; default 1d), `from` the GitHub logins whose request may start one ("anyone" for
+ * "never"; default: `connections.keep`), `from` the GitHub logins whose request may start one ("anyone" for
  * everyone), `repos` the repositories (`owner/name`, or `owner/*` for all of an owner's) whose PRs
  * start one whoever asked (a reviewer CODEOWNERS or a team's auto-assignment picks). Either match is
  * enough; both empty = nobody. Both compare case-insensitively.
@@ -358,10 +359,11 @@ export function githubSpawn(raw) {
     if (Array.isArray(raw.repos) && raw.repos.every((r) => typeof r === 'string' && GH_REPO_RE.test(r.trim()))) repos = raw.repos.map((r) => r.trim());
     else throw new Error('config.github.spawn.repos must be a list of repositories like "owner/name" or "owner/*"');
   }
-  let keep = 24 * 60;
+  // Unset: the session follows `connections.keep` (null); "never": 0.
+  let keep = null;
   if (raw.keep != null && raw.keep !== '') {
     const k = String(raw.keep).trim().toLowerCase();
-    if (k === 'never') keep = null;
+    if (k === 'never' || k === '0') keep = 0;
     else {
       const m = /^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m?)?$/.exec(k);
       const mins = m && (m[1] || m[2] || m[3]) ? Number(m[1] ?? 0) * 1440 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0) : NaN;
@@ -455,6 +457,30 @@ export function verandaConfig(raw, { self = DEFAULT_SELF, env = {}, home = os.ho
  * home; none = its first), `minutes` the link's duration (default `1d`), `from` who may start one:
  * `"anyone"` in a channel the app is in, or a list of Slack user ids (default: `[owner]`).
  */
+/** Minutes a connected session idles before it sleeps, when its connection sets none. */
+export const DEFAULT_CONNECTION_KEEP = 60;
+export const MIN_CONNECTION_KEEP = 10;
+export const MAX_CONNECTION_KEEP = 30 * 1440;
+
+/**
+ * `connections`: what every connection (Slack, GitHub, Productive, Veranda) does by default.
+ * `keep`: minutes its session may idle before it is put to sleep (`fleet sleep`); the next event
+ * on the connection wakes it. 0 (or "never") = never. Default 60.
+ */
+export function connectionsConfig(raw) {
+  const c = raw == null ? {} : raw;
+  if (!isObject(c)) throw new Error('config.connections must be an object { keep }');
+  let keep = DEFAULT_CONNECTION_KEEP;
+  if (c.keep === 0 || c.keep === 'never' || c.keep === false) keep = 0;
+  else if (c.keep != null) {
+    if (!Number.isInteger(c.keep) || c.keep < MIN_CONNECTION_KEEP || c.keep > MAX_CONNECTION_KEEP) {
+      throw new Error(`config.connections.keep must be minutes from ${MIN_CONNECTION_KEEP} to ${MAX_CONNECTION_KEEP}, or 0 (never)`);
+    }
+    keep = c.keep;
+  }
+  return { keep };
+}
+
 export function slackSpawn(raw) {
   if (raw == null || raw === false) return null;
   if (!isObject(raw)) throw new Error('config.slack.spawn must be an object { host, dir, model, harness, minutes, mode, task, from }');
@@ -815,6 +841,7 @@ export function normalizeConfig(
 
   // veranda: Veranda links (lib/veranda.mjs) — opt-in: without the section nothing runs or shows.
   const veranda = verandaConfig(raw.veranda, { self, env, home });
+  const connections = connectionsConfig(raw.connections);
 
   // github: GitHub links (lib/github.mjs). One host runs the bridge (`github.host`), polling the
   // notifications of its own `gh` account; `spawn` starts a session on a review request.
@@ -1095,6 +1122,7 @@ export function normalizeConfig(
     inbox,
     slack,
     veranda,
+    connections,
     github,
     productive,
     uploads,
@@ -1169,7 +1197,7 @@ export function createSlackSettingsReloader({ config, env = process.env, home = 
       return false;
     }
     seen = m;
-    const snap = () => JSON.stringify([config.slack.owners, config.slack.spawn, config.github?.spawn ?? null, config.productive?.spawn ?? null]);
+    const snap = () => JSON.stringify([config.slack.owners, config.slack.spawn, config.github?.spawn ?? null, config.productive?.spawn ?? null, config.connections ?? null]);
     const before = snap();
     config.slack.owner = fresh.slack.owner;
     config.slack.owners = fresh.slack.owners;
@@ -1178,6 +1206,8 @@ export function createSlackSettingsReloader({ config, env = process.env, home = 
     if (config.github && fresh.github) config.github.spawn = fresh.github.spawn;
     // productive.spawn as well (read on every mention).
     if (config.productive && fresh.productive) config.productive.spawn = fresh.productive.spawn;
+    // connections.keep: every bridge reads it whenever a session's idle time is checked.
+    if (fresh.connections) config.connections = fresh.connections;
     return snap() !== before;
   };
 }

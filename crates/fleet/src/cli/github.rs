@@ -23,8 +23,15 @@ fn link_line(l: &Value) -> String {
     if l["asleep"].as_bool() == Some(true) {
         extra.push("asleep".to_string());
     }
-    if let Some(k) = l["keep"].as_i64() {
-        extra.push(format!("sleeps after {}", minutes(k)));
+    // `sleepsAfter`: what applies (its own keep, else `connections.keep`); older servers send only `keep`.
+    match l["sleepsAfter"]
+        .as_i64()
+        .or(l["keep"].as_i64().filter(|k| *k > 0))
+    {
+        Some(k) if l["asleep"].as_bool() != Some(true) => {
+            extra.push(format!("sleeps after {}", minutes(k)))
+        }
+        _ => {}
     }
     if let Some(n) = l["pending"].as_i64().filter(|n| *n > 0) {
         extra.push(format!("{n} waiting"));

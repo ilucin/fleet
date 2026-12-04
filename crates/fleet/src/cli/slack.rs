@@ -139,12 +139,24 @@ fn link_line(l: &Value) -> String {
         Some(name) => format!("DM with {name}"),
         None => l["permalink"].as_str().unwrap_or("").to_string(),
     };
+    // Asleep (its session is closed; the next message wakes it), else when it will sleep.
+    let sleep = if l["asleep"].as_bool() == Some(true) {
+        "  asleep".to_string()
+    } else {
+        match l["sleepsAfter"].as_i64() {
+            Some(m) if m % 1440 == 0 => format!("  sleeps after {}d idle", m / 1440),
+            Some(m) if m % 60 == 0 => format!("  sleeps after {}h idle", m / 60),
+            Some(m) => format!("  sleeps after {m}m idle"),
+            None => String::new(),
+        }
+    };
     format!(
-        "{}  {}  until {}  {}  {}{}",
+        "{}  {}  until {}  {}{}  {}{}",
         l["id"].as_str().unwrap_or("?").bold(),
         who,
         until,
         l["mode"].as_str().unwrap_or("mention"),
+        sleep,
         place,
         task.map(|t| format!("\n            task: {t}"))
             .unwrap_or_default()
@@ -197,12 +209,16 @@ pub fn link(
     session: Option<&str>,
     task: Option<&str>,
     proactive: bool,
+    keep: Option<&str>,
     json: bool,
 ) -> Result<()> {
     let mode = if proactive { "proactive" } else { "mention" };
     let mut body = json!({ "url": url, "minutes": duration, "mode": mode });
     if let Some(t) = task {
         body["task"] = json!(t);
+    }
+    if let Some(k) = keep {
+        body["keep"] = json!(k);
     }
     match session {
         Some(q) => {
