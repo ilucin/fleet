@@ -16,6 +16,8 @@ struct SessionListView: View {
     var body: some View {
         NavigationStack(path: $path) {
             let entries = model.entries(scope: scope, host: host, kind: kind, search: search)
+            VStack(spacing: 0) {
+            kindChips
             ScrollView {
                 LazyVStack(spacing: 8) {
                     if !entries.isEmpty && search.isEmpty {
@@ -44,8 +46,8 @@ struct SessionListView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
             }
+            }
             .background(Theme.background)
-            .safeAreaInset(edge: .top, spacing: 0) { kindChips }
             .searchable(text: $search)
             .refreshable { await model.refresh() }
             .navigationBarTitleDisplayMode(.inline)
@@ -136,7 +138,6 @@ struct SessionListView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
-        .scrollClipDisabled()
         .background(Theme.background)
         .overlay(alignment: .bottom) { Theme.border.frame(height: 0.5) }
     }
@@ -176,7 +177,7 @@ struct StatsStrip: View {
             Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(n > 0 ? c : .secondary)
             VStack(alignment: .leading, spacing: 0) {
                 Text("\(n)").font(.headline.weight(.bold)).monospacedDigit().contentTransition(.numericText())
-                Text(label).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                Text(label).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
