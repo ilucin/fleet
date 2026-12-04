@@ -71,6 +71,10 @@ struct Session: Decodable, Identifiable, Hashable {
     var lastActivity: Date? { updated_at.map { Date(timeIntervalSince1970: $0 / 1000) } }
     var sortKey: Double { prompted_at ?? updated_at ?? 0 }
 
+    /// A stack's identity across hosts (its home host + id); nil when in none.
+    var stackKey: String? { stack.map { "\($0.host ?? host)/\($0.id)" } }
+    var isStackLead: Bool { stack?.lead != nil && stack?.lead == session_id }
+
     var isSnoozed: Bool {
         guard let until = snooze?.until else { return false }
         return until > Date().timeIntervalSince1970 * 1000
@@ -96,17 +100,6 @@ enum SessionState: String {
         case .unknown: "unknown"
         }
     }
-}
-
-struct GroupsResponse: Decodable {
-    var enabled: Bool?
-    var groups: [Group]?
-    struct Group: Decodable {
-        var id: String
-        var label: String
-        var members: [Member]?
-    }
-    struct Member: Decodable { var host: String; var id: String }
 }
 
 struct MessagesResponse: Decodable {

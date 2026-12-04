@@ -10,14 +10,12 @@ final class AppModel {
     var settings: SettingsResponse?
 
     var hosts: [FleetHost] = []
-    var groups: GroupsResponse?
     var listError: String?
     var lastLoaded: Date?
     /// `host/session_id` of the sessions linked to each bridge (slack, veranda, github, productive).
     var connected: [String: Set<String>] = [:]
 
     private var pollTask: Task<Void, Never>?
-    private var lastGroupsLoad: Date = .distantPast
     private var lastBridgesLoad: Date = .distantPast
 
     init() {
@@ -34,7 +32,6 @@ final class AppModel {
         UserDefaults.standard.set(url.absoluteString, forKey: "serverURL")
         Keychain.set(token, for: "token")
         hosts = []
-        groups = nil
         settings = nil
     }
 
@@ -75,10 +72,6 @@ final class AppModel {
             if (error as? URLError)?.code != .cancelled { listError = error.localizedDescription }
         }
         if settings == nil { settings = try? await client.settings() }
-        if Date().timeIntervalSince(lastGroupsLoad) > 30 {
-            lastGroupsLoad = Date()
-            groups = try? await client.groups()
-        }
         if Date().timeIntervalSince(lastBridgesLoad) > 20 {
             lastBridgesLoad = Date()
             await loadBridges(client)
@@ -160,60 +153,69 @@ final class AppModel {
         scoped(scope, host: host).filter { matches($0, kind: kind) }.count
     }
 
-    /// Sections like the web UI's grouped list: the grouping pass's groups when it runs,
-    /// else by repo. Inside a section: waiting first, then most recent. Sections with someone
-    /// waiting first, then someone busy, then by size.
-    func sections(scope: HostScope, host: String?, kind: SessionKind, search: String) -> [SessionSection] {
+    /// The list as the web UI has it (lib/sessions.ts listView → clusterByStack → stackRuns):
+    /// newest prompt first (one back from a snooze on top), one stack's sessions kept together
+    /// under its lead, runs of 2+ as a stack entry.
+    func entries(scope: HostScope, host: String?, kind: SessionKind, search: String) -> [ListEntry] {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
-        let visible = scoped(scope, host: host).filter { s in
+        let now = Date().timeIntervalSince1970 * 1000
+        func back(_ s: Session) -> Bool { (s.snooze?.until).map { $0 <= now } ?? false }
+        let sorted = scoped(scope, host: host).filter { s in
             guard matches(s, kind: kind) else { return false }
             guard !q.isEmpty else { return true }
-            return [s.display_title, s.name, s.gen_title, s.title, s.cwd, s.tmux_session, s.host]
+            return [s.display_title, s.name, s.gen_title, s.title, s.cwd, s.tmux_session, s.host, s.stack?.label]
                 .compactMap { $0?.lowercased() }.contains { $0.contains(q) }
         }
+        .sorted { back($0) != back($1) ? back($0) : $0.sortKey > $1.sortKey }
+        return Self.stackRuns(Self.clusterByStack(sorted))
+    }
 
-        var buckets: [String: (label: String, items: [Session])] = [:]
-        var order: [String] = []
-        let groupList = (groups?.enabled == true) ? (groups?.groups ?? []) : []
-        var memberOf: [String: GroupsResponse.Group] = [:]
-        for g in groupList { for m in g.members ?? [] where memberOf["\(m.host)/\(m.id)"] == nil { memberOf["\(m.host)/\(m.id)"] = g } }
-
-        for s in visible {
-            let key: String, label: String
-            if !groupList.isEmpty {
-                if let g = memberOf[s.id] ?? s.pid.flatMap({ memberOf["\(s.host)/\($0)"] }) {
-                    key = "g:" + g.id; label = g.label
-                } else { key = "~ungrouped"; label = "Ungrouped" }
-            } else {
-                key = "r:" + s.repoKey; label = s.repoKey
+    static func clusterByStack(_ list: [Session]) -> [Session] {
+        var members: [String: [Session]] = [:]
+        for s in list { if let k = s.stackKey { members[k, default: []].append(s) } }
+        guard members.values.contains(where: { $0.count > 1 }) else { return list }
+        var out: [Session] = [], done: Set<String> = []
+        for s in list {
+            guard let k = s.stackKey else { out.append(s); continue }
+            if done.insert(k).inserted {
+                let m = members[k] ?? [s]
+                if let i = m.firstIndex(where: \.isStackLead), i > 0 {
+                    out.append(m[i]); out += m[..<i]; out += m[(i + 1)...]
+                } else { out += m }
             }
-            if buckets[key] == nil { buckets[key] = (label, []); order.append(key) }
-            buckets[key]!.items.append(s)
         }
+        return out
+    }
 
-        func rank(_ s: Session) -> Int { s.state == .waiting ? 0 : 1 }
-        var result = order.map { key -> SessionSection in
-            let b = buckets[key]!
-            let items = b.items.sorted { rank($0) != rank($1) ? rank($0) < rank($1) : $0.sortKey > $1.sortKey }
-            return SessionSection(id: key, label: b.label, sessions: items)
+    static func stackRuns(_ list: [Session]) -> [ListEntry] {
+        var out: [ListEntry] = []
+        var i = 0
+        while i < list.count {
+            let k = list[i].stackKey
+            var j = i + 1
+            while let k, j < list.count, list[j].stackKey == k { j += 1 }
+            if let k, j - i > 1 { out.append(.stack(key: k, sessions: Array(list[i..<j]))) } else { out.append(.session(list[i])) }
+            i = j
         }
-        result.sort { a, b in
-            if a.id == "~ungrouped" || b.id == "~ungrouped" { return b.id == "~ungrouped" && a.id != "~ungrouped" }
-            if a.waiting != b.waiting { return a.waiting > b.waiting }
-            if a.busy != b.busy { return a.busy > b.busy }
-            if a.sessions.count != b.sessions.count { return a.sessions.count > b.sessions.count }
-            return a.label.localizedCaseInsensitiveCompare(b.label) == .orderedAscending
-        }
-        return result
+        return out
     }
 }
 
-struct SessionSection: Identifiable {
-    var id: String
-    var label: String
-    var sessions: [Session]
-    var waiting: Int { sessions.filter { $0.state == .waiting }.count }
-    var busy: Int { sessions.filter { $0.state == .busy }.count }
+enum ListEntry: Identifiable {
+    case session(Session)
+    case stack(key: String, sessions: [Session])
+    var id: String {
+        switch self {
+        case .session(let s): s.id
+        case .stack(let k, _): "stack:" + k
+        }
+    }
+    var sessions: [Session] {
+        switch self {
+        case .session(let s): [s]
+        case .stack(_, let l): l
+        }
+    }
 }
 
 /// My own machines vs. the shared sheds (`shared: true` in /api/fleet).

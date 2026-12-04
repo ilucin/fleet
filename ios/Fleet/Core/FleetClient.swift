@@ -63,7 +63,6 @@ struct FleetClient {
     func health() async throws -> [String: AnyDecodable] { try await get("/api/health") }
     func settings() async throws -> SettingsResponse { try await get("/api/settings") }
     func fleet() async throws -> FleetResponse { try await get("/api/fleet") }
-    func groups() async throws -> GroupsResponse { try await get("/api/groups") }
 
     private func sessionPath(_ s: Session, _ rest: String) -> String {
         "/api/hosts/\(s.host.pathEscaped)/sessions/\(s.session_id.pathEscaped)/\(rest)"

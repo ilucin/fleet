@@ -6,7 +6,6 @@ struct SessionListView: View {
     @AppStorage("list.kind") private var kind: SessionKind = .sessions
     @AppStorage("list.host") private var hostFilter = ""
     @State private var search = ""
-    @State private var collapsed: Set<String> = []
     @State private var showServer = false
     @State private var path = NavigationPath()
 
@@ -16,64 +15,36 @@ struct SessionListView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            let sections = model.sections(scope: scope, host: host, kind: kind, search: search)
-            List {
-                if !sections.isEmpty && search.isEmpty {
-                    StatsStrip(sessions: sections.flatMap(\.sessions))
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                }
-                if let err = model.listError {
-                    Label(err, systemImage: "wifi.exclamationmark").foregroundStyle(Theme.destructive).font(.footnote)
-                }
-                ForEach(model.unreachableHosts.filter { scope.contains($0) }, id: \.name) { h in
-                    Label("\(h.name) unreachable", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(Theme.waiting).font(.footnote)
-                }
-                ForEach(sections) { section in
-                    Section {
-                        if !collapsed.contains(section.id) {
-                            ForEach(section.sessions) { s in
-                                NavigationLink(value: s.id) {
-                                SessionRow(session: s, showHost: host == nil, kind: model.kinds(of: s).sorted { $0.rawValue < $1.rawValue }.first ?? .sessions,
-                                           hostColor: model.hostColor(s.host))
-                            }
-                            .listRowBackground(Theme.card)
-                            }
+            let entries = model.entries(scope: scope, host: host, kind: kind, search: search)
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    if !entries.isEmpty && search.isEmpty {
+                        StatsStrip(sessions: entries.flatMap(\.sessions)).padding(.horizontal, -16)
+                    }
+                    if let err = model.listError {
+                        Label(err, systemImage: "wifi.exclamationmark").foregroundStyle(Theme.destructive).font(.footnote)
+                    }
+                    ForEach(model.unreachableHosts.filter { scope.contains($0) }, id: \.name) { h in
+                        Label("\(h.name) unreachable", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(Theme.waiting).font(.footnote)
+                    }
+                    ForEach(entries) { entry in
+                        switch entry {
+                        case .session(let s):
+                            card(s, inStack: false)
+                        case .stack(let key, let list):
+                            StackGroup(key: key, sessions: list) { card($0, inStack: true) }
                         }
-                    } header: {
-                        Button {
-                            withAnimation { collapsed.formSymmetricDifference([section.id]) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(section.label).font(.footnote.weight(.semibold)).textCase(nil).foregroundStyle(Theme.foreground)
-                                Text("\(section.sessions.count)").font(.caption2.weight(.semibold)).monospacedDigit()
-                                    .padding(.horizontal, 6).padding(.vertical, 1)
-                                    .background(Theme.muted, in: Capsule())
-                                if section.waiting > 0 {
-                                    Text("\(section.waiting) need\(section.waiting == 1 ? "s" : "") you").font(.caption2.weight(.semibold))
-                                        .foregroundStyle(Theme.waiting)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.down")
-                                    .font(.caption2.weight(.bold))
-                                    .rotationEffect(.degrees(collapsed.contains(section.id) ? -90 : 0))
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                    }
+                    if entries.isEmpty && model.lastLoaded != nil {
+                        ContentUnavailableView("No sessions", systemImage: "tray",
+                                               description: Text(search.isEmpty ? "Nothing here." : "Nothing matches."))
                     }
                 }
-                if sections.isEmpty && model.lastLoaded != nil {
-                    ContentUnavailableView("No sessions", systemImage: "tray",
-                                           description: Text(search.isEmpty ? "Nothing here." : "Nothing matches."))
-                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
             .background(Theme.background)
-            .listSectionSpacing(.compact)
-            .contentMargins(.top, 4, for: .scrollContent)
             .safeAreaInset(edge: .top, spacing: 0) { kindChips }
             .searchable(text: $search)
             .refreshable { await model.refresh() }
@@ -104,6 +75,20 @@ struct SessionListView: View {
                 if model.lastLoaded == nil && model.listError == nil { ProgressView() }
             }
         }
+    }
+
+    private func card(_ s: Session, inStack: Bool) -> some View {
+        NavigationLink(value: s.id) {
+            SessionRow(session: s, showHost: host == nil,
+                       kind: model.kinds(of: s).sorted { $0.rawValue < $1.rawValue }.first ?? .sessions,
+                       hostColor: model.hostColor(s.host), showStack: !inStack)
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.border, lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(.plain)
     }
 
     private var hostMenu: some View {
@@ -215,6 +200,8 @@ struct SessionRow: View {
     var showHost = true
     var kind: SessionKind = .sessions
     var hostColor: Color = Theme.mutedForeground
+    /// A lone member of a stack shows the stack's name (inside a stack card it's in the header).
+    var showStack = true
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -241,6 +228,10 @@ struct SessionRow: View {
                     }
                 }
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if showStack, let st = session.stack {
+                    Label(st.label ?? st.id, systemImage: "square.3.layers.3d")
+                        .font(.caption2.weight(.medium)).foregroundStyle(Theme.primary).lineLimit(1)
+                }
                 if session.state == .waiting {
                     Label((session.waiting_for?.isEmpty == false ? session.waiting_for! : "needs you"), systemImage: "hand.raised.fill")
                         .font(.caption.weight(.semibold)).foregroundStyle(Theme.waiting).lineLimit(1)
@@ -284,5 +275,80 @@ struct StatusDot: View {
         case .idle: Theme.idle.opacity(0.6)
         case .unknown: Theme.unknown.opacity(0.4)
         }
+    }
+}
+
+/// One stack's adjacent sessions framed together (web: components/stack/StackGroup.tsx): a header
+/// with the stack's name and size, the lead (or the most recent member) on top, the others behind
+/// an "N siblings" toggle, collapsed by default and remembered per stack. Collapsed, the hidden
+/// members are status dots that open them.
+struct StackGroup<Row: View>: View {
+    var key: String
+    var sessions: [Session]
+    @ViewBuilder var row: (Session) -> Row
+    @State private var open: Bool
+
+    init(key: String, sessions: [Session], @ViewBuilder row: @escaping (Session) -> Row) {
+        self.key = key
+        self.sessions = sessions
+        self.row = row
+        _open = State(initialValue: UserDefaults.standard.bool(forKey: "stackOpen." + key))
+    }
+
+    var body: some View {
+        let first = sessions[0]
+        let rest = Array(sessions.dropFirst())
+        let led = first.isStackLead
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: "square.3.layers.3d").font(.caption2.weight(.semibold))
+                Text(first.stack?.label ?? first.stack?.id ?? "Stack").lineLimit(1)
+                Text("· \(sessions.count)").foregroundStyle(Theme.mutedForeground).monospacedDigit()
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.primary)
+            .padding(.horizontal, 8).padding(.top, 4)
+            row(first)
+            if !rest.isEmpty {
+                HStack(spacing: 2) {
+                    Button {
+                        withAnimation(.snappy) { open.toggle() }
+                        UserDefaults.standard.set(open, forKey: "stackOpen." + key)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "chevron.right").font(.caption2.weight(.bold))
+                                .rotationEffect(.degrees(open ? 90 : 0))
+                            Text("\(rest.count) \(led ? (rest.count == 1 ? "sibling" : "siblings") : "more")").monospacedDigit()
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.mutedForeground)
+                        .padding(.horizontal, 8).padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if !open {
+                        ForEach(rest) { s in
+                            NavigationLink(value: s.id) {
+                                StatusDot(state: s.state).frame(width: 26, height: 26).contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Open \(s.displayTitle) (\(s.state.label))")
+                        }
+                    }
+                }
+                if open {
+                    VStack(spacing: 6) { ForEach(rest) { row($0) } }
+                        .padding(.leading, 10)
+                        .overlay(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 1).fill(led ? Theme.primary.opacity(0.35) : Theme.border).frame(width: 2)
+                        }
+                        .padding(.leading, 6)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+        }
+        .padding(4)
+        .background(Theme.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.primary.opacity(0.28), lineWidth: 1))
     }
 }
