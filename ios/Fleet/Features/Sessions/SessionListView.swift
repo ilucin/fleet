@@ -116,8 +116,9 @@ struct SessionListView: View {
                 }
             }
         } label: {
-            Image(systemName: host == nil ? "desktopcomputer" : "desktopcomputer.and.arrow.down")
-                .symbolVariant(host == nil ? .none : .fill)
+            Image(systemName: "server.rack")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(host == nil ? Theme.foreground : Theme.primary)
         }
         .accessibilityLabel("Filter by shed")
     }
@@ -128,7 +129,7 @@ struct SessionListView: View {
                 if let host {
                     Button { hostFilter = "" } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "desktopcomputer").font(.caption)
+                            Image(systemName: "server.rack").font(.caption2)
                             Text(host)
                             Image(systemName: "xmark").font(.caption2.weight(.bold))
                         }
@@ -139,7 +140,6 @@ struct SessionListView: View {
                     let n = model.count(scope, host: host, kind: k)
                     Button { withAnimation(.snappy) { kind = k } } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: k.icon).font(.caption.weight(.semibold))
                             Text(k.label)
                             Text("\(n)").font(.caption.weight(.bold)).monospacedDigit()
                                 .padding(.horizontal, 6).padding(.vertical, 1)
