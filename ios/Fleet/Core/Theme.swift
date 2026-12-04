@@ -38,5 +38,6 @@ enum Appearance: String, CaseIterable, Identifiable {
     case dark, light, system
     var id: String { rawValue }
     var label: String { rawValue.capitalized }
+    var icon: String { self == .dark ? "moon.fill" : self == .light ? "sun.max.fill" : "circle.lefthalf.filled" }
     var scheme: ColorScheme? { self == .dark ? .dark : self == .light ? .light : nil }
 }

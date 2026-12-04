@@ -1,68 +1,129 @@
 import SwiftUI
 
-/// Which Fleet web server to talk to. Over the tailnet that is usually
-/// `http://<host>:7777` or the host's `https://….ts.net` name; the token only when the
-/// server has `web.auth` on.
+/// First run: connect to a Fleet server.
 struct SetupView: View {
+    var body: some View {
+        NavigationStack {
+            ServerForm().navigationTitle("Fleet")
+        }
+    }
+}
+
+/// Settings (gear on the list): Appearance and Server, each on its own page.
+struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    var isSheet = false
-
-    @State private var urlText = ""
-    @State private var token = ""
-    @State private var checking = false
-    @State private var error: String?
     @AppStorage("appearance") private var appearance: Appearance = .dark
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField("http://workstation:7777", text: $urlText)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("Token (only with web.auth)", text: $token)
-                        .textInputAutocapitalization(.never)
-                } header: {
-                    Text("Fleet server")
-                } footer: {
-                    Text("The web server of any machine in your fleet; it reaches the others for you.")
+                NavigationLink {
+                    AppearanceView()
+                } label: {
+                    LabeledContent { Text(appearance.label) } label: {
+                        Label("Appearance", systemImage: "circle.lefthalf.filled")
+                    }
                 }
-                if let error {
-                    Section { Text(error).foregroundStyle(Theme.destructive).font(.footnote) }
+                NavigationLink {
+                    ServerForm(isSettings: true, onDone: { dismiss() })
+                        .navigationTitle("Server")
+                        .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    LabeledContent { Text(model.serverURL?.host() ?? "—").lineLimit(1) } label: {
+                        Label("Server", systemImage: "server.rack")
+                    }
                 }
-                Section {
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+        }
+    }
+}
+
+struct AppearanceView: View {
+    @AppStorage("appearance") private var appearance: Appearance = .dark
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(Appearance.allCases) { a in
                     Button {
-                        Task { await connect() }
+                        appearance = a
                     } label: {
                         HStack {
-                            Text("Connect")
-                            if checking { Spacer(); ProgressView() }
+                            Label(a.label, systemImage: a.icon).foregroundStyle(Theme.foreground)
+                            Spacer()
+                            if appearance == a { Image(systemName: "checkmark").foregroundStyle(Theme.primary).fontWeight(.semibold) }
                         }
                     }
-                    .disabled(urlText.isEmpty || checking)
                 }
-                if isSheet {
-                    Section("Appearance") {
-                        Picker("Theme", selection: $appearance) {
-                            ForEach(Appearance.allCases) { Text($0.label).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                    Section {
-                        Button("Sign out", role: .destructive) { model.signOut(); dismiss() }
+            } footer: {
+                Text("System follows the phone's light / dark setting.")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle("Appearance")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Which Fleet web server to talk to. Over the tailnet that is usually
+/// `http://<host>:7777` or the host's `https://….ts.net` name; the token only when the
+/// server has `web.auth` on.
+struct ServerForm: View {
+    @Environment(AppModel.self) private var model
+    var isSettings = false
+    var onDone: () -> Void = {}
+
+    @State private var urlText = ""
+    @State private var token = ""
+    @State private var checking = false
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("http://workstation:7777", text: $urlText)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("Token (only with web.auth)", text: $token)
+                    .textInputAutocapitalization(.never)
+            } header: {
+                Text("Fleet server")
+            } footer: {
+                Text("The web server of any machine in your fleet; it reaches the others for you.")
+            }
+            if let error {
+                Section { Text(error).foregroundStyle(Theme.destructive).font(.footnote) }
+            }
+            Section {
+                Button {
+                    Task { await connect() }
+                } label: {
+                    HStack {
+                        Text(isSettings ? "Save and reconnect" : "Connect")
+                        if checking { Spacer(); ProgressView() }
                     }
                 }
+                .disabled(urlText.isEmpty || checking)
             }
-            .navigationTitle(isSheet ? "Server" : "Fleet")
-            .toolbar {
-                if isSheet { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+            if isSettings {
+                Section {
+                    Button("Sign out", role: .destructive) { model.signOut(); onDone() }
+                }
             }
-            .onAppear {
-                if urlText.isEmpty { urlText = model.serverURL?.absoluteString ?? "" }
-                if token.isEmpty { token = model.token ?? "" }
-            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .onAppear {
+            if urlText.isEmpty { urlText = model.serverURL?.absoluteString ?? "" }
+            if token.isEmpty { token = model.token ?? "" }
         }
     }
 
@@ -78,7 +139,7 @@ struct SetupView: View {
             _ = try await client.health()
             _ = try await client.fleet()   // health is open; this one checks the token
             model.configure(url: url, token: token.isEmpty ? nil : token)
-            if isSheet { dismiss() }
+            onDone()
         } catch {
             self.error = error.localizedDescription
         }

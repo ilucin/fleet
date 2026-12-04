@@ -67,10 +67,11 @@ struct SessionListView: View {
             .navigationDestination(for: String.self) { id in
                 ChatScreen(sessionID: id)
             }
-            .sheet(isPresented: $showServer) { SetupView(isSheet: true) }
+            .sheet(isPresented: $showServer) { SettingsView() }
             .task {
                 // Debug/screenshot hook: launch with `-openSession <host>/<session_id>`.
                 if let id = UserDefaults.standard.string(forKey: "openSession"), path.isEmpty { path.append(id) }
+                if UserDefaults.standard.bool(forKey: "openSettings") { showServer = true }
             }
             .onChange(of: scope) { _, _ in hostFilter = "" }
             .overlay {
