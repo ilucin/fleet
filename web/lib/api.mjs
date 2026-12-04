@@ -47,7 +47,7 @@ import { validJobName } from './jobs.mjs';
 import { MAX_FIRST, MAX_TASK, MODES, SlackError, isPersonTarget, linkMinutes, parseSlackUrl, validLinkId } from './slack.mjs';
 import { GithubError, validLinkId as validGithubLinkId } from './github.mjs';
 import { ProductiveError, validLinkId as validProductiveLinkId } from './productive.mjs';
-import { VerandaError } from './veranda.mjs';
+import { MAX_REPLY_BODY, VerandaError } from './veranda.mjs';
 import { BUSY_MARK, DEFAULTS as LOAD_DEFAULTS, MAX_OVERRIDE_MINUTES, loadSettings } from './load.mjs';
 import { DEFAULTS as USAGE_DEFAULTS, MAX_OVERRIDE_MINUTES as USAGE_MAX_OVERRIDE, USAGE_MARK, usagePatch, usageSettings, usageStored } from './usage.mjs';
 
@@ -1209,7 +1209,8 @@ export function createApi({
       if (action === 'status') return { status: 200, body: { configured: false, enabled: false, host: null, links: [], ended: [] } };
       return { status: 409, body: { error: 'Veranda connections are not set up (no veranda section in the config)' } };
     }
-    let body = action === 'status' ? null : ((await readJsonBody(req)) ?? {});
+    // A reply may carry files (base64): a bigger body.
+    let body = action === 'status' ? null : ((await readJsonBody(req, action === 'reply' ? MAX_REPLY_BODY : undefined)) ?? {});
     if (body != null && (typeof body !== 'object' || Array.isArray(body))) throw new HttpError('body must be a JSON object', 400);
     if (body != null && !local) {
       body = { ...body, callerHost: config.self };
@@ -1229,7 +1230,7 @@ export function createApi({
         method: action === 'status' ? 'GET' : 'POST',
         pathname: url.pathname,
         ...(body == null ? {} : { body: JSON.stringify(body) }),
-        timeoutMs: peerProxyTimeoutMs,
+        timeoutMs: action === 'reply' && body?.files?.length ? Math.max(peerProxyTimeoutMs, 150000) : peerProxyTimeoutMs,
       });
       if (action === 'status' && r.status !== 200) return { status: 200, body: { configured: true, enabled: false, host, error: r.body?.error ?? `HTTP ${r.status} from ${host}`, links: [], ended: [] } };
       return r;

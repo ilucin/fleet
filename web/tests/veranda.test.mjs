@@ -48,13 +48,25 @@ async function fakeVeranda(t) {
     res.end(JSON.stringify(body));
   };
   const server = http.createServer((req, res) => {
-    let raw = '';
-    req.on('data', (c) => (raw += c));
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
-      const body = raw ? JSON.parse(raw) : null;
+      const buf = Buffer.concat(chunks);
+      const isJson = /json/.test(req.headers['content-type'] ?? '');
+      const body = buf.length && isJson ? JSON.parse(buf.toString('utf8')) : buf.length ? buf : null;
       const u = new URL(req.url, 'http://veranda');
       requests.push({ method: req.method, path: u.pathname, query: Object.fromEntries(u.searchParams), body, headers: req.headers });
       if (u.pathname === '/bot/health') return send(res, 200, { ok: true });
+      const up = /^\/bot\/rooms\/([^/]+)\/files$/.exec(u.pathname);
+      if (up && req.method === 'POST') {
+        const room = rooms.get(decodeURIComponent(up[1]));
+        if (!room) return send(res, 404, { error: 'no such room' });
+        if (room.status !== 'open') return send(res, 409, { error: 'the room is closed', code: 'closed' });
+        if (buf.subarray(0, 4).toString('latin1') !== '\x89PNG') return send(res, 415, { error: 'file type not allowed' });
+        const id = String(files.size + 1).padStart(32, '0');
+        files.set(id, { bytes: buf, type: 'image/png', name: u.searchParams.get('name'), pending: true });
+        return send(res, 201, { attachment: { id, name: u.searchParams.get('name'), type: 'image/png', size: buf.length, available: true } });
+      }
       const fm = /^\/bot\/rooms\/([^/]+)\/files\/([^/]+)$/.exec(u.pathname);
       if (fm) {
         const f = files.get(fm[2]);
@@ -129,7 +141,13 @@ async function fakeVeranda(t) {
       }
       if (m[2] === 'messages' && req.method === 'POST') {
         if (!open) return send(res, 409, { error: 'room is closed' });
-        const msg = { id: nextId++, kind: body.kind, text: body.text, author: { username: null, name: body.name ?? room.label ?? 'bot' }, createdAt: new Date().toISOString() };
+        if ((body.attachments ?? []).some((id) => !files.get(id)?.pending)) return send(res, 400, { error: 'unknown attachment (upload it again)' });
+        const attachments = (body.attachments ?? []).map((id) => {
+          const f = files.get(id);
+          f.pending = false;
+          return { id, name: f.name, type: f.type, size: f.bytes.length, available: true };
+        });
+        const msg = { id: nextId++, kind: body.kind, text: body.text, attachments, author: { username: null, name: body.name ?? room.label ?? 'bot' }, createdAt: new Date().toISOString() };
         room.messages.push(msg);
         return send(res, 200, { message: msg });
       }
@@ -458,6 +476,32 @@ test('reply: only from the linked pane, only while linked; history reads the own
   await assert.rejects(fx.bridge.reply({ pane: '%5', text: 'late' }), (e) => e.status === 410 && /expired/.test(e.message));
   assert.equal(fx.veranda.rooms.get('demo').status, 'closed');
   await assert.rejects(fx.bridge.reply({ pane: '%5', text: 'late' }), (e) => e.status === 410);
+});
+
+test('reply with files: each is uploaded, then sent on the agent message; limits checked here first', async (t) => {
+  const fx = await fixture(t);
+  await fx.bridge.link({ pane: '%5', room: 'demo', minutes: 30 });
+  const png = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), Buffer.from('fixture')]);
+  const r = await fx.bridge.reply({ pane: '%5', text: '', files: [{ name: 'logo.png', data: png.toString('base64') }] });
+  assert.equal(r.files, 1);
+  const up = fx.veranda.requests.find((q) => q.path === '/bot/rooms/demo/files');
+  assert.equal(up.method, 'POST');
+  assert.equal(up.query.name, 'logo.png');
+  assert.equal(up.headers['content-type'], 'application/octet-stream');
+  assert.deepEqual(up.body, png);
+  const posted = fx.veranda.rooms.get('demo').messages.at(-1);
+  assert.equal(posted.kind, 'agent');
+  assert.deepEqual(posted.attachments.map((a) => a.name), ['logo.png']);
+  const audit = fs.readFileSync(path.join(fx.dir, 'veranda-audit.log'), 'utf8');
+  assert.ok(audit.includes('"files":1'));
+
+  const f = { name: 'a.png', data: png.toString('base64') };
+  await assert.rejects(fx.bridge.reply({ pane: '%5', text: 'x', files: Array(5).fill(f) }), (e) => e.status === 400 && /at most 4/.test(e.message));
+  await assert.rejects(fx.bridge.reply({ pane: '%5', text: 'x', files: [{ name: 'a', data: 'no*pe' }] }), (e) => e.status === 400 && /base64/.test(e.message));
+  await assert.rejects(fx.bridge.reply({ pane: '%5', text: 'x', files: [{ name: 'a', data: '' }] }), (e) => e.status === 400 && /empty/.test(e.message));
+  await assert.rejects(fx.bridge.reply({ pane: '%5', text: 'x', files: [{ name: 'big', data: Buffer.alloc(10 * 1024 * 1024 + 1).toString('base64') }] }), (e) => e.status === 413);
+  await assert.rejects(fx.bridge.reply({ pane: '%5', text: 'x', files: [{ name: 'a.exe', data: Buffer.from('MZ').toString('base64') }] }), (e) => e.status === 415);
+  await assert.rejects(fx.bridge.reply({ pane: '%5', text: '' }), (e) => e.status === 400 && /text is required/.test(e.message));
 });
 
 test('expiry: Fleet closes the room itself, says goodbye there and tells the session', async (t) => {

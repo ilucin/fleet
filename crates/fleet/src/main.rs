@@ -1042,8 +1042,12 @@ enum VerandaCmd {
     },
     /// Post in this session's room (markdown) — what a connected session runs to answer
     Reply {
-        /// The message (markdown, at most 20000 characters)
-        text: String,
+        /// The message (markdown, at most 20000 characters; may be left out with --file)
+        #[arg(required_unless_present = "file")]
+        text: Option<String>,
+        /// Attach a file (repeatable, at most 4; each at most 10 MB; PNG, JPEG, GIF, WebP, PDF or plain text)
+        #[arg(long, value_name = "PATH")]
+        file: Vec<std::path::PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -1945,7 +1949,9 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 room,
                 json,
             } => veranda_cmd::extend(&duration, room.as_deref(), json)?,
-            VerandaCmd::Reply { text, json } => veranda_cmd::reply(&text, json)?,
+            VerandaCmd::Reply { text, file, json } => {
+                veranda_cmd::reply(text.as_deref().unwrap_or(""), &file, json)?
+            }
             VerandaCmd::History { limit, after, json } => veranda_cmd::history(limit, after, json)?,
             VerandaCmd::Poll {
                 cmd,

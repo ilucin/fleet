@@ -245,18 +245,89 @@ fn own_body() -> Result<Value> {
     Ok(json!({ "pane": pane }))
 }
 
-/// `fleet veranda reply <markdown>`: post in this session's room.
-pub fn reply(text: &str, json: bool) -> Result<()> {
+/// Veranda's limits on the files of one message (the same as a guest's).
+const MAX_FILES: usize = 4;
+const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Standard base64 with padding (what the bridge decodes).
+fn base64_encode(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The files of a reply, read and checked here: `[{ name, data (base64) }]`. Veranda checks the
+/// type by content.
+fn reply_files(paths: &[std::path::PathBuf]) -> Result<Vec<Value>> {
+    if paths.len() > MAX_FILES {
+        return Err(Error::Other(format!(
+            "at most {MAX_FILES} files per message"
+        )));
+    }
+    paths
+        .iter()
+        .map(|p| {
+            let meta =
+                std::fs::metadata(p).map_err(|e| Error::Other(format!("{}: {e}", p.display())))?;
+            if !meta.is_file() {
+                return Err(Error::Other(format!("{}: not a file", p.display())));
+            }
+            if meta.len() == 0 {
+                return Err(Error::Other(format!("{}: empty file", p.display())));
+            }
+            if meta.len() > MAX_FILE_BYTES {
+                return Err(Error::Other(format!(
+                    "{}: too large (max {} MB)",
+                    p.display(),
+                    MAX_FILE_BYTES / 1024 / 1024
+                )));
+            }
+            let bytes =
+                std::fs::read(p).map_err(|e| Error::Other(format!("{}: {e}", p.display())))?;
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "file".into());
+            Ok(json!({ "name": name, "data": base64_encode(&bytes) }))
+        })
+        .collect()
+}
+
+/// `fleet veranda reply <markdown> [--file <path>]…`: post in this session's room.
+pub fn reply(text: &str, files: &[std::path::PathBuf], json: bool) -> Result<()> {
     let mut body = own_body()?;
     body["text"] = json!(text);
-    let (status, v) = request("POST", "/api/veranda/reply", Some(&body))?;
+    let (status, v) = if files.is_empty() {
+        request("POST", "/api/veranda/reply", Some(&body))?
+    } else {
+        body["files"] = Value::Array(reply_files(files)?);
+        request_within("POST", "/api/veranda/reply", Some(&body), 180)?
+    };
     ok_or_err(&status, &v)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&v)?);
     } else {
+        let n = v["files"].as_u64().unwrap_or(0);
         println!(
-            "posted in Veranda (room {})",
-            v["room"].as_str().unwrap_or("?")
+            "posted in Veranda (room {}){}",
+            v["room"].as_str().unwrap_or("?"),
+            match n {
+                0 => String::new(),
+                1 => " with 1 file".into(),
+                n => format!(" with {n} files"),
+            }
         );
     }
     Ok(())
@@ -556,5 +627,29 @@ mod tests {
             "{}",
             message_text(&f)
         );
+    }
+
+    #[test]
+    fn reply_files_are_base64_with_their_names_and_veranda_limits() {
+        assert_eq!(base64_encode(b"PNGDATA"), "UE5HREFUQQ==");
+        assert_eq!(base64_encode(&[0, 1, 2, 255]), "AAEC/w==");
+        assert_eq!(base64_encode(b"abc"), "YWJj");
+        assert_eq!(base64_encode(b""), "");
+
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("plan.png");
+        std::fs::write(&a, b"PNGDATA").unwrap();
+        let got = reply_files(std::slice::from_ref(&a)).unwrap();
+        assert_eq!(
+            got,
+            vec![json!({ "name": "plan.png", "data": "UE5HREFUQQ==" })]
+        );
+
+        let empty = dir.path().join("empty.txt");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(reply_files(&[empty]).is_err());
+        assert!(reply_files(&[dir.path().join("missing.pdf")]).is_err());
+        assert!(reply_files(&[dir.path().to_path_buf()]).is_err());
+        assert!(reply_files(&vec![a; 5]).is_err(), "at most 4 files");
     }
 }
