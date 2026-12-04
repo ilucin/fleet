@@ -99,14 +99,27 @@ final class AppModel {
 
     // MARK: List
 
-    var sessions: [Session] {
+    /// Every session, snoozed ones included (a chat / its details stay open while snoozed).
+    var allSessions: [Session] {
         hosts.flatMap { h in (h.sessions ?? []).map { var s = $0; if s.host.isEmpty { s.host = h.name }; return s } }
-            .filter { $0.operator != true && !$0.isSnoozed }
+            .filter { $0.operator != true }
+    }
+
+    /// The list's sessions: snoozed ones are set aside until their time.
+    var sessions: [Session] { allSessions.filter { !$0.isSnoozed } }
+
+    /// A short confirmation at the bottom of the screen (web: the toasts).
+    var toast: Toast?
+    struct Toast: Equatable { var title: String; var detail: String?; var error = false; var id = UUID() }
+    func show(_ title: String, _ detail: String? = nil, error: Bool = false) {
+        let t = Toast(title: title, detail: detail, error: error)
+        toast = t
+        Task { try? await Task.sleep(for: .seconds(3)); if toast?.id == t.id { toast = nil } }
     }
 
     var unreachableHosts: [FleetHost] { hosts.filter { $0.ok == false } }
 
-    func session(id: String) -> Session? { sessions.first { $0.id == id } }
+    func session(id: String) -> Session? { allSessions.first { $0.id == id } }
 
     func hostNames(in scope: HostScope) -> [String] {
         hosts.filter { scope.contains($0) }.map(\.name)

@@ -101,6 +101,24 @@ struct FleetClient {
 
     func brief(_ s: Session) async throws -> Brief { try await get(sessionPath(s, "brief")) }
 
+    struct ActionResponse: Decodable { var name: String?; var title: String?; var terminal: String? }
+    /// Close: ends the agent and its terminal.
+    func kill(_ s: Session) async throws -> ActionResponse {
+        try JSONDecoder().decode(ActionResponse.self, from: try await post(sessionPath(s, "kill"), json: [:]))
+    }
+    /// Deactivate: the same, but kept under Inactive to resume.
+    func sleep(_ s: Session) async throws -> ActionResponse {
+        try JSONDecoder().decode(ActionResponse.self, from: try await post(sessionPath(s, "sleep"), json: [:]))
+    }
+    /// Snooze until `until` (epoch ms), or clear it.
+    func snooze(_ s: Session, until: Double?) async throws {
+        _ = try await post(sessionPath(s, "snooze"), json: until.map { ["until": Int($0)] } ?? ["clear": true])
+    }
+    /// A fresh model-picked name.
+    func regenerateName(_ s: Session) async throws -> ActionResponse {
+        try JSONDecoder().decode(ActionResponse.self, from: try await post(sessionPath(s, "autoname"), json: [:]))
+    }
+
     /// Raw bytes, stored on the session's host; the returned absolute path goes into the message.
     func upload(host: String, name: String, data: Data, mime: String) async throws -> UploadResponse {
         let r = request("POST", "/api/hosts/\(host.pathEscaped)/uploads", query: ["name": name],

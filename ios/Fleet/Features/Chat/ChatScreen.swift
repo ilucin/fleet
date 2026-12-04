@@ -17,6 +17,7 @@ struct ChatScreen: View {
     @State private var atBottom = true
     @AppStorage("chat.hideNotes") private var hideNotes = false
     @FocusState private var composerFocused: Bool
+    @Environment(\.dismiss) private var dismissChat
 
     struct Countdown: Equatable { var text: String; var id = UUID() }
 
@@ -53,14 +54,20 @@ struct ChatScreen: View {
                     Image(systemName: chat.voiceMode ? "waveform.circle.fill" : "waveform.circle")
                 }
                 .accessibilityLabel("Voice mode")
-                Menu {
-                    Button("Details", systemImage: "info.circle") { showDetails = true }
-                    Toggle("Progress notes", systemImage: "text.alignleft", isOn: Binding(get: { !hideNotes }, set: { hideNotes = !$0 }))
-                } label: { Image(systemName: "ellipsis.circle") }
+                Button { showDetails = true } label: { Image(systemName: "ellipsis.circle") }
+                    .accessibilityLabel("Session details")
             }
         }
         .sheet(isPresented: $showDetails) {
-            if let session { SessionDetailsView(session: session) }
+            SessionDetailsView(sessionID: sessionID, onLeave: { dismissChat() })
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Theme.background)
+                .presentationCornerRadius(24)
+        }
+        .task {
+            // Debug/screenshot hook: `-openDetails YES` with `-openSession`.
+            if UserDefaults.standard.bool(forKey: "openDetails") { showDetails = true }
         }
         .sheet(item: $preview) { f in
             if let session { FilePreview(root: f, session: session).environment(fileLinks) }

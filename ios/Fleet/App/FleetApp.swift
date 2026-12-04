@@ -17,6 +17,14 @@ struct FleetApp: App {
                     SetupView()
                 }
             }
+            .overlay(alignment: .bottom) {
+                if let t = model.toast {
+                    ToastView(toast: t).padding(.bottom, 90)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .onTapGesture { model.toast = nil }
+                }
+            }
+            .animation(.snappy, value: model.toast)
             .tint(Theme.primary)
             .preferredColorScheme(appearance.scheme)
             .environment(model)

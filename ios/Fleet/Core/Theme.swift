@@ -29,6 +29,7 @@ enum Theme {
     static let busy = c(0x1f7a4d, 0x6dc08c)
     static let idle = c(0x5c5c55, 0xaaaaa5)
     static let unknown = c(0x74746d, 0x8a8a84)
+    static let dimmer = c(0x74746d, 0x8a8a84)
 
     /// Hosts get one of four colours, as on the web.
     static let hosts = [c(0x6d4fc9, 0xc9b6ff), c(0xa15c00, 0xffd28a), c(0x0f7890, 0x8fd8e8), c(0xb8386a, 0xf2a7c3)]
