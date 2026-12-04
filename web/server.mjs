@@ -52,7 +52,7 @@ import { createProductiveApi, createProductiveBridge } from './lib/productive.mj
 import { fetchPeerHost, proxyToPeer, setPeerConnects, setPeerProxies, setPeerTokens } from './lib/peers.mjs';
 import { createRelay } from './lib/relay.mjs';
 import { createDormant } from './lib/dormant.mjs';
-import { BUSY_MARK, createLoadAlerts, createLoadMonitor, readProcessUse } from './lib/load.mjs';
+import { BUSY_MARK, createLoadAlerts, createLoadMonitor, readOrphanBrowsers, readProcessUse } from './lib/load.mjs';
 import { RELIEF_RESUME_PROMPT, createRelief } from './lib/relief.mjs';
 import { createUsageAlerts } from './lib/usage.mjs';
 import { createMemos } from './lib/memos.mjs';
@@ -443,6 +443,22 @@ const relief = createRelief({
         // gone already
       }
     }
+  },
+  // Orphaned automation browsers (lib/load.mjs#orphanBrowsers): SIGTERM, then SIGKILL whatever of
+  // them (helpers included) is still there 5 s later.
+  readBrowsers: (minAgeS) => readOrphanBrowsers({ run, minAgeS }),
+  killBrowsers: async (list) => {
+    const sig = (pid, s) => {
+      if (pid <= 1 || pid === process.pid) return;
+      try {
+        process.kill(pid, s);
+      } catch {
+        // gone already
+      }
+    };
+    for (const b of list) sig(b.pid, 'SIGTERM');
+    await new Promise((r) => setTimeout(r, 5000));
+    for (const b of list) for (const pid of b.pids) sig(pid, 'SIGKILL');
   },
   // A session that was working when relief stopped it: once it is back and idle, it is told so
   // (through the prompt queue, so it never types into a session that is not ready).

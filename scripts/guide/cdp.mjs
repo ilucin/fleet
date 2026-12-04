@@ -12,18 +12,41 @@ export const OUT = process.env.GUIDE_SHOTS || path.join(SP, 'shots')
 fs.mkdirSync(OUT, { recursive: true })
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-export async function launch(port = 9333) {
+// Chrome never outlives this script: it is stopped on close(), on any exit and on a signal (a
+// crashed or interrupted run used to leave headless Chromes spinning for hours; build.sh also
+// kills whatever still runs from its temp dir). Its own port (0: Chrome picks a free one, written
+// to DevToolsActivePort), so parallel runs never talk to each other's browser. The mock keychain
+// and basic password store keep it from asking for the macOS Keychain.
+export async function launch() {
   const prof = fs.mkdtempSync(path.join(SP, 'prof-'))
-  const proc = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`, '--no-first-run', '--hide-scrollbars', '--force-color-profile=srgb', '--lang=en-US', 'about:blank'], { stdio: 'ignore' })
-  let ver
-  for (let i = 0; i < 50; i++) { try { ver = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json(); break } catch { await sleep(200) } }
-  const t = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json()
-  const ws = new WebSocket(t.webSocketDebuggerUrl)
-  await new Promise((r) => ws.addEventListener('open', r))
+  const proc = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${prof}`, '--use-mock-keychain', '--password-store=basic', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', '--force-color-profile=srgb', '--lang=en-US', 'about:blank'], { stdio: 'ignore' })
+  let ws
+  let closed = false
+  const close = () => {
+    if (closed) return
+    closed = true
+    try { ws?.close() } catch {}
+    try { proc.kill('SIGKILL') } catch {}
+    try { fs.rmSync(prof, { recursive: true, force: true }) } catch {}
+  }
+  process.on('exit', close)
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(sig, () => { close(); process.exit(130) })
+  try {
+    let port
+    for (let i = 0; i < 100 && !port; i++) {
+      try { port = Number(fs.readFileSync(path.join(prof, 'DevToolsActivePort'), 'utf8').split('\n')[0]) || null } catch { await sleep(100) }
+    }
+    if (!port) throw new Error(`Chrome did not start (${CHROME})`)
+    const t = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json()
+    ws = new WebSocket(t.webSocketDebuggerUrl)
+    await new Promise((r, j) => { ws.addEventListener('open', r); ws.addEventListener('error', () => j(new Error('CDP websocket failed'))) })
+  } catch (err) {
+    close()
+    throw err
+  }
   let id = 0; const pend = new Map()
   ws.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { const p = pend.get(m.id); pend.delete(m.id); m.error ? p.rej(new Error(JSON.stringify(m.error))) : p.res(m.result) } })
   const send = (method, params = {}) => new Promise((res, rej) => { const i = ++id; pend.set(i, { res, rej }); ws.send(JSON.stringify({ id: i, method, params })) })
-  const close = () => { try { ws.close() } catch {} proc.kill(); try { fs.rmSync(prof, { recursive: true, force: true }) } catch {} }
   return page(send, close)
 }
 

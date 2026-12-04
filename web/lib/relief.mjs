@@ -6,8 +6,11 @@
 // and a light one is never touched: it frees nothing worth its lost context. An idle one is
 // preferred to a working one of about the same weight; a working one only once the host has been
 // critical for `reliefBusySeconds`. Unhurried: a round, then RELIEF_EVERY_MS to see what it freed.
-// Before any session, a process outside them that has outgrown its `resources.processes` entry
-// (a file watcher, a VM) is restarted: it is cheaper than a session's context. One per round.
+// Before anything, orphaned automation browsers go: a headless or remote-debugging Chrome whose
+// launcher died (a crashed script, an ended session) at least `reliefBrowserMinutes` ago. No
+// session owns them, so they would never count against one, and nothing else would stop them.
+// Then, before any session, a process outside them that has outgrown its `resources.processes`
+// entry (a file watcher, a VM) is restarted: it is cheaper than a session's context. One per round.
 // Never: the voice operator, a resident bot's session, a stack's lead, a session waiting on you,
 // one without a session id, one relief brought back in the last RESTORED_GRACE_MS.
 //
@@ -154,6 +157,8 @@ export function planRestore({ slept = [], sessions = [], connected = null, roomM
  *   listSessions  async () → this host's rows, fresh (null when discovery failed)
  *   readUse       async (rows) → lib/load.mjs#readProcessUse(...) (`matched`: the outside processes)
  *   restartProcess async ({ entry, pids, mb }) → void: run its `command`, else SIGTERM its pids
+ *   readBrowsers  async (minAgeS) → lib/load.mjs#orphanBrowsers(...) (null: relief leaves browsers be)
+ *   killBrowsers  async ([{ pid, pids }]) → void: SIGTERM each, SIGKILL what is left
  *   onRestored    async (entry) → void: a restored session that was working is told to go on
  *   sleepSession  async (row, pids) → void (`fleet sleep`, the iTerm tab, and what is left of `pids`)
  *   residents     async () → Set of resident bot names (`on.slack`); their sessions stay
@@ -164,7 +169,7 @@ export function planRestore({ slept = [], sessions = [], connected = null, roomM
  *   connected     async () → Set of this host's session ids with an active connection, or null
  *                 when a bridge cannot be asked (then they do not go first this round)
  */
-export function createRelief({ settings, listSessions, readUse, sleepSession, restartProcess = null, onRestored = async () => {}, residents = async () => new Set(), isOperator = () => false, file = null, restoreSession = null, connected = async () => null, totalMb = Math.round(os.totalmem() / 1024 / 1024), now = Date.now, log = () => {} }) {
+export function createRelief({ settings, listSessions, readUse, sleepSession, restartProcess = null, readBrowsers = null, killBrowsers = null, onRestored = async () => {}, residents = async () => new Set(), isOperator = () => false, file = null, restoreSession = null, connected = async () => null, totalMb = Math.round(os.totalmem() / 1024 / 1024), now = Date.now, log = () => {} }) {
   let last = -Infinity;
   let lastRestore = -Infinity;
   let okSince = null; // when the host was last seen going ok (a restore waits RESTORE_EVERY_MS after it)
@@ -205,6 +210,30 @@ export function createRelief({ settings, listSessions, readUse, sleepSession, re
     if (now() - last < RELIEF_EVERY_MS) return [];
     running = true;
     try {
+      // Orphaned automation browsers first, all of them: nobody uses them, and they were what
+      // stopped a shed whose sessions were all light.
+      if (readBrowsers && killBrowsers && s.reliefBrowserMinutes > 0) {
+        const orphans = await readBrowsers(s.reliefBrowserMinutes * 60).catch((err) => {
+          log(`[load] relief: cannot list browsers: ${err?.message ?? err}`);
+          return [];
+        });
+        if (orphans.length) {
+          last = now();
+          try {
+            await killBrowsers(orphans);
+            const mb = orphans.reduce((a, b) => a + b.mb, 0);
+            const cpu = Math.round(orphans.reduce((a, b) => a + b.cpu, 0));
+            const n = orphans.reduce((a, b) => a + b.pids.length, 0);
+            const rec = { at: now(), id: null, name: `${orphans.length} orphaned browser${orphans.length === 1 ? '' : 's'}`, status: 'browsers', rssMb: mb, cpu };
+            done.push(rec);
+            while (done.length > KEEP) done.shift();
+            log(`[load] relief: stopped ${rec.name} (${mb} MB, ${cpu}% CPU, ${n} processes: ${orphans.map((o) => `${o.name} ${o.pid}, ${Math.round(o.ageS / 60)} min`).join('; ')})`);
+            return [rec];
+          } catch (err) {
+            log(`[load] relief: could not stop orphaned browsers: ${err?.message ?? err}`);
+          }
+        }
+      }
       const sessions = (await listSessions()) ?? [];
       const res = await residents().catch(() => new Set());
       for (const [id, at] of restoredAt) if (now() - at >= RESTORED_GRACE_MS) restoredAt.delete(id);

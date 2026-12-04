@@ -27,6 +27,8 @@ mock_pid=
 cleanup() {
   [ -n "$mock_pid" ] && kill "$mock_pid" 2>/dev/null || true
   tmux kill-session -t fleet-test-guide 2>/dev/null || true
+  # A Chrome that outlived shoot.mjs (it was killed hard): its profile is under $tmp.
+  pkill -KILL -f -- "--user-data-dir=$tmp/" 2>/dev/null || true
   rm -rf "$tmp"
 }
 trap cleanup EXIT INT TERM

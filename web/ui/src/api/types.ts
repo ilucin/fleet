@@ -325,10 +325,10 @@ export interface LoadSettings {
 /** A session load relief deactivated (web/lib/relief.mjs). */
 export interface ReliefAction {
   at: number
-  /** null for an outside process it restarted (`status: 'process'`). */
+  /** null for an outside process it restarted (`status: 'process'`) or orphaned browsers it stopped (`status: 'browsers'`). */
   id: string | null
   name: string
-  /** the session's status then, or `process` */
+  /** the session's status then, `process` or `browsers` */
   status: string
   rssMb: number
   cpu: number

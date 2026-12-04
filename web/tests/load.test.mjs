@@ -408,3 +408,46 @@ test('alerts: one DM for what relief deactivated, then not again', async () => {
   await a.tick();
   assert.match(sent[3], /To bring \*workstation\* back from critical, Fleet restarted watchman \(2\.6 GB\)\.$/);
 });
+
+test('parseEtime: ps elapsed times', async () => {
+  const { parseEtime } = await import('../lib/load.mjs');
+  assert.equal(parseEtime('05:13'), 313);
+  assert.equal(parseEtime('21:42:58'), 21 * 3600 + 42 * 60 + 58);
+  assert.equal(parseEtime('10-12:40:45'), ((10 * 24 + 12) * 60 + 40) * 60 + 45);
+  assert.equal(parseEtime('junk'), null);
+});
+
+test('orphanBrowsers: only orphaned, automated, old enough, this user\'s — with helpers summed', async () => {
+  const { orphanBrowsers } = await import('../lib/load.mjs');
+  const ps = [
+    // orphaned headless Chrome (a script died) + two helpers
+    '  100     1  501  21:42:58  100000  50.0 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --remote-debugging-port=9333 --user-data-dir=/tmp/x/prof',
+    '  101   100  501  21:42:57  200000  80.0 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/1/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer) --type=renderer',
+    '  102   100  501  21:42:57   10240   5.0 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/1/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper --type=gpu-process',
+    // Playwright's headless shell, orphaned
+    '  200     1  501     45:00   51200  20.0 /x/ms-playwright/chromium_headless_shell-1/chrome-headless-shell-mac-arm64/chrome-headless-shell --remote-debugging-port=9471 --user-data-dir=/tmp/y',
+    // Chrome for Testing, orphaned, pipe
+    '  250     1  501  02:00:00   10240   1.0 /x/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --remote-debugging-pipe --user-data-dir=/tmp/z',
+    // too young: its session may still drive it
+    '  300     1  501     05:00   51200  20.0 /x/chrome-headless-shell --headless --remote-debugging-port=9500',
+    // the user's own Chrome: no automation flags
+    '  400     1  501 3-00:00:00 500000  10.0 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    // still has its parent (a live script)
+    '  500   499  501  02:00:00   51200  20.0 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --remote-debugging-port=9600',
+    // another user's
+    '  600     1  502  02:00:00   51200  20.0 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new',
+    // an orphaned helper is not a browser
+    '  700     1  501  02:00:00   51200  20.0 /Applications/Google Chrome.app/Contents/Frameworks/x/Google Chrome Helper --type=renderer --headless',
+    // not a browser at all, though it mentions one
+    '  800     1  501  02:00:00   51200  20.0 /usr/bin/node scripts/shoot.mjs --headless --chrome=/Applications/Google Chrome.app',
+  ].join('\n');
+  const got = orphanBrowsers(ps, { uid: 501, minAgeS: 30 * 60 });
+  assert.deepEqual(
+    got.map((b) => [b.pid, b.name, b.pids, b.mb, b.cpu]),
+    [
+      [100, 'Google Chrome', [100, 102, 101], 303, 135],
+      [200, 'chrome-headless-shell', [200], 50, 20],
+      [250, 'Google Chrome for Testing', [250], 10, 1],
+    ],
+  );
+});

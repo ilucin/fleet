@@ -48,6 +48,10 @@ export const DEFAULTS = {
    * that much). `match`: a substring of its command; `command`: a shell command that
    * restarts it (none: SIGTERM, for a daemon its clients start again). Only this user's processes. */
   processes: [{ name: 'watchman', match: 'watchman', minMb: 1024 }],
+  /** …and before anything else, every orphaned automation browser at least this old (minutes;
+   * 0: never): a headless or remote-debugging Chrome whose launcher died (a script that crashed, a
+   * session that ended) and that no session owns, so relief cannot see it otherwise. */
+  reliefBrowserMinutes: 30,
 };
 
 /** A `resources.processes` list → the entries that make sense (anything malformed is left out). */
@@ -90,6 +94,7 @@ export function loadSettings(raw) {
     reliefBusySeconds: whole(r.reliefBusySeconds, DEFAULTS.reliefBusySeconds),
     reliefMinMb: whole(r.reliefMinMb, DEFAULTS.reliefMinMb),
     processes: loadProcesses(r.processes),
+    reliefBrowserMinutes: whole(r.reliefBrowserMinutes, DEFAULTS.reliefBrowserMinutes),
   };
 }
 
@@ -467,6 +472,61 @@ export function matchProcesses(procs, entries = [], { uid = process.getuid?.() ?
   return out.sort((a, b) => b.mb - a.mb);
 }
 
+/** `ps` format for orphanBrowsers: the full command line, which `comm` does not carry. */
+export const PS_BROWSERS = 'pid=,ppid=,uid=,etime=,rss=,pcpu=,command=';
+
+/** `ps` etime (`[[dd-]hh:]mm:ss`) → seconds; null when it does not parse. */
+export function parseEtime(s) {
+  const m = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec(String(s ?? '').trim());
+  if (!m) return null;
+  return ((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 60 + Number(m[3])) * 60 + Number(m[4]);
+}
+
+/** A Chrome-family executable (Chrome, Chrome for Testing, Chromium, chrome-headless-shell, Edge). */
+const BROWSER_EXE = /(?:^|\/)(?:Google Chrome(?: for Testing)?|Chromium|chrome-headless-shell|chrome|chromium|Microsoft Edge)(?=\s+--|\s*$)/;
+/** Only a browser a tool drives: the user's own Chrome never carries these. */
+const AUTOMATION = /\s--(?:remote-debugging-(?:port|pipe)|headless)\b/;
+
+/**
+ * Orphaned automation browsers (relief): this user's Chrome-family main processes (not a
+ * `--type=` helper) whose parent is gone (ppid 1), that a tool drives (`--headless`,
+ * `--remote-debugging-port/pipe`) and are at least `minAgeS` old, each with its helpers summed:
+ * [{ pid, pids, name, ageS, mb, cpu }], heaviest CPU first. Pure.
+ */
+export function orphanBrowsers(stdout, { uid = process.getuid?.() ?? null, minAgeS = 30 * 60 } = {}) {
+  const procs = [];
+  for (const line of String(stdout ?? '').split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\d+)\s+([\d.]+)\s+(.+?)\s*$/.exec(line);
+    if (m) procs.push({ pid: Number(m[1]), ppid: Number(m[2]), uid: Number(m[3]), ageS: parseEtime(m[4]), rssKb: Number(m[5]), cpu: Number(m[6]), cmd: m[7] });
+  }
+  const kids = new Map();
+  for (const p of procs) {
+    if (!kids.has(p.ppid)) kids.set(p.ppid, []);
+    kids.get(p.ppid).push(p);
+  }
+  const out = [];
+  for (const p of procs) {
+    if (p.ppid !== 1 || (uid != null && p.uid !== uid) || p.ageS == null || p.ageS < minAgeS) continue;
+    if (!BROWSER_EXE.test(p.cmd) || / --type=/.test(p.cmd) || !AUTOMATION.test(p.cmd)) continue;
+    const all = [];
+    const stack = [p];
+    while (stack.length) {
+      const x = stack.pop();
+      all.push(x);
+      stack.push(...(kids.get(x.pid) ?? []));
+    }
+    const exe = BROWSER_EXE.exec(p.cmd)[0].replace(/^\//, '');
+    out.push({ pid: p.pid, pids: all.map((x) => x.pid), name: exe, ageS: p.ageS, mb: Math.round(all.reduce((a, x) => a + x.rssKb, 0) / 1024), cpu: Math.round(all.reduce((a, x) => a + x.cpu, 0) * 10) / 10 });
+  }
+  return out.sort((a, b) => b.cpu - a.cpu);
+}
+
+/** Run `ps` here → orphanBrowsers. */
+export async function readOrphanBrowsers({ run, minAgeS }) {
+  const { stdout } = await run('/bin/ps', ['-axww', '-o', PS_BROWSERS], { timeout: 10000, maxBuffer: 32 * 1024 * 1024 });
+  return orphanBrowsers(stdout, { minAgeS });
+}
+
 /**
  * Run `ps` (and on macOS `top`, for the footprints) here and break it down by session. With
  * `processes` (`resources.processes`), the matched ones come back too (`matched`).
@@ -550,9 +610,11 @@ export function createLoadAlerts({ hosts, fetchLoad, notify, file, now = Date.no
       const fresh = (st.relief ?? []).filter((d) => typeof d?.at === 'number' && d.at > (prev.reliefAt ?? 0));
       if (fresh.length) {
         try {
+          const browsers = fresh.filter((d) => d.status === 'browsers');
           const procs = fresh.filter((d) => d.status === 'process');
-          const slept = fresh.filter((d) => d.status !== 'process');
+          const slept = fresh.filter((d) => d.status !== 'process' && d.status !== 'browsers');
           const parts = [];
+          if (browsers.length) parts.push(`stopped ${named(browsers)} (headless Chrome left behind by a script or session)`);
           if (procs.length) parts.push(`restarted ${named(procs)}`);
           if (slept.length) parts.push(`deactivated ${slept.length === 1 ? 'a session' : `${slept.length} sessions`}: ${named(slept)}`);
           const back = slept.length ? ` Once it has recovered, ${slept.length === 1 ? 'the session comes' : 'the sessions come'} back by themselves, one at a time; one that was working is told to go on.` : '';

@@ -181,7 +181,7 @@ function HostCard({ host, loaded, onView }: { host: string; loaded: Loaded | und
             <span key={`${d.id ?? d.name}-${d.at}`}>
               {i ? ', ' : ''}
               {d.name}
-              {d.status === 'process' ? ' (restarted)' : ''} <span className="text-dimmer">({gbOf(d.rssMb)}, {relTime(d.at)})</span>
+              {d.status === 'process' ? ' (restarted)' : d.status === 'browsers' ? ' (stopped)' : ''} <span className="text-dimmer">({gbOf(d.rssMb)}, {relTime(d.at)})</span>
             </span>
           ))}
           . <span className="text-dimmer">Sessions come back by themselves, one at a time, once it has recovered.</span>

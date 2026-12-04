@@ -280,3 +280,42 @@ test('createRelief: a restored session that was working is told to go on; an idl
   assert.equal((await r.pending()).length, 0);
   assert.deepEqual(told, ['w']);
 });
+
+test('createRelief: orphaned browsers go before anything, all at once; sessions wait for the next round', async () => {
+  let t = 1000;
+  const killed = [];
+  const slept = [];
+  const asked = [];
+  let orphans = [{ pid: 50, pids: [50, 51, 52], name: 'Google Chrome', ageS: 3600, mb: 400, cpu: 180 }, { pid: 60, pids: [60], name: 'chrome-headless-shell', ageS: 2400, mb: 200, cpu: 90 }];
+  const r = createRelief({
+    settings: () => S,
+    listSessions: async () => [row('x', 'idle')],
+    readUse: async () => ({ sessions: use([['x', 900, 60]]) }),
+    sleepSession: async (s) => slept.push(s.session_id),
+    readBrowsers: async (minAgeS) => (asked.push(minAgeS), orphans),
+    killBrowsers: async (list) => killed.push(list.map((b) => b.pid)),
+    totalMb: 16_384,
+    now: () => t,
+  });
+  const out = await r.check(crit({ pressure: 'normal', freePct: 50, perCore: 6 }));
+  assert.deepEqual(out.map((d) => [d.name, d.status, d.rssMb, d.cpu]), [['2 orphaned browsers', 'browsers', 600, 270]]);
+  assert.deepEqual([killed, slept, asked], [[[50, 60]], [], [30 * 60]]);
+  orphans = [];
+  t += RELIEF_EVERY_MS;
+  await r.check(crit({ pressure: 'normal', freePct: 50, perCore: 6 }));
+  assert.deepEqual([killed.length, slept], [1, ['x']], 'none left: the sessions this time');
+});
+
+test('createRelief: reliefBrowserMinutes 0 leaves browsers be', async () => {
+  let read = 0;
+  const r = createRelief({
+    settings: () => loadSettings({ enabled: true, reliefBrowserMinutes: 0 }),
+    listSessions: async () => [],
+    readUse: async () => ({ sessions: [] }),
+    sleepSession: async () => {},
+    readBrowsers: async () => (read++, []),
+    killBrowsers: async () => {},
+  });
+  await r.check(crit(MEM));
+  assert.equal(read, 0);
+});
