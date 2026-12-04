@@ -21,9 +21,6 @@ struct SessionListView: View {
             kindChips
             ScrollView {
                 LazyVStack(spacing: 8) {
-                    if !entries.isEmpty && search.isEmpty {
-                        StatsStrip(sessions: entries.flatMap(\.sessions)).padding(.horizontal, -16)
-                    }
                     if let err = model.listError {
                         Label(err, systemImage: "wifi.exclamationmark").foregroundStyle(Theme.destructive).font(.footnote)
                     }
@@ -49,6 +46,19 @@ struct SessionListView: View {
             }
             }
             .background(Theme.background)
+            .overlay(alignment: .bottomTrailing) {
+                // Web: the thumb action, bottom right.
+                Button { showNew = true } label: {
+                    Image(systemName: "plus").font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(Theme.primaryForeground)
+                        .frame(width: 52, height: 52)
+                        .background(Theme.primary, in: Circle())
+                        .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("New session")
+                .padding(.trailing, 18).padding(.bottom, 12)
+            }
             .searchable(text: $search)
             .refreshable { await model.refresh() }
             .navigationBarTitleDisplayMode(.inline)
@@ -63,8 +73,6 @@ struct SessionListView: View {
                 ToolbarItem(placement: .topBarLeading) { hostMenu }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { showServer = true } label: { Image(systemName: "gearshape") }
-                    Button { showNew = true } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("New session")
                 }
             }
             .navigationDestination(for: String.self) { id in
@@ -94,14 +102,7 @@ struct SessionListView: View {
 
     private func card(_ s: Session, inStack: Bool) -> some View {
         NavigationLink(value: s.id) {
-            SessionRow(session: s, showHost: host == nil,
-                       kind: model.kinds(of: s).sorted { $0.rawValue < $1.rawValue }.first ?? .sessions,
-                       hostColor: model.hostColor(s.host), showStack: !inStack)
-                .padding(.horizontal, 12).padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.border, lineWidth: 1))
-                .contentShape(RoundedRectangle(cornerRadius: 14))
+            SessionRow(session: s, hostColor: model.hostColor(s.host), inStack: inStack)
         }
         .buttonStyle(.plain)
     }
@@ -173,98 +174,164 @@ struct ChipStyle: ButtonStyle {
     }
 }
 
-/// Needs you / working / idle at a glance, for what the filters show.
-struct StatsStrip: View {
-    var sessions: [Session]
-    var body: some View {
-        HStack(spacing: 10) {
-            tile(.waiting, "Needs you", "hand.raised.fill", Theme.waiting)
-            tile(.busy, "Working", "bolt.fill", Theme.busy)
-            tile(.idle, "Idle", "moon.zzz.fill", Theme.idle)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 6)
-    }
-    private func tile(_ st: SessionState, _ label: String, _ icon: String, _ c: Color) -> some View {
-        let n = sessions.filter { $0.state == st }.count
-        return HStack(spacing: 8) {
-            Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(n > 0 ? c : .secondary)
-            VStack(alignment: .leading, spacing: 0) {
-                Text("\(n)").font(.headline.weight(.bold)).monospacedDigit().contentTransition(.numericText())
-                Text(label).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(n > 0 && st != .idle ? AnyShapeStyle(c.opacity(0.14)) : AnyShapeStyle(Theme.card))
-                .stroke(Theme.border, lineWidth: 1)
-        }
-    }
-}
-
 struct TrailingIconLabel: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 4) { configuration.title; configuration.icon.font(.caption2) }
     }
 }
 
+/// One session as the web list draws it (components/SessionRow.tsx): status dot (or Done check) and
+/// bold title; the first prompt (or the done note); a footer of chips (Back, Snoozed, Done, Lead,
+/// stack, background work, harness, backend), the cwd, then context meter, age and host badge.
 struct SessionRow: View {
     var session: Session
-    var showHost = true
-    var kind: SessionKind = .sessions
     var hostColor: Color = Theme.mutedForeground
-    /// A lone member of a stack shows the stack's name (inside a stack card it's in the header).
-    var showStack = true
+    /// Inside its stack's card: no stack chip of its own.
+    var inStack = false
 
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Theme.accent)
-                .frame(width: 38, height: 38)
-                .overlay { Image(systemName: kind.icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.primary) }
-                .overlay(alignment: .bottomTrailing) {
-                    StatusDot(state: session.state)
-                        .padding(2.5)
-                        .background(Circle().fill(Theme.card))
-                        .offset(x: 4, y: 4)
-                }
-                .opacity(session.state == .idle || session.state == .unknown ? 0.75 : 1)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(session.displayTitle).font(.body.weight(.semibold)).lineLimit(2)
-                HStack(spacing: 4) {
-                    if showHost { Text(session.host).foregroundStyle(hostColor) }
-                    if showHost && !subtitle.isEmpty { Text("·") }
-                    if !subtitle.isEmpty { Text(subtitle) }
-                    if let d = session.lastActivity {
-                        if showHost || !subtitle.isEmpty { Text("·") }
-                        Text(d, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
-                    }
-                }
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if showStack, let st = session.stack {
-                    Label(st.label ?? st.id, systemImage: "square.3.layers.3d")
-                        .font(.caption2.weight(.medium)).foregroundStyle(Theme.primary).lineLimit(1)
-                }
-                if session.state == .waiting {
-                    Label((session.waiting_for?.isEmpty == false ? session.waiting_for! : "needs you"), systemImage: "hand.raised.fill")
-                        .font(.caption.weight(.semibold)).foregroundStyle(Theme.waiting).lineLimit(1)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Theme.waiting.opacity(0.14), in: Capsule())
-                }
-            }
+    private var s: Session { session }
+    private var done: Session.Done? { s.state == .idle ? s.done : nil }
+    private var back: Bool { (s.snooze?.until).map { $0 <= Date().timeIntervalSince1970 * 1000 } ?? false }
+    private var subtitle: String {
+        let line = (s.title ?? "").split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
+        func slug(_ t: String) -> String {
+            t.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression).trimmingCharacters(in: ["-"])
         }
-        .padding(.vertical, 4)
+        let t = slug(s.displayTitle)
+        return !t.isEmpty && slug(line) == t ? "" : String(line.prefix(240))
     }
 
-    private var subtitle: String {
-        var parts: [String] = []
-        if let bg = session.background {
-            let a = bg.agents?.count ?? 0, sh = bg.shells ?? 0
-            if a > 0 { parts.append("\(a) agent\(a == 1 ? "" : "s")") }
-            if sh > 0 { parts.append("\(sh) shell\(sh == 1 ? "" : "s")") }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                if done != nil {
+                    Image(systemName: "checkmark.circle").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.emerald)
+                } else {
+                    StatusDot(state: s.state)
+                }
+                Text(s.displayTitle).font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.foreground).lineLimit(1)
+            }
+            if let note = done?.note, !note.isEmpty {
+                Text(note).font(.system(size: 13)).foregroundStyle(Theme.foreground.opacity(0.8)).lineLimit(2).padding(.top, 4)
+            } else if !subtitle.isEmpty {
+                Text(subtitle).font(.system(size: 13)).foregroundStyle(Theme.mutedForeground).lineLimit(2).padding(.top, 4)
+            }
+            footer.padding(.top, 6)
         }
-        return parts.joined(separator: " · ")
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+        .background(done != nil ? Theme.card.opacity(0.6) : Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(borderColor, lineWidth: 1))
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var borderColor: Color {
+        if s.state == .waiting { return Theme.waiting.opacity(0.35) }
+        if back { return Theme.sky.opacity(0.5) }
+        if done != nil { return Theme.emerald.opacity(0.3) }
+        return Theme.border.opacity(0.7)
+    }
+
+    private var footer: some View {
+        HStack(spacing: 6) {
+            if back { SignalChip(icon: "alarm.waves.left.and.right", tint: Theme.sky) }
+            if s.isSnoozed, let until = s.snooze?.until {
+                MiniTag(text: SnoozePicker.time(Date(timeIntervalSince1970: until / 1000), now: Date()), icon: "alarm")
+            }
+            if done != nil { SignalChip(icon: "checkmark.circle", tint: Theme.emerald) }
+            if s.isStackLead { SignalChip(icon: "crown.fill", tint: Theme.gold) }
+            if !inStack, let st = s.stack {
+                MiniTag(text: st.label ?? st.id, icon: "square.3.layers.3d", tint: Theme.primary)
+            }
+            if let bg = s.background, (bg.agents?.count ?? 0) + (bg.shells ?? 0) > 0 {
+                let a = bg.agents?.count ?? 0
+                MiniTag(text: a > 0 ? "\(a)" : "\(bg.shells ?? 0)", icon: a > 0 ? "cpu" : "terminal", tint: Theme.busy)
+            }
+            if let cwd = s.cwd {
+                Text(SessionDetailsView.shortCwd(cwd)).font(.system(size: 11).monospaced()).lineLimit(1).truncationMode(.head)
+                    .layoutPriority(-1)
+            }
+            if let h = s.harness, h != "claude" {
+                MiniTag(text: NewSessionView.harnessLabel(h), tint: Theme.primary)
+            }
+            if let b = s.backend, b != "tmux", b != "unknown" { MiniTag(text: b) }
+            Spacer(minLength: 4)
+            HStack(spacing: 8) {
+                ContextMeter(context: s.context)
+                Text(Self.relTime(s.updated_at)).monospacedDigit()
+                Text(s.host)
+                    .font(.system(size: 10, weight: .semibold)).tracking(0.3)
+                    .foregroundStyle(hostColor)
+                    .padding(.horizontal, 5).frame(height: 18)
+                    .background(hostColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(hostColor.opacity(0.3), lineWidth: 1))
+            }
+            .fixedSize()
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(Theme.dimmer)
+    }
+
+    /// "42s", "5m", "8h", "3d" (web: relTime).
+    static func relTime(_ ms: Double?) -> String {
+        guard let ms, ms > 0 else { return "" }
+        let s = max(0, Int(((Date().timeIntervalSince1970 * 1000 - ms) / 1000).rounded()))
+        if s < 60 { return "\(s)s" }
+        let m = Int((Double(s) / 60).rounded())
+        if m < 60 { return "\(m)m" }
+        let h = Int((Double(m) / 60).rounded())
+        if h < 48 { return "\(h)h" }
+        return "\(Int((Double(h) / 24).rounded()))d"
+    }
+}
+
+/// Web: the icon-only Back / Done / Lead chips, each its own hue.
+struct SignalChip: View {
+    var icon: String
+    var tint: Color
+    var body: some View {
+        Image(systemName: icon).font(.system(size: 9, weight: .bold))
+            .foregroundStyle(tint)
+            .frame(width: 20, height: 18)
+            .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(tint.opacity(0.5), lineWidth: 1))
+    }
+}
+
+/// Web: the small bordered footer chips (snoozed until, stack, harness, backend).
+struct MiniTag: View {
+    var text: String
+    var icon: String?
+    var tint: Color?
+    var body: some View {
+        HStack(spacing: 3) {
+            if let icon { Image(systemName: icon).font(.system(size: 9, weight: .semibold)) }
+            Text(text).lineLimit(1)
+        }
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(tint ?? Theme.mutedForeground)
+        .padding(.horizontal, 4).frame(height: 18)
+        .overlay(RoundedRectangle(cornerRadius: 5).stroke((tint ?? Theme.border).opacity(tint == nil ? 1 : 0.4), lineWidth: 1))
+    }
+}
+
+/// Web: ContextMeter, a tiny bar plus the percentage, coloured by band.
+struct ContextMeter: View {
+    var context: Session.Context?
+    var body: some View {
+        if let pct = context?.pct, pct.isFinite {
+            let p = max(0, Int(pct.rounded()))
+            let c = p > 85 ? Theme.destructive : p >= 60 ? Theme.waiting : Theme.dimmer
+            HStack(spacing: 4) {
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Theme.muted)
+                    Capsule().fill(c).frame(width: 20 * CGFloat(min(100, p)) / 100)
+                }
+                .frame(width: 20, height: 6)
+                Text("\(p)%").monospacedDigit()
+            }
+            .foregroundStyle(c)
+        }
     }
 }
 
@@ -274,7 +341,8 @@ struct StatusDot: View {
     var body: some View {
         Circle()
             .fill(color)
-            .frame(width: 9, height: 9)
+            .frame(width: 10, height: 10)
+            .background(Circle().fill(state == .waiting ? Theme.waiting.opacity(0.2) : .clear).padding(-3))
             .opacity(state == .busy && pulse ? 0.35 : 1)
             .onAppear {
                 guard state == .busy else { return }
@@ -286,7 +354,7 @@ struct StatusDot: View {
         switch state {
         case .waiting: Theme.waiting
         case .busy: Theme.busy
-        case .idle: Theme.idle.opacity(0.6)
+        case .idle: Theme.idle
         case .unknown: Theme.unknown.opacity(0.4)
         }
     }

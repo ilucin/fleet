@@ -30,6 +30,10 @@ enum Theme {
     static let idle = c(0x5c5c55, 0xaaaaa5)
     static let unknown = c(0x74746d, 0x8a8a84)
     static let dimmer = c(0x74746d, 0x8a8a84)
+    /// Tailwind hues the web uses for the signal chips: Back (sky), Done (emerald), Lead (yellow).
+    static let sky = c(0x0369a1, 0x7dd3fc)
+    static let emerald = c(0x047857, 0x34d399)
+    static let gold = c(0xa16207, 0xfde047)
 
     /// Hosts get one of four colours, as on the web.
     static let hosts = [c(0x6d4fc9, 0xc9b6ff), c(0xa15c00, 0xffd28a), c(0x0f7890, 0x8fd8e8), c(0xb8386a, 0xf2a7c3)]

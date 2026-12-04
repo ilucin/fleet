@@ -163,9 +163,12 @@ final class AppModel {
     /// The kinds a session belongs to: bots, app panels and the bridges it is linked to.
     /// A stable colour per host, as on the web (sorted host names → host-0…3).
     func hostColor(_ host: String) -> Color {
+        // Web: lib/format.ts hostColorSlot — sorted order while there are ≤ 4 hosts, else a hash of the name.
         let names = hosts.map(\.name).sorted()
-        let i = names.firstIndex(of: host) ?? abs(host.hashValue)
-        return Theme.hosts[i % Theme.hosts.count]
+        if names.count <= Theme.hosts.count, let i = names.firstIndex(of: host) { return Theme.hosts[i] }
+        var hash: UInt32 = 0
+        for ch in host.unicodeScalars { hash = hash &* 31 &+ ch.value }
+        return Theme.hosts[Int(hash % UInt32(Theme.hosts.count))]
     }
 
     func kinds(of s: Session) -> Set<SessionKind> {
