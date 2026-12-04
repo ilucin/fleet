@@ -1059,7 +1059,8 @@ enum VerandaCmd {
         json: bool,
     },
     /// Post a poll in this session's room: every guest rates each option 1–5 stars. Also
-    /// `poll results [<id>]` (the standings) and `poll close <id>` (its results come back)
+    /// `poll results [<id>]` (the standings), `poll close <id>` (its results come back) and
+    /// `poll vote <id> <stars>…` (the session's own ratings)
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Poll {
         #[command(subcommand)]
@@ -1091,6 +1092,17 @@ enum VerandaPollCmd {
     Close {
         /// The poll's number (#id)
         id: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rate a poll's options as this session (one 0–5 per option, in the poll's order; 0 = no
+    /// rating) and print the standings. Voting again replaces the session's ratings
+    Vote {
+        /// The poll's number (#id)
+        id: u64,
+        /// Stars per option, in the poll's own option order: 1–5, or 0 for no rating
+        #[arg(required = true, value_name = "STARS", value_parser = clap::value_parser!(u8).range(0..=5))]
+        stars: Vec<u8>,
         #[arg(long)]
         json: bool,
     },
@@ -1943,6 +1955,9 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
             } => match cmd {
                 Some(VerandaPollCmd::Results { id, json }) => veranda_cmd::poll_results(id, json)?,
                 Some(VerandaPollCmd::Close { id, json }) => veranda_cmd::poll_close(id, json)?,
+                Some(VerandaPollCmd::Vote { id, stars, json }) => {
+                    veranda_cmd::poll_vote(id, &stars, json)?
+                }
                 None => veranda_cmd::poll(question.as_deref().unwrap_or(""), &options, json)?,
             },
             VerandaCmd::Guard => slack_cmd::guard()?,

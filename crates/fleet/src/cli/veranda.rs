@@ -347,6 +347,21 @@ pub fn poll_close(id: u64, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// `fleet veranda poll vote <id> <stars>…`: rate a poll's options as this session (0 = no rating).
+pub fn poll_vote(id: u64, stars: &[u8], json: bool) -> Result<()> {
+    let mut body = own_body()?;
+    body["id"] = json!(id);
+    body["ratings"] = json!(stars);
+    let (status, v) = request("POST", "/api/veranda/poll-vote", Some(&body))?;
+    ok_or_err(&status, &v)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&v)?);
+    } else {
+        println!("{}", poll_text(&v["poll"]));
+    }
+    Ok(())
+}
+
 /// A poll's standings: best first (by rank), unrated options last.
 fn poll_text(p: &Value) -> String {
     let mut opts = p["options"].as_array().cloned().unwrap_or_default();
@@ -373,6 +388,20 @@ fn poll_text(p: &Value) -> String {
             ),
             _ => format!("\n  -  {text} — no ratings"),
         });
+    }
+    // Agent sessions' votes, per option in the poll's own order (- = no rating).
+    for a in p["agents"].as_array().into_iter().flatten() {
+        let ratings: Vec<String> = a["ratings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| r.as_u64().map_or("-".into(), |n| format!("{n}★")))
+            .collect();
+        out.push_str(&format!(
+            "\n  agent {} rated (in poll order): {}",
+            a["name"].as_str().unwrap_or("?"),
+            ratings.join(" ")
+        ));
     }
     out
 }
@@ -511,6 +540,15 @@ mod tests {
         assert_eq!(
             poll_text(&poll),
             "poll #3 (closed, 2 voted): Ime?\n  1. Košara — 4.5★ (2 ratings)\n  2. Kesa — 3.0★ (1 rating)\n  -  Cekarica — no ratings"
+        );
+        let voted = json!({ "id": 4, "status": "open", "voters": 1, "question": "Ime?", "options": [
+            { "text": "Kesa", "average": 2.0, "count": 1, "rank": 1 },
+            { "text": "Košara", "average": null, "count": 0, "rank": 2 },
+        ], "agents": [{ "name": "kosara-agent", "ratings": [2, null] }] });
+        assert!(
+            poll_text(&voted).ends_with("\n  agent kosara-agent rated (in poll order): 2★ -"),
+            "{}",
+            poll_text(&voted)
         );
         let f = json!({ "id": 9, "kind": "guest", "name": "Ana", "text": "", "files": [{ "name": "shot.png", "type": "image/png", "size": 3 }] });
         assert!(

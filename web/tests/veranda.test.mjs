@@ -63,7 +63,7 @@ async function fakeVeranda(t) {
         res.writeHead(200, { 'content-type': f.type === 'text/plain' ? 'text/plain; charset=utf-8' : f.type });
         return res.end(f.bytes);
       }
-      const pm = /^\/bot\/rooms\/([^/]+)\/polls(?:\/(\d+)(\/close)?)?$/.exec(u.pathname);
+      const pm = /^\/bot\/rooms\/([^/]+)\/polls(?:\/(\d+)(\/close|\/vote)?)?$/.exec(u.pathname);
       if (pm) {
         const room = rooms.get(decodeURIComponent(pm[1]));
         if (!room) return send(res, 404, { error: 'no such room' });
@@ -79,6 +79,14 @@ async function fakeVeranda(t) {
         if (!pm[2]) return send(res, 200, { polls: [...polls.values()].reverse() });
         const poll = polls.get(Number(pm[2]));
         if (!poll) return send(res, 404, { error: 'no such poll' });
+        if (pm[3] === '/vote') {
+          if (room.status !== 'open') return send(res, 409, { error: 'the room is closed', code: 'closed' });
+          if (poll.status === 'closed') return send(res, 409, { error: 'the poll is closed', code: 'poll-closed' });
+          if (!Array.isArray(body.ratings) || body.ratings.length !== poll.options.length || body.ratings.some((r) => !Number.isInteger(r) || r < 0 || r > 5)) return send(res, 400, { error: 'ratings: one 0–5 per option' });
+          const name = body.name ?? room.label ?? 'agent';
+          poll.agents = [...(poll.agents ?? []).filter((a) => a.name !== name), { name, ratings: body.ratings.map((r) => r || null) }];
+          return send(res, 200, { poll });
+        }
         if (pm[3]) {
           if (poll.status !== 'closed') {
             poll.status = 'closed';
@@ -831,4 +839,43 @@ test('polls: the session posts one, reads and closes it; guest polls and results
   assert.ok(r.includes('  1. Košara — 4.5★ (2 ratings)\n  2. Kesa — 3.0★ (1 rating)\n  - Cekarica — no ratings'), r);
   const audit = fs.readFileSync(path.join(fx.dir, 'veranda-audit.log'), 'utf8');
   assert.ok(audit.includes('"event":"poll"') && !audit.includes('Košara'), 'no poll text in the audit log');
+});
+
+test('poll vote: the session rates a poll under its posts\' name; bad ratings, unknown and closed polls are refused', async (t) => {
+  const fx = await fixture(t);
+  await fx.bridge.link({ pane: '%5', room: 'demo', minutes: 30 });
+  await fx.bridge.tick(); // intro
+  await fx.bridge.poll({ pane: '%5', question: 'Ime?', options: ['Košara', 'Kesa', 'Cekarica'] });
+  await assert.rejects(fx.bridge.votePoll({ pane: '%6', id: 1, ratings: [5, 3, 0] }), (e) => e.status === 403);
+  await assert.rejects(fx.bridge.votePoll({ pane: '%5', id: 1, ratings: [5, 6, 0] }), /0–5/);
+  await assert.rejects(fx.bridge.votePoll({ pane: '%5', id: 1, ratings: [2.5, 3, 0] }), /0–5/);
+  await assert.rejects(fx.bridge.votePoll({ pane: '%5', id: 'x', ratings: [5, 3, 0] }), /poll number/);
+  await assert.rejects(fx.bridge.votePoll({ pane: '%5', id: 1, ratings: [5, 3] }), (e) => e.status === 400 && /one rating per option/.test(e.message));
+  await assert.rejects(fx.bridge.votePoll({ pane: '%5', id: 9, ratings: [5, 3, 0] }), (e) => e.status === 404 && /no poll #9/.test(e.message));
+
+  const v = await fx.bridge.votePoll({ pane: '%5', id: 1, ratings: [5, 3, 0] });
+  assert.equal(v.ok, true);
+  const req = fx.veranda.requests.findLast((r) => r.path === '/bot/rooms/demo/polls/1/vote');
+  assert.equal(req.method, 'POST');
+  const reply = await fx.bridge.reply({ pane: '%5', text: 'glasao sam' }).then(() => fx.veranda.requests.findLast((r) => r.path === '/bot/rooms/demo/messages' && r.method === 'POST'));
+  // The vote carries the same author name as the session's posts (or none, like them).
+  assert.equal(req.body.name, reply.body.name);
+  assert.ok(req.body.name, 'the session has a name in the fixture');
+  assert.deepEqual(req.body.ratings, [5, 3, 0]);
+  assert.deepEqual(v.poll.agents, [{ name: req.body.name ?? 'agent', ratings: [5, 3, null] }]);
+
+  await fx.bridge.closePoll({ pane: '%5', id: 1 });
+  await assert.rejects(fx.bridge.votePoll({ pane: '%5', id: 1, ratings: [1, 1, 1] }), (e) => e.status === 409 && /closed/.test(e.message));
+  const audit = fs.readFileSync(path.join(fx.dir, 'veranda-audit.log'), 'utf8');
+  assert.ok(audit.includes('"event":"poll-vote"'));
+});
+
+test('poll vote: a room closed in Veranda ends the connection', async (t) => {
+  const fx = await fixture(t);
+  await fx.bridge.link({ pane: '%5', room: 'demo', minutes: 30 });
+  await fx.bridge.tick();
+  await fx.bridge.poll({ pane: '%5', question: 'Ime?', options: ['A', 'B'] });
+  fx.veranda.rooms.get('demo').status = 'closed';
+  await assert.rejects(fx.bridge.votePoll({ pane: '%5', id: 1, ratings: [4, 0] }), (e) => e.status === 410);
+  assert.equal((await fx.bridge.list()).links.length, 0);
 });

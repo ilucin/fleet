@@ -218,6 +218,7 @@ there is typed into it, and it answers there. Without the section, nothing runs,
 | `fleet veranda poll "<question>" <option>… [--json]` | post a poll in this session's room (2–12 options): each guest rates every option 1–5 stars in Veranda and sees the averages live. A guest's poll, and every poll's results when it closes, reach the session as a note; the connected session only |
 | `fleet veranda poll results [<id>] [--json]` | the standings — each option's average ★, ratings and rank, how many voted — of one poll, or of every poll in the room since the connection started |
 | `fleet veranda poll close <id> [--json]` | close a poll of this session's room and print its results |
+| `fleet veranda poll vote <id> <stars>… [--json]` | rate a poll's options as this session, like a guest does: one number per option in the poll's own order, 1–5 stars or 0 for no rating (clears it); voting again replaces the session's ratings. The vote carries the name the session's posts show; prints the updated standings. Refused once the poll is closed |
 | `fleet veranda guard` | the same hook as `fleet slack guard`, which also covers Veranda connections when the config has a `veranda` section: AskUserQuestion is denied in a connected session and it is told to ask in the room |
 
 How it works: one host's web server runs the bridge (`veranda.host`), a client of Veranda's bot

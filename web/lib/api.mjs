@@ -181,9 +181,9 @@ const HARNESS_IDS = ['claude', 'codex', 'pi'];
 const DEFAULT_EFFORTS = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], codex: ['minimal', 'low', 'medium', 'high', 'xhigh'], pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] };
 const SLACK_LINK_ACTION_ROUTE = /^\/api\/slack\/links\/([^/]+)\/(unlink|relink|keep)$/;
 /** Veranda links (opt-in): POST /api/veranda/<action>. */
-const VERANDA_ACTIONS = new Set(['link', 'unlink', 'extend', 'keep', 'reply', 'history', 'poll', 'polls', 'poll-close']);
+const VERANDA_ACTIONS = new Set(['link', 'unlink', 'extend', 'keep', 'reply', 'history', 'poll', 'polls', 'poll-close', 'poll-vote']);
 /** The actions a session runs from its own pane: the caller's host is this server's, unless proxied. */
-const VERANDA_FROM_PANE = new Set(['reply', 'history', 'poll', 'polls', 'poll-close']);
+const VERANDA_FROM_PANE = new Set(['reply', 'history', 'poll', 'polls', 'poll-close', 'poll-vote']);
 const GITHUB_UNLINK_ROUTE = /^\/api\/github\/links\/([^/]+)\/(unlink|keep)$/;
 const PRODUCTIVE_UNLINK_ROUTE = /^\/api\/productive\/links\/([^/]+)\/(unlink|keep)$/;
 /** `fleet slack history | thread | file`: the linked session reads its conversation (read-only). */
@@ -1249,6 +1249,7 @@ export function createApi({
       }
       if (action === 'keep') return { status: 200, body: await veranda.setKeep(body) };
       if (action === 'poll-close') return { status: 200, body: await veranda.closePoll(body) };
+      if (action === 'poll-vote') return { status: 200, body: await veranda.votePoll(body) };
       return { status: 200, body: await veranda[action](body) };
     } catch (err) {
       if (err instanceof VerandaError) throw new HttpError(err.message, err.status);

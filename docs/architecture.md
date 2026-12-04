@@ -597,6 +597,7 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 | POST | `/api/veranda/poll` | `{ pane \| session, question (≤ 300), options: string[] (2–12, ≤ 100 each, distinct) }` → `{ ok, link, room, poll: VerandaPoll }`: the calling session's own connection only (403 otherwise; 410 once ended). VerandaPoll = `{ id, question, options: [{ text, average \| null, count, rank }], voters, status (open\|closed), by (a guest's name \| null: the session) }` |
 | POST | `/api/veranda/polls` | `{ pane \| session, id? }` → `{ link, room, polls: [VerandaPoll] }`: one poll, or the room's polls since the connection started (newest first) |
 | POST | `/api/veranda/poll-close` | `{ pane \| session, id }` → `{ ok, link, room, poll: VerandaPoll }` (idempotent) |
+| POST | `/api/veranda/poll-vote` | `{ pane \| session, id, ratings: number[] (one per option, whole stars 0–5, 0 = no rating) }` → `{ ok, link, room, poll: VerandaPoll }`: the session's own vote, under its posts' name. 400 bad ratings (Veranda checks the count), 404 no such poll, 409 poll closed, 410 room closed (the link ends). VerandaPoll also has `agents: [{ name, ratings: (1–5 \| null)[] }]` (agent sessions that voted; `voters` counts them too) |
 | POST | `/api/inbox/refresh` | Scan now: start a Slack + mail scan (also outside work hours; its brief skips the `briefMinutes` wait) and re-read every other source; answers the GET shape |
 | POST | `/api/inbox/dismiss` | `{ id }` → the item is done: off the list until its source drops it — a Slack / mail item, a session or a PR mention comes back on newer activity; answers the GET shape (404: no such item) |
 | PUT | `/api/inbox/settings` | `{ scanMinutes?, workHours?, workDays?, model?, briefModel?, briefMinutes?, comms?, language?, scanRules?, slackMinutes?, slackModel?, slackRules? }` (15–1440 min; `[from, to)` hours; weekdays 0–6; model ids; brief 5–1440 min; `scanRules` `null`/`""` = default, ≤ 8000 chars) → `fleet config set inbox.<key>` on the inbox host, live at once; answers the GET shape, whose `settings` carries the three |
@@ -1368,12 +1369,14 @@ as a bot client (`web/lib/veranda.mjs`, [CLI](cli.md#veranda-connections), Detai
   session's room (`POST /bot/rooms/:name/polls`); each guest rates every option 1–5 stars in Veranda.
   `fleet veranda poll results [<id>]` reads the standings (`GET …/polls[/<id>]`, totals only; without
   an id the room's polls since the connection started), `fleet veranda poll close <id>` closes one
-  (`POST …/polls/<id>/close`). The bridge reads the room without a kind filter: a guest's poll is a guest
+  (`POST …/polls/<id>/close`), `fleet veranda poll vote <id> <stars>…` rates its options as the session
+  (`POST …/polls/<id>/vote` with `ratings`, 0 clearing one, and `name` = the session's name as on its
+  posts; Veranda lists agent votes in the poll's `agents`). The bridge reads the room without a kind filter: a guest's poll is a guest
   message with `poll` and arrives as `• <name> started poll #<id>` (question quoted, options as
   `  1. …`); Veranda's `poll-closed` notice carries the final poll and arrives as `• poll #<id> closed —
   results` (by rank, average ★ and count). Question and options are guest text: sanitised and never
   at the start of a line. Older Verandas have no polls (the commands answer 404 from Veranda). The
-  audit log has `poll` (option count) and `poll-close` events.
+  audit log has `poll` (option count), `poll-close` and `poll-vote` events.
 - **One bridge**: the `veranda.host` server; the others proxy `/api/veranda` there once
   (`?local=1`, never chained). A request is stamped with where its caller runs (`callerHost`, and
   `host` for a pane). Sessions on any host can be connected: the bridge lists and types into them
