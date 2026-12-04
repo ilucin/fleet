@@ -11,6 +11,8 @@ struct FleetResponse: Decodable {
 struct FleetHost: Decodable {
     var name: String
     var ok: Bool?
+    /// A shared shed (others' sessions too), as opposed to one of my own machines.
+    var shared: Bool?
     var error: String?
     var sessions: [Session]?
 }
@@ -56,8 +58,6 @@ struct Session: Decodable, Identifiable, Hashable {
 
     var id: String { "\(host)/\(session_id)" }
 
-    /// Started by a bot or an app's embedded panel: kept out of the main list unless it needs you.
-    var isSetAside: Bool { origin != nil || embed != nil }
 
     /// Same order as the web UI (lib/title.ts): chosen name, then generated title, then the id.
     var displayTitle: String {

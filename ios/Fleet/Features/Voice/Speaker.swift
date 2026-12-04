@@ -7,7 +7,23 @@ import Observation
 @MainActor @Observable
 final class Speaker: NSObject, AVAudioPlayerDelegate {
     var isSpeaking = false
-    var rate: Float = 1.0
+    /// Reading speed, remembered on the device (1, 1.25, 1.5 or 2×).
+    var rate: Float = (UserDefaults.standard.object(forKey: "speech.rate") as? Float) ?? 1.0 {
+        didSet {
+            UserDefaults.standard.set(rate, forKey: "speech.rate")
+            player?.rate = rate
+        }
+    }
+    static let rates: [Float] = [1, 1.25, 1.5, 2]
+
+    func cycleRate() {
+        let i = Self.rates.firstIndex(of: rate) ?? 0
+        rate = Self.rates[(i + 1) % Self.rates.count]
+    }
+
+    static func label(_ r: Float) -> String {
+        r == 1 ? "1×" : String(format: "%g×", r)
+    }
 
     private var player: AVAudioPlayer?
     private var queue: [Task<Data?, Never>] = []

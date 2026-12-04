@@ -35,7 +35,7 @@ struct Composer: View {
             if case .failed(let msg) = recorder.phase {
                 Text(msg).font(.caption).foregroundStyle(.red)
             }
-            if voiceMode && draft.isEmpty && recorder.phase != .recording {
+            if voiceMode && draft.isEmpty {
                 bigMic
             } else {
                 HStack(alignment: .bottom, spacing: 8) {
@@ -99,25 +99,50 @@ struct Composer: View {
         .padding(.bottom, 2)
     }
 
-    /// Voice mode: the composer gives way to one big mic.
+    /// Voice mode: the composer gives way to one big mic, flanked by attach / cancel on the left
+    /// and the reading speed / stop reading on the right. It stays this size while recording, so
+    /// nothing moves under the finger (and nothing spills off a zoomed display).
     private var bigMic: some View {
-        VStack(spacing: 8) {
-            micButton(size: 76)
-            Text(hint).font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .overlay(alignment: .leading) { attachMenu }
-        .overlay(alignment: .trailing) {
-            if speaker.isSpeaking {
-                Button { speaker.stop() } label: { Image(systemName: "speaker.slash.fill").font(.title3) }
+        HStack(alignment: .center, spacing: 0) {
+            Group {
+                if recorder.phase == .recording {
+                    Button { recorder.cancel() } label: {
+                        Image(systemName: "xmark.circle.fill").font(.system(size: 28)).foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("Cancel recording")
+                } else {
+                    attachMenu
+                }
             }
+            .frame(width: 56, alignment: .leading)
+
+            VStack(spacing: 6) {
+                micButton(size: 72)
+                Text(hint).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+
+            VStack(spacing: 10) {
+                Button { speaker.cycleRate() } label: {
+                    Text(Speaker.label(speaker.rate))
+                        .font(.footnote.weight(.semibold).monospacedDigit())
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Color(.secondarySystemBackground), in: Capsule())
+                }
+                .accessibilityLabel("Reading speed \(Speaker.label(speaker.rate))")
+                if speaker.isSpeaking {
+                    Button { speaker.stop() } label: { Image(systemName: "speaker.slash.fill").font(.body) }
+                        .accessibilityLabel("Stop reading")
+                }
+            }
+            .frame(width: 56, alignment: .trailing)
         }
     }
 
     private var hint: String {
         switch recorder.phase {
         case .transcribing: "Transcribing…"
-        case .recording: "Listening"
+        case .recording: "Listening · " + Duration.seconds(recorder.elapsed).formatted(.time(pattern: .minuteSecond))
         default: "Tap to talk, or hold"
         }
     }
@@ -253,7 +278,9 @@ struct RecordingStrip: View {
                     Capsule().fill(Color.red.opacity(0.8)).frame(width: 3, height: max(3, CGFloat(v) * 28))
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 30)
+            .frame(maxWidth: .infinity, minHeight: 30, alignment: .trailing)
+            .clipped()
+            .layoutPriority(-1)
             Text(Duration.seconds(elapsed).formatted(.time(pattern: .minuteSecond)))
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }

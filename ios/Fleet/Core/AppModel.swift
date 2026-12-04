@@ -13,9 +13,12 @@ final class AppModel {
     var groups: GroupsResponse?
     var listError: String?
     var lastLoaded: Date?
+    /// `host/session_id` of the sessions linked to each bridge (slack, veranda, github, productive).
+    var connected: [String: Set<String>] = [:]
 
     private var pollTask: Task<Void, Never>?
     private var lastGroupsLoad: Date = .distantPast
+    private var lastBridgesLoad: Date = .distantPast
 
     init() {
         if let s = UserDefaults.standard.string(forKey: "serverURL") { serverURL = URL(string: s) }
@@ -76,6 +79,29 @@ final class AppModel {
             lastGroupsLoad = Date()
             groups = try? await client.groups()
         }
+        if Date().timeIntervalSince(lastBridgesLoad) > 20 {
+            lastBridgesLoad = Date()
+            await loadBridges(client)
+        }
+    }
+
+    static let bridges = ["slack", "veranda", "github", "productive"]
+
+    private func loadBridges(_ client: FleetClient) async {
+        var result: [String: Set<String>] = [:]
+        await withTaskGroup(of: (String, Set<String>).self) { group in
+            for name in Self.bridges {
+                group.addTask {
+                    guard let r = try? await client.bridge(name), r.enabled != false else { return (name, []) }
+                    return (name, Set((r.links ?? []).compactMap { l in
+                        guard let session = l.session, let host = l.host ?? r.host else { return nil }
+                        return "\(host)/\(session)"
+                    }))
+                }
+            }
+            for await (name, keys) in group { result[name] = keys }
+        }
+        connected = result
     }
 
     // MARK: List
@@ -89,13 +115,51 @@ final class AppModel {
 
     func session(id: String) -> Session? { sessions.first { $0.id == id } }
 
+    func hostNames(in scope: HostScope) -> [String] {
+        hosts.filter { scope.contains($0) }.map(\.name)
+    }
+
+    /// The kinds a session belongs to: bots, app panels and the bridges it is linked to.
+    func kinds(of s: Session) -> Set<SessionKind> {
+        var k: Set<SessionKind> = []
+        if s.origin != nil { k.insert(.bots) }
+        if s.embed != nil { k.insert(.apps) }
+        if connected["slack"]?.contains(s.id) == true { k.insert(.slack) }
+        if connected["veranda"]?.contains(s.id) == true { k.insert(.veranda) }
+        if connected["github"]?.contains(s.id) == true { k.insert(.github) }
+        if connected["productive"]?.contains(s.id) == true { k.insert(.productive) }
+        return k
+    }
+
+    /// As the web UI: bot, app and linked sessions stay out of "Sessions" unless they wait on you.
+    func matches(_ s: Session, kind: SessionKind) -> Bool {
+        let k = kinds(of: s)
+        if kind == .sessions { return k.isEmpty || s.state == .waiting }
+        return k.contains(kind)
+    }
+
+    func scoped(_ scope: HostScope, host: String?) -> [Session] {
+        let names = Set(hostNames(in: scope))
+        return sessions.filter { names.contains($0.host) && (host == nil || $0.host == host) }
+    }
+
+    /// Kinds with at least one session in this scope ("Sessions" always).
+    func availableKinds(_ scope: HostScope, host: String?) -> [SessionKind] {
+        let list = scoped(scope, host: host)
+        return SessionKind.allCases.filter { kind in kind == .sessions || list.contains { matches($0, kind: kind) } }
+    }
+
+    func count(_ scope: HostScope, host: String?, kind: SessionKind) -> Int {
+        scoped(scope, host: host).filter { matches($0, kind: kind) }.count
+    }
+
     /// Sections like the web UI's grouped list: the grouping pass's groups when it runs,
     /// else by repo. Inside a section: waiting first, then most recent. Sections with someone
     /// waiting first, then someone busy, then by size.
-    func sections(filter: ListFilter, search: String) -> [SessionSection] {
+    func sections(scope: HostScope, host: String?, kind: SessionKind, search: String) -> [SessionSection] {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
-        let visible = sessions.filter { s in
-            guard filter.matches(s) else { return false }
+        let visible = scoped(scope, host: host).filter { s in
+            guard matches(s, kind: kind) else { return false }
             guard !q.isEmpty else { return true }
             return [s.display_title, s.name, s.gen_title, s.title, s.cwd, s.tmux_session, s.host]
                 .compactMap { $0?.lowercased() }.contains { $0.contains(q) }
@@ -145,26 +209,27 @@ struct SessionSection: Identifiable {
     var busy: Int { sessions.filter { $0.state == .busy }.count }
 }
 
-enum ListFilter: String, CaseIterable, Identifiable {
-    case all, waiting, busy, idle, bots
+/// My own machines vs. the shared sheds (`shared: true` in /api/fleet).
+enum HostScope: String, CaseIterable, Identifiable {
+    case `private`, shared
+    var id: String { rawValue }
+    var label: String { self == .private ? "Private" : "Shared" }
+    func contains(_ h: FleetHost) -> Bool { (h.shared == true) == (self == .shared) }
+}
+
+/// The web UI's set-aside filters: plain sessions, and those bots, apps or a bridge talk to.
+enum SessionKind: String, CaseIterable, Identifiable {
+    case sessions, bots, slack, veranda, github, productive, apps
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .all: "All"
-        case .waiting: "Needs you"
-        case .busy: "Working"
-        case .idle: "Idle"
-        case .bots: "Bots & apps"
-        }
-    }
-    func matches(_ s: Session) -> Bool {
-        if self == .bots { return s.isSetAside }
-        if s.isSetAside && s.state != .waiting { return false }
-        switch self {
-        case .all, .bots: return true
-        case .waiting: return s.state == .waiting
-        case .busy: return s.state == .busy
-        case .idle: return s.state == .idle
+        case .sessions: "Sessions"
+        case .bots: "Bots"
+        case .slack: "Slack"
+        case .veranda: "Veranda"
+        case .github: "GitHub"
+        case .productive: "Productive"
+        case .apps: "Apps"
         }
     }
 }
