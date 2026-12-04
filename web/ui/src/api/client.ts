@@ -1,6 +1,8 @@
 // Typed client for the fleet web HTTP API. Same origin (the server serves this UI);
 // in dev, Vite proxies /api to a running server (see vite.config.ts).
 import type {
+  FeatureId,
+  FeaturesResponse,
   DiffFile,
   AutoNameRun,
   BeadDetail,
@@ -217,6 +219,11 @@ export interface LinkFollowBody {
 export const api = {
   health: (o: Opts = {}) => request<Health>('/api/health', o),
   settings: (o: Opts = {}) => request<Settings>('/api/settings', o),
+  /** This server's optional features (Settings → Features). */
+  features: (o: Opts = {}) => request<FeaturesResponse>('/api/features', o),
+  /** Flip one feature's switch in this server's config; it applies when the server restarts. */
+  setFeature: (id: FeatureId, enabled: boolean, o: Opts = {}) =>
+    request<{ host: string; id: FeatureId; enabled: boolean; running: boolean; restart: boolean }>(`/api/features/${encodeURIComponent(id)}`, { ...o, method: 'POST', body: { enabled } }),
   fleet: (o: Opts = {}) => request<FleetResponse>('/api/fleet', o),
 
   peek: (host: string, id: string, lines = 200, o: Opts = {}) =>

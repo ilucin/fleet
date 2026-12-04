@@ -222,7 +222,7 @@ function NewSessionForm({
   // A remembered hidden pick keeps the hidden ones shown.
   const hiddenShown = !fixed && hostHidden.length > 0 && (showHidden || !!pickedHidden)
 
-  const { models: claudeModels, voice: voiceEnabled } = useSettings()
+  const { models: claudeModels, dictation: voiceEnabled } = useSettings()
   // Every host's harnesses are asked for when the form opens; until this host's answer is in, the
   // Agent and Model rows show placeholders of the same height (the form never changes height).
   const hostNames = hosts.map((h) => h.name).join(' ')

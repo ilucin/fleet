@@ -59,6 +59,7 @@ import { createMemos } from './lib/memos.mjs';
 import { createApi } from './lib/api.mjs';
 import { createHttpServer } from './lib/app.mjs';
 import { createCodeProxy } from './lib/code.mjs';
+import { featureOn } from './lib/features.mjs';
 import { createRequestGuard, listenAddresses, loopbackFor, machineNames } from './lib/guard.mjs';
 import { createAuth, createSecret, MIN_PASSWORD_LENGTH, MIN_TOKEN_LENGTH } from './lib/auth.mjs';
 
@@ -431,7 +432,7 @@ const speechKey = async () => (await ttsKey()) ?? (await transcribeKey());
 const elevenKey = createKeySource({ name: ELEVENLABS_KEY_NAME, run });
 const transcriber = createTranscriber({ getKey: transcribeKey, getElevenKey: elevenKey, keepDir: expandHome(DEFAULT_VOICE_FAILED_DIR), ...config.voice, log });
 // Voice memos: segments transcribed with the same key, titled by `claude -p`.
-const memos = createMemos({ ...config.memos, transcriber, ask: createClaudeAsk({ bin: claudeBin, run }), log });
+const memos = !featureOn(config.features, 'memos') ? null : createMemos({ ...config.memos, transcriber, ask: createClaudeAsk({ bin: claudeBin, run }), log });
 const spawner = createSpawner({
   run,
   tmux: config.tmux,
@@ -449,7 +450,8 @@ const spawner = createSpawner({
   // Subscription fallback (lib/usage.mjs): the CLI decides; off unless config `usage.enabled`.
   place: (q) => (config.usage?.enabled ? cli.usageCheck(q) : Promise.resolve(null)),
 });
-const operator = createOperator({ config, fleet, spawner, backend, log });
+// Switched off (web.features.operator: false): no operator at all.
+const operator = featureOn(config.features, 'operator') ? createOperator({ config, fleet, spawner, backend, log }) : null;
 const killer = createKiller({ run, tmux: config.tmux, closeIterm: (s) => backend.closeIterm(s) });
 const relief = createRelief({
   settings: () => loadMonitor.settings(),
@@ -507,7 +509,7 @@ const relief = createRelief({
     fleet.invalidate?.();
   },
   residents: async () => new Set((await cli.jobs()).filter((j) => j?.on?.slack).map((j) => j.name)),
-  isOperator: (s) => operator.isOperator(s),
+  isOperator: (s) => operator?.isOperator(s) ?? false,
   // Once the host recovers, what it deactivated comes back, one at a time.
   file: path.join(fleetStateDir(process.env), 'relief.json'),
   restoreSession: async (id) => {
@@ -619,7 +621,7 @@ const handleApi = createApi({
   // Beads (bd) issues a session works on: on when this host has `bd`.
   beads: (() => {
     const bdBin = resolveBinary('bd');
-    return path.isAbsolute(bdBin) ? createBeads({ bd: (args, opts) => run(bdBin, args, opts), extractor: briefExtractor, settings: config.beads }) : null;
+    return featureOn(config.features, 'beads') && path.isAbsolute(bdBin) ? createBeads({ bd: (args, opts) => run(bdBin, args, opts), extractor: briefExtractor, settings: config.beads }) : null;
   })(),
   // Settings → Start directories: writes through `fleet config set`, hot-reloads config.spawnDirs.
   spawnDirs: createSpawnDirsEditor({ config, configFile: config.configFile ?? configPath(process.env), cli }),
@@ -722,10 +724,12 @@ servers[0].listen(config.port, addresses[0], () => {
   }
   uploader.start();
   // A running operator keeps its workspace current (its ./api helper names this server's port).
-  operator.prepare().catch((err) => logError(err, 'operator workspace'));
-  operator.start();
-  if (config.operator.clearIdleMinutes) log(`[fleet-web] operator: /clear after ${config.operator.clearIdleMinutes}m idle`);
-  log(`[fleet-web] memos ${config.memos.dir} (audio ${config.memos.audioDir})`);
+  if (operator) {
+    operator.prepare().catch((err) => logError(err, 'operator workspace'));
+    operator.start();
+  }
+  if (operator && config.operator.clearIdleMinutes) log(`[fleet-web] operator: /clear after ${config.operator.clearIdleMinutes}m idle`);
+  if (memos) log(`[fleet-web] memos ${config.memos.dir} (audio ${config.memos.audioDir})`);
   log(`[fleet-web] uploads ${config.uploads.dir} (max ${config.uploads.maxMB} MB, kept ${config.uploads.retentionDays || '∞'} days)`);
   if (grouper) {
     grouper.start();
@@ -864,7 +868,7 @@ function shutdown(signal) {
   github?.stop();
   productive?.stop();
   stacks.stop();
-  operator.stop();
+  operator?.stop();
   archTalks.closeAll();
   uploader.stop();
   handleApi.stop();

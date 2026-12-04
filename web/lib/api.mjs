@@ -2,6 +2,7 @@
 // static UI; tests mount it on an ephemeral port with fake dependencies.
 // Endpoint reference: ARCHITECTURE.md → "HTTP API".
 import { createHash } from 'node:crypto';
+import { FEATURE_IDS, featureOn, featuresView } from './features.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -1487,6 +1488,46 @@ export function createApi({
     }
   }
 
+  /** The optional features as Settings shows them, with what this server still lacks for each. */
+  async function featuresState() {
+    const stt = Boolean(await transcriber?.enabled());
+    const tts = Boolean(await speaker?.enabled());
+    const sttKey = 'OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY';
+    return featuresView(config.features, {
+      inbox: config.inbox?.host ? [] : ['inbox.host'],
+      operator: [...(tts ? [] : ['OPENAI_TEXT_TO_SPEECH_API_KEY']), ...(stt ? [] : [sttKey])],
+      dictation: stt ? [] : [sttKey],
+      memos: stt ? [] : [sttKey],
+      notes: config.notes ? [] : ['web.notes.root'],
+      focus: config.focus?.host ? [] : ['web.focus.host'],
+      beads: beads ? [] : ['bd on this host'],
+    });
+  }
+
+  /**
+   * GET /api/features: this server's optional features. POST /api/features/<id> { enabled }: flip
+   * a switch (`fleet config set web.features.<id>`); the server reads it when it starts, so the
+   * answer says whether it can restart itself to apply it.
+   */
+  async function handleFeatures(req, url) {
+    const id = url.pathname.slice('/api/features/'.length);
+    if (url.pathname === '/api/features') {
+      if (req.method !== 'GET') throw new HttpError('method not allowed', 405);
+      return { status: 200, body: { host: config.self, features: await featuresState(), restart: !!restartSelf } };
+    }
+    if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
+    if (!FEATURE_IDS.includes(id)) throw new HttpError(`unknown feature: ${id}`, 404);
+    const body = await readJsonBody(req);
+    if (typeof body?.enabled !== 'boolean') throw new HttpError('enabled must be true or false', 400);
+    if (typeof cli?.configSet !== 'function') throw new HttpError('config writes are not available on this server', 501);
+    try {
+      await cli.configSet({ key: `web.features.${id}`, value: body.enabled, configFile: config.configFile ?? null });
+    } catch (err) {
+      throw new HttpError(`could not save: ${err?.message ?? err}`, 502);
+    }
+    return { status: 200, body: { host: config.self, id, enabled: body.enabled, running: featureOn(config.features, id), restart: !!restartSelf } };
+  }
+
   async function handleMemos(req, url) {
     if (!memos) throw new HttpError('voice memos are not available on this server', 501);
     const method = req.method;
@@ -1543,8 +1584,11 @@ export function createApi({
       };
     }
 
+    if (url.pathname === '/api/features' || url.pathname.startsWith('/api/features/')) return handleFeatures(req, url);
+
     if (url.pathname === '/api/settings') {
       if (req.method !== 'GET') throw new HttpError('method not allowed', 405);
+      const features = await featuresState();
       return {
         status: 200,
         body: {
@@ -1555,6 +1599,8 @@ export function createApi({
           models: config.models ?? DEFAULT_MODELS,
           uploads: { maxMB: config.uploads?.maxMB ?? null },
           transcribe: { enabled: Boolean(await transcriber?.enabled()) },
+          // The optional features (lib/features.mjs): what each needs, which are active here.
+          features,
           speak: { enabled: Boolean(await speaker?.enabled()), voice: speaker?.voice ?? null },
           memos: { enabled: Boolean(memos && (await transcriber?.enabled())) },
           operator: { enabled: Boolean(operator), hosts: config.operator?.hosts ?? [config.self] },

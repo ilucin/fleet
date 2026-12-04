@@ -4,6 +4,7 @@
 // Shape (v1) — see config.example.json and ARCHITECTURE.md:
 //   { version, self, defaultHost, hosts: { name: { ssh, web, editorSsh } },
 //     web: { port, bind, dir, ui, editor, editorSsh, quickReplies, models: [ { id, label } ],
+//            features: { inbox, operator, code, dictation, memos, notes, focus, beads },  (switches; absent = on)
 //            autoName: { enabled, intervalMinutes },
 //            grouping: { enabled, intervalMinutes }, uploads: { dir, maxMB, retentionDays },
 //            memos: { dir, audioDir, model, vocabulary },
@@ -30,6 +31,7 @@ import path from 'node:path';
 
 import { DEFAULT_EDITOR, EDITORS } from './editor.mjs';
 import { loadSettings } from './load.mjs';
+import { featureOn, featureSwitches } from './features.mjs';
 
 export const DEFAULT_PORT = 7777;
 export const DEFAULT_SELF = 'local';
@@ -623,6 +625,9 @@ export function normalizeConfig(
 
   const web = raw.web == null ? {} : raw.web;
   if (!isObject(web)) throw new Error('config.web must be an object');
+  // web.features: the optional features' switches (lib/features.mjs); a feature switched off is
+  // normalized below as if it were not configured.
+  const features = featureSwitches(web.features);
 
   let port = DEFAULT_PORT;
   if (web.port != null) port = parsePort(web.port, 'config.web.port');
@@ -677,7 +682,7 @@ export function normalizeConfig(
   if (web.code !== undefined && web.code !== null && web.code !== false && web.code !== true && !isObject(web.code)) throw new Error('config.web.code must be true, false or { cli }');
   const codeCli = isObject(web.code) && typeof web.code.cli === 'string' && web.code.cli.trim() ? expandHome(web.code.cli.trim(), home) : null;
   const code = {
-    enabled: web.code !== false && web.code !== null && !(isObject(web.code) && web.code.enabled === false),
+    enabled: featureOn(features, 'code') && web.code !== false && web.code !== null && !(isObject(web.code) && web.code.enabled === false),
     cli: codeCli,
     socketDir: path.join(env.TMPDIR && env.TMPDIR.length < 60 ? env.TMPDIR : '/tmp', `fleet-code-${safeUid()}`),
   };
@@ -808,6 +813,10 @@ export function normalizeConfig(
   if (ib.comms != null) inbox.comms = ib.comms;
   inbox.enabled = inbox.host != null && inbox.host === self.trim();
   if (env.FLEET_WEB_INBOX != null && env.FLEET_WEB_INBOX !== '' && /^(0|false|off|no)$/i.test(env.FLEET_WEB_INBOX)) inbox.enabled = false;
+  if (!featureOn(features, 'inbox')) {
+    inbox.enabled = false;
+    inbox.host = null;
+  }
 
   // slack: Slack links (lib/slack.mjs). One host runs the bridge (`slack.host`); the others proxy
   // /api/slack there. `owner` is your Slack user id (your messages there are marked as the owner's);
@@ -961,6 +970,7 @@ export function normalizeConfig(
       exclude: (wn.exclude ?? []).map((e) => e.trim().replace(/^\/+|\/+$/g, '')),
     };
   }
+  if (!featureOn(features, 'notes')) notes = null;
 
   // web.memos: voice memos (lib/memos.mjs) — transcripts as markdown in `dir` (a notes folder,
   // say), segment audio in `audioDir`; `model` names their titles.
@@ -1063,7 +1073,7 @@ export function normalizeConfig(
   const wfo = web.focus == null ? {} : web.focus;
   if (!isObject(wfo)) throw new Error('config.web.focus must be an object { host }');
   if (wfo.host != null && (typeof wfo.host !== 'string' || !wfo.host.trim())) throw new Error('config.web.focus.host must be a host name');
-  const focus = { host: wfo.host?.trim() || null };
+  const focus = { host: (featureOn(features, 'focus') && wfo.host?.trim()) || null };
 
   // web.relay: a filtered CONNECT proxy for peers on another network (lib/relay.mjs); null = none.
   const relay = relayConfig(web.relay);
@@ -1075,6 +1085,7 @@ export function normalizeConfig(
   const restore = { onBoot: rs.onBoot === true, markerFile: path.join(fleetStateDir(env, home), 'web-restored-boot') };
 
   return {
+    features,
     self: self.trim(),
     port,
     bind,

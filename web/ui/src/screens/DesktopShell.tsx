@@ -347,9 +347,11 @@ export function DesktopShell() {
         navigate(notesOpen ? '/' : notesHref())
         return true
       case 'operator':
+        if (!settings.operator && !operatorOpen) return false
         navigate(operatorOpen ? '/' : '/operator')
         return true
       case 'memos':
+        if (!settings.memos && !memosOpen) return false
         navigate(memosOpen ? '/' : '/memos')
         return true
       case 'prs':
@@ -359,6 +361,7 @@ export function DesktopShell() {
         navigate(tasksOpen ? '/' : '/tasks')
         return true
       case 'inbox':
+        if (!settings.inbox && !inboxOpen) return false
         navigate(inboxOpen ? '/' : '/inbox')
         return true
       case 'jobs':
@@ -513,13 +516,17 @@ export function DesktopShell() {
                       keywords: ['diff', 'review', 'changes', 'files', 'git', 'pr'],
                       run: () => navigate(reviewHref(selected.host, selected.id)),
                     },
-                    {
-                      id: 'code',
-                      label: 'Code (VS Code in Fleet)',
-                      icon: <CodeXmlIcon />,
-                      keywords: ['vscode', 'code', 'editor', 'files', 'browse', 'worktree'],
-                      run: () => navigate(codeHref(selected.host, selected.id)),
-                    },
+                    ...(settings.code
+                      ? [
+                          {
+                            id: 'code',
+                            label: 'Code (VS Code in Fleet, beta)',
+                            icon: <CodeXmlIcon />,
+                            keywords: ['vscode', 'code', 'editor', 'files', 'browse', 'worktree'],
+                            run: () => navigate(codeHref(selected.host, selected.id)),
+                          },
+                        ]
+                      : []),
                   ]
                 : []),
             ]
@@ -582,14 +589,18 @@ export function DesktopShell() {
         ...(notesHosts.length
           ? [{ id: 'notes', label: 'Notes…', icon: <NotebookTextIcon />, shortcut: shortcutHint('notes'), keywords: ['notes', 'markdown', 'knowledge', 'wiki', 'search'], run: () => navigate(notesHref()) }]
           : []),
-        {
-          id: 'inbox',
-          label: 'Inbox…',
-          icon: <InboxIcon />,
-          shortcut: shortcutHint('inbox'),
-          keywords: ['inbox', 'todo', 'to do', 'brief', 'quick wins', 'waiting', 'slack', 'email', 'today'],
-          run: () => navigate('/inbox'),
-        },
+        ...(settings.inbox
+          ? [
+              {
+                id: 'inbox',
+                label: 'Inbox… (beta)',
+                icon: <InboxIcon />,
+                shortcut: shortcutHint('inbox'),
+                keywords: ['inbox', 'todo', 'to do', 'brief', 'quick wins', 'waiting', 'slack', 'email', 'today'],
+                run: () => navigate('/inbox'),
+              },
+            ]
+          : []),
         {
           id: 'prs',
           label: 'Pull requests…',

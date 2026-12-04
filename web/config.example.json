@@ -24,6 +24,7 @@
     "uploads": { "dir": "~/.local/share/fleet/uploads", "maxMB": 100, "retentionDays": 14 },
     "files": { "roots": [] },
     "memos": { "dir": "~/Code/notes/memos", "audioDir": "~/.local/share/fleet/memo-audio", "model": "haiku", "vocabulary": ["Claude", "fleet", "PR"] },
+    "features": { "inbox": false, "operator": false },
     "notes": { "root": "~/Code/notes", "name": "Notes", "searchCmd": null, "exclude": ["drafts"] }
   },
   "grouping": { "enabled": true, "model": "haiku", "host": "workstation" },

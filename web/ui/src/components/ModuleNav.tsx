@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { useLocation } from 'wouter'
 import { AudioLinesIcon, InboxIcon, BotIcon, Link2Icon, CircleDotIcon, GaugeIcon, GitPullRequestIcon, BoxesIcon, NotebookPenIcon, SquareCheckBigIcon, NotebookTextIcon, Settings2Icon } from 'lucide-react'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { useFleet } from '@/hooks/useFleet'
@@ -23,12 +24,15 @@ export interface Module {
   hint?: ShortcutAction
   /** `work`: the modules you work in; `utility`: the helper screens (usage, settings). */
   group: 'work' | 'utility'
+  /** An experimental optional feature (Settings → Features): marked Beta wherever it is listed. */
+  beta?: boolean
 }
 
 /**
  * The app's modules — the screens and panels next to the session list — in one order, for every
  * place that lists them: the desktop sidebar's module row, the collapsed rail, the mobile ⋯ menu.
- * Modules this server doesn't offer (no notes, no operator) are left out.
+ * Modules this server doesn't offer (no notes, an optional feature switched off or missing what it
+ * needs — Settings → Features) are left out.
  */
 function useModules(): Module[] {
   const notesHosts = useNotesHosts()
@@ -36,8 +40,8 @@ function useModules(): Module[] {
   const hasArch = (fleet?.hosts ?? []).some((h) => h.architectures?.length)
   const settings = useSettings()
   const all: (Module | null)[] = [
-    { id: 'inbox', label: 'Inbox', icon: <InboxIcon />, href: '#/inbox', hint: 'inbox', group: 'work' },
-    settings.operator ? { id: 'operator', label: 'Operator', icon: <AudioLinesIcon />, href: '#/operator', hint: 'operator', group: 'work' } : null,
+    settings.inbox ? { id: 'inbox', label: 'Inbox', icon: <InboxIcon />, href: '#/inbox', hint: 'inbox', group: 'work', beta: true } : null,
+    settings.operator ? { id: 'operator', label: 'Operator', icon: <AudioLinesIcon />, href: '#/operator', hint: 'operator', group: 'work', beta: true } : null,
     { id: 'prs', label: 'Pull requests', icon: <GitPullRequestIcon />, href: '#/prs', hint: 'prs', group: 'work' },
     { id: 'tasks', label: 'Tasks', icon: <SquareCheckBigIcon />, href: '#/tasks', hint: 'tasks', group: 'work' },
     settings.memos ? { id: 'memos', label: 'Voice memos', icon: <CircleDotIcon />, href: '#/memos', hint: 'memos', group: 'work' } : null,
@@ -70,7 +74,8 @@ export function ModuleButtons({
   return (
     <>
       {modules.map((m) => {
-        const title = m.hint ? withHint(m.label, m.hint) : m.label
+        const label = m.beta ? `${m.label} (beta)` : m.label
+        const title = m.hint ? withHint(label, m.hint) : label
         const path = m.href?.slice(1)
         const active = !!path && (location === path || location.startsWith(`${path}/`))
         const cls = cn('text-dimmer hover:text-foreground', className, active && 'bg-accent text-accent-foreground')
@@ -90,6 +95,15 @@ export function ModuleButtons({
   )
 }
 
+/** The Beta mark of an experimental optional feature (nav menus, the palette, Settings → Features). */
+export function BetaBadge({ className }: { className?: string }) {
+  return (
+    <Badge variant="outline" className={cn('h-4 px-1.5 text-[0.625rem] font-semibold tracking-wide text-dimmer uppercase', className)}>
+      Beta
+    </Badge>
+  )
+}
+
 /** Finger-sized rows for the mobile ⋯ menu. */
 export const MENU_ITEM = 'min-h-11 gap-3 px-3 text-[0.9375rem] [&_svg:not([class*=size-])]:size-5'
 
@@ -104,12 +118,14 @@ export function ModuleMenuItems({ exclude = [], group }: { exclude?: ModuleId[];
             <a href={m.href}>
               {m.icon}
               {m.label}
+              {m.beta ? <BetaBadge className="ml-auto" /> : null}
             </a>
           </DropdownMenuItem>
         ) : (
           <DropdownMenuItem key={m.id} onSelect={m.run} className={MENU_ITEM}>
             {m.icon}
             {m.label}
+            {m.beta ? <BetaBadge className="ml-auto" /> : null}
           </DropdownMenuItem>
         ),
       )}

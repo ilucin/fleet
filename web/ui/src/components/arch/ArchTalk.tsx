@@ -34,7 +34,7 @@ export function ArchTalk({ talk, name, onClose, className }: { talk: Talk; name:
   const [text, setText] = useState('')
   const [readAloud, setReadAloud] = useState(false)
   const speech = useSpeechPlayer()
-  const { voice: voiceEnabled } = useSettings()
+  const { dictation: voiceEnabled } = useSettings()
   const list = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const busy = status === 'busy'

@@ -18,6 +18,7 @@ import {
   MonitorIcon,
   MoonIcon,
   PaletteIcon,
+  PuzzleIcon,
   SunIcon,
   XIcon,
 } from 'lucide-react'
@@ -25,6 +26,7 @@ import { useLocation, useRoute } from 'wouter'
 
 import { api } from '@/api/client'
 import type { InboxSettings, InboxUsage, InboxUsageSpan, InboxUsageTotals } from '@/api/types'
+import { FeaturesEditor } from '@/components/FeaturesEditor'
 import { ModelsEditor } from '@/components/ModelsEditor'
 import { ReposEditor } from '@/components/ReposEditor'
 import { ArchitecturesEditor } from '@/components/ArchitecturesEditor'
@@ -54,11 +56,12 @@ import { cn } from '@/lib/utils'
 const segItem =
   'h-9 flex-1 gap-1.5 rounded-md px-3 text-[0.8125rem] text-muted-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-sm dark:data-[state=on]:bg-accent'
 
-type SectionId = 'general' | 'models' | 'start-dirs' | 'repos' | 'architectures' | 'stacks' | 'inbox' | 'slack' | 'load' | 'usage' | 'status'
+type SectionId = 'general' | 'features' | 'models' | 'start-dirs' | 'repos' | 'architectures' | 'stacks' | 'inbox' | 'slack' | 'load' | 'usage' | 'status'
 
 /** Settings' sub-pages, in nav order: `#/settings/<id>`. */
 const SECTIONS: { id: SectionId; label: string; hint: string; icon: ReactNode }[] = [
   { id: 'general', label: 'General', hint: 'Text size, theme, chat — this browser', icon: <PaletteIcon /> },
+  { id: 'features', label: 'Features', hint: 'Optional features: what each is for, on or off, what it needs', icon: <PuzzleIcon /> },
   { id: 'models', label: 'Models', hint: 'Default model and effort per harness', icon: <BotIcon /> },
   { id: 'start-dirs', label: 'Start directories', hint: 'Where new sessions can start', icon: <FolderOpenIcon /> },
   { id: 'repos', label: 'Git repos', hint: 'Repos fleet keeps in sync', icon: <GitBranchIcon /> },
@@ -175,6 +178,12 @@ function SectionBody({ id }: { id: SectionId }) {
   switch (id) {
     case 'general':
       return <GeneralSettings />
+    case 'features':
+      return (
+        <Section title="Features">
+          <FeaturesEditor />
+        </Section>
+      )
     case 'models':
       return (
         <Section title="Default model & effort">

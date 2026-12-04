@@ -37,3 +37,4 @@ import './harness-defaults.test.mjs';
 import './code.test.mjs';
 import './agent-talk.test.mjs';
 import './arch-talk.test.mjs';
+import './features.test.mjs';

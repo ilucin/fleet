@@ -649,6 +649,35 @@ export interface Settings {
   speak?: { enabled: boolean; voice?: string | null }
   /** The voice operator (GET/POST /api/operator) is available on this server (older servers: absent). */
   operator?: { enabled: boolean; hosts?: string[] }
+  /** The optional features (GET /api/features) on this server (older servers: absent). */
+  features?: Feature[]
+}
+
+/** One optional feature (Settings → Features): its switch, what it needs, whether it runs here. */
+export interface Feature {
+  id: FeatureId
+  label: string
+  summary: string
+  /** What it needs, as you'd set it up. */
+  requires: string[]
+  beta: boolean
+  /** Switched on (`web.features.<id>`, absent = on). */
+  enabled: boolean
+  /** Its requirements are met on this server. */
+  ready: boolean
+  /** enabled && ready: the feature runs. */
+  active: boolean
+  /** The requirements this server still lacks. */
+  missing: string[]
+}
+
+export type FeatureId = 'inbox' | 'operator' | 'code' | 'dictation' | 'memos' | 'notes' | 'focus' | 'beads'
+
+/** GET /api/features. `restart`: the server can restart itself to apply a switch. */
+export interface FeaturesResponse {
+  host: string
+  features: Feature[]
+  restart: boolean
 }
 
 /** GET/POST /api/operator — this server's operator session (null until it shows in the fleet). */

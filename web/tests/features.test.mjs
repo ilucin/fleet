@@ -1,0 +1,110 @@
+// Optional features (lib/features.mjs): the `web.features` switches, how a switched-off feature
+// is normalized away, and GET / POST /api/features. The CLI is a fake object.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createApi } from '../lib/api.mjs';
+import { createHttpServer } from '../lib/app.mjs';
+import { createFleet } from '../lib/fleet.mjs';
+import { normalizeConfig } from '../lib/config.mjs';
+import { FEATURE_IDS, featureSwitches, featuresView } from '../lib/features.mjs';
+
+function listen(server) {
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
+}
+
+async function call(url, method = 'GET', body) {
+  const res = await fetch(url, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  return { status: res.status, body: await res.json() };
+}
+
+test('featureSwitches: booleans per known id; anything else is a config error', () => {
+  assert.deepEqual(featureSwitches(undefined), {});
+  assert.deepEqual(featureSwitches({ inbox: false, code: true }), { inbox: false, code: true });
+  assert.throws(() => featureSwitches([]), /must be an object/);
+  assert.throws(() => featureSwitches({ nope: true }), /unknown feature/);
+  assert.throws(() => featureSwitches({ inbox: 'no' }), /must be true or false/);
+});
+
+test('featuresView: absent = on; active = on and nothing missing; beta marked', () => {
+  const view = featuresView({ notes: false }, { inbox: ['inbox.host'] });
+  assert.deepEqual(view.map((f) => f.id), FEATURE_IDS);
+  const by = Object.fromEntries(view.map((f) => [f.id, f]));
+  assert.deepEqual([by.inbox.enabled, by.inbox.ready, by.inbox.active, by.inbox.missing], [true, false, false, ['inbox.host']]);
+  assert.deepEqual([by.notes.enabled, by.notes.active], [false, false]);
+  assert.deepEqual([by.code.enabled, by.code.active], [true, true]);
+  assert.equal(by.inbox.beta, true);
+  assert.equal(by.operator.beta, true);
+  assert.equal(by.code.beta, true);
+  assert.equal(by.notes.beta, false);
+});
+
+test('a switched-off feature is normalized as if it were not configured', () => {
+  const raw = {
+    self: 'laptop',
+    inbox: { host: 'laptop' },
+    web: { notes: { root: '/notes' }, focus: { host: 'laptop' } },
+  };
+  const on = normalizeConfig(raw, { env: {}, home: '/home/tester' });
+  assert.equal(on.inbox.enabled, true);
+  assert.equal(on.notes.root, '/notes');
+  assert.equal(on.focus.host, 'laptop');
+  assert.equal(on.code.enabled, true);
+
+  const off = normalizeConfig({ ...raw, web: { ...raw.web, features: { inbox: false, notes: false, focus: false, code: false } } }, { env: {}, home: '/home/tester' });
+  assert.deepEqual(off.features, { inbox: false, notes: false, focus: false, code: false });
+  assert.equal(off.inbox.enabled, false);
+  assert.equal(off.inbox.host, null);
+  assert.equal(off.notes, null);
+  assert.equal(off.focus.host, null);
+  assert.equal(off.code.enabled, false);
+});
+
+async function startApi(t, raw, deps = {}) {
+  const config = normalizeConfig({ self: 'laptop', ...raw }, { env: {}, home: '/home/tester' });
+  const sets = [];
+  const cli = {
+    list: async () => [],
+    configSet: async ({ key, value }) => {
+      sets.push([key, value]);
+    },
+  };
+  const api = createApi({ config, cli, fleet: createFleet({ cli, self: 'laptop' }), backend: {}, transcripts: {}, spawner: {}, fleetRefreshMs: 60_000, ...deps });
+  t.after(() => api.stop());
+  const server = createHttpServer({ handleApi: (req, url) => api(req, url), uiDir: null });
+  const url = await listen(server);
+  t.after(() => server.close());
+  return { url, sets };
+}
+
+test('GET /api/features: what each feature lacks on this server; /api/settings carries the same list', async (t) => {
+  const transcriber = { enabled: async () => true };
+  const speaker = { enabled: async () => false };
+  const { url } = await startApi(t, { web: { features: { focus: false } } }, { transcriber, speaker });
+  const r = await call(`${url}/api/features`);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.host, 'laptop');
+  assert.equal(r.body.restart, false);
+  const by = Object.fromEntries(r.body.features.map((f) => [f.id, f]));
+  assert.deepEqual(by.inbox.missing, ['inbox.host']);
+  assert.deepEqual(by.operator.missing, ['OPENAI_TEXT_TO_SPEECH_API_KEY'], 'speech-to-text is there, the voice is not');
+  assert.equal(by.dictation.active, true);
+  assert.equal(by.focus.enabled, false);
+  assert.equal(by.beads.active, false);
+
+  const s = await call(`${url}/api/settings`);
+  assert.deepEqual(s.body.features, r.body.features);
+});
+
+test('POST /api/features/<id> writes the switch through the CLI; bad input is refused', async (t) => {
+  const { url, sets } = await startApi(t, {});
+  const r = await call(`${url}/api/features/inbox`, 'POST', { enabled: false });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { host: 'laptop', id: 'inbox', enabled: false, running: true, restart: false });
+  assert.deepEqual(sets, [['web.features.inbox', false]]);
+
+  assert.equal((await call(`${url}/api/features/nope`, 'POST', { enabled: true })).status, 404);
+  assert.equal((await call(`${url}/api/features/inbox`, 'POST', { enabled: 'yes' })).status, 400);
+  assert.equal((await call(`${url}/api/features/inbox`)).status, 405);
+  assert.equal(sets.length, 1);
+});

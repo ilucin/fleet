@@ -569,10 +569,10 @@ export function SessionScreen({
     host,
     id,
     session,
-    brief: { host, brief, fileLinks, onReviewRoot: session?.cwd && !embedded ? (root: string) => navigate(reviewHref(host, id, root)) : undefined, onCodeRoot: !embedded ? (root: string) => navigate(codeHref(host, id, root)) : undefined, onReviewPr: !embedded ? (pr) => navigate(prReviewHref(host, pr, { host, id })) : undefined },
+    brief: { host, brief, fileLinks, onReviewRoot: session?.cwd && !embedded ? (root: string) => navigate(reviewHref(host, id, root)) : undefined, onCodeRoot: !embedded && settings.code ? (root: string) => navigate(codeHref(host, id, root)) : undefined, onReviewPr: !embedded ? (pr) => navigate(prReviewHref(host, pr, { host, id })) : undefined },
     onNewFromHere: session ? newFromHere : undefined,
     onReview: session?.cwd && !embedded ? () => navigate(reviewHref(host, id)) : undefined,
-    onCode: !embedded && (brief.brief?.codeUrl || brief.brief?.worktrees?.some((w) => w.codeUrl)) ? () => navigate(codeHref(host, id)) : undefined,
+    onCode: !embedded && settings.code && (brief.brief?.codeUrl || brief.brief?.worktrees?.some((w) => w.codeUrl)) ? () => navigate(codeHref(host, id)) : undefined,
     stack: embedded ? null : stackMenu,
     onSnoozed: pane ? undefined : () => (onBack ? onBack() : navigate('/', { replace: true })),
     onClosed: () => {
@@ -771,7 +771,7 @@ export function SessionScreen({
           voice={voiceRec}
           speech={speech}
           thinking={status === 'busy' || outbox.some((it) => it.state !== 'sent')}
-          canRecord={settings.voice}
+          canRecord={settings.dictation}
           serverVoice={settings.speak}
           autoSpeak={autoSpeak}
           onAutoSpeak={setAutoSpeak}

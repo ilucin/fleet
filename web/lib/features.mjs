@@ -1,0 +1,99 @@
+// Optional features: the parts of Fleet a host can do without, in one registry. Each has a switch
+// (config `web.features.<id>`: true / false; absent = on, the behaviour before the switch existed)
+// and requirements (keys, config, binaries). A feature is active when it is switched on and its
+// requirements are met; Settings → Features lists them all, says what each one is for and what
+// it still needs. The CLI owns the config: a switch is written with `fleet config set` and the web
+// server reads it when it starts (a restart applies it).
+
+/**
+ * The registry, in the order Settings lists it. `requires` is what the feature needs, as the user
+ * would set it up (shown while it is missing); `beta`: still experimental.
+ * @type {{ id: string, label: string, summary: string, requires: string[], beta?: boolean }[]}
+ */
+export const FEATURES = [
+  {
+    id: 'inbox',
+    label: 'Inbox',
+    summary: 'One live to-do list of what waits on you: pull requests, Productive tasks, sessions, Slack and mail, with an AI brief of the day.',
+    requires: ['inbox.host: the machine that scans (fleet config set inbox.host \'"<host>"\')'],
+    beta: true,
+  },
+  {
+    id: 'operator',
+    label: 'Voice operator',
+    summary: 'Talk to the fleet by voice: a Claude session that starts, steers and checks sessions for you and reads its replies aloud.',
+    requires: ['OPENAI_TEXT_TO_SPEECH_API_KEY (spoken replies)', 'OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY (what you say)'],
+    beta: true,
+  },
+  {
+    id: 'code',
+    label: 'VS Code in Fleet',
+    summary: "VS Code's web UI on a session's checkout, beside its chat (code serve-web on the session's host).",
+    requires: ['VS Code (its `code` CLI) on each host that serves it'],
+    beta: true,
+  },
+  {
+    id: 'dictation',
+    label: 'Dictation',
+    summary: 'A microphone in the composer and the new-session prompt: speak, and the transcript is typed in.',
+    requires: ['OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY'],
+  },
+  {
+    id: 'memos',
+    label: 'Voice memos',
+    summary: 'Record a conversation; its transcript is saved with a title as a markdown note.',
+    requires: ['OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY', 'optional: web.memos.dir, the folder the notes go to'],
+  },
+  {
+    id: 'notes',
+    label: 'Notes',
+    summary: 'Browse and search a folder of markdown notes next to your sessions.',
+    requires: ['web.notes.root: the notes folder'],
+  },
+  {
+    id: 'focus',
+    label: 'Focus mode',
+    summary: 'A toggle that runs your focus command (do not disturb, quit distracting apps) on the machine you sit at.',
+    requires: ['web.focus.host: the machine you sit at'],
+  },
+  {
+    id: 'beads',
+    label: 'Beads',
+    summary: 'The beads (bd) issues a session works on, in its details.',
+    requires: ['bd on this host'],
+  },
+];
+
+export const FEATURE_IDS = FEATURES.map((f) => f.id);
+
+/**
+ * `web.features` → { [id]: boolean } (only the ids set). Throws on a non-object, an unknown id or
+ * a non-boolean value, like the rest of the config.
+ */
+export function featureSwitches(raw) {
+  if (raw == null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('config.web.features must be an object { <feature>: true | false }');
+  const out = {};
+  for (const [id, on] of Object.entries(raw)) {
+    if (!FEATURE_IDS.includes(id)) throw new Error(`config.web.features.${id}: unknown feature (known: ${FEATURE_IDS.join(', ')})`);
+    if (typeof on !== 'boolean') throw new Error(`config.web.features.${id} must be true or false`);
+    out[id] = on;
+  }
+  return out;
+}
+
+/** Is the feature switched on? Absent = on. */
+export const featureOn = (switches, id) => switches?.[id] !== false;
+
+/**
+ * The registry as Settings shows it. `missing` = { [id]: string[] }, the requirements this host
+ * still lacks (empty or absent: met).
+ * → [{ id, label, summary, requires, beta, enabled, ready, active, missing }]
+ */
+export function featuresView(switches, missing = {}) {
+  return FEATURES.map((f) => {
+    const lacks = missing[f.id] ?? [];
+    const enabled = featureOn(switches, f.id);
+    return { id: f.id, label: f.label, summary: f.summary, requires: f.requires, beta: f.beta === true, enabled, ready: lacks.length === 0, active: enabled && lacks.length === 0, missing: lacks };
+  });
+}

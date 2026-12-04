@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 
 import { api } from '@/api/client'
-import { DEFAULT_SETTINGS, SettingsContext, type SettingsState } from '@/hooks/useSettings'
+import { DEFAULT_SETTINGS, SettingsContext, featureActive, type SettingsState } from '@/hooks/useSettings'
 import { normalizeModels } from '@/lib/models'
 
 /** Loads /api/settings once; the app renders with defaults until (or if never) it answers. */
@@ -16,16 +16,23 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         const quickReplies = Array.isArray(data?.quickReplies)
           ? data.quickReplies.filter((q) => q && typeof q.text === 'string' && q.text)
           : DEFAULT_SETTINGS.quickReplies
+        const features = Array.isArray(data?.features) ? data.features : undefined
+        const voice = data?.transcribe?.enabled === true
         setSettings({
           self: typeof data?.self === 'string' ? data.self : null,
           hosts: Array.isArray(data?.hosts) ? data.hosts : [],
           quickReplies,
           uploadMaxMB: typeof data?.uploads?.maxMB === 'number' ? data.uploads.maxMB : null,
           models: normalizeModels(data?.models),
-          voice: data?.transcribe?.enabled === true,
+          voice,
+          dictation: voice && featureActive(features, 'dictation', true),
+          features: features ?? [],
           speak: data?.speak?.enabled === true,
-          operator: data?.operator?.enabled === true,
-          memos: data?.memos?.enabled === true,
+          operator: featureActive(features, 'operator', data?.operator?.enabled === true),
+          memos: featureActive(features, 'memos', data?.memos?.enabled === true),
+          // Before the switches, the Inbox was always listed and VS Code always offered.
+          inbox: featureActive(features, 'inbox', true),
+          code: featureActive(features, 'code', true),
           focusHost: typeof data?.focus?.host === 'string' ? data.focus.host : null,
           loaded: true,
         })
