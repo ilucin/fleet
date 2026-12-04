@@ -25,6 +25,7 @@
     "files": { "roots": [] },
     "memos": { "dir": "~/Code/notes/memos", "audioDir": "~/.local/share/fleet/memo-audio", "model": "haiku", "vocabulary": ["Claude", "fleet", "PR"] },
     "features": { "inbox": false, "operator": false },
+    "theme": { "palette": "suite" },
     "focus": { "host": "laptop", "start": "shortcuts run 'Focus On'", "stop": "shortcuts run 'Focus Off'", "minutes": 50 },
     "brain": { "root": "~/Code/notes", "name": "Brain", "searchCmd": null, "exclude": ["drafts"] }
   },

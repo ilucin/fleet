@@ -517,8 +517,8 @@ Session stacks) and the server only shells out to `fleet --local stack … --jso
 
 ## UI (`ui/`, React)
 
-The list and session detail (Chat | Term, composer with quick replies, key chips and autocomplete — `/skill` at the start or mid-sentence in Claude sessions, `@file` for the cwd's `.md` / `.plain` files, `brain:note`; ↑↓, Tab/Enter, Esc), plus a host filter, the notes explorer (`#/notes`), a Settings screen (`#/settings`: text
-size for the whole UI, theme (colour palette: Default / Earth / Dusk, `fleet.palette`), light/dark mode, terminal text,
+The list and session detail (Chat | Term, composer with quick replies, key chips and autocomplete — `/skill` at the start or mid-sentence in Claude sessions, `@file` for the cwd's `.md` / `.plain` files, `brain:note`; ↑↓, Tab/Enter, Esc), plus a host filter, the Brain explorer (`#/brain`), a Settings screen (`#/settings`: text
+size for the whole UI, theme (colour palette, `fleet.palette`; unpicked: the server's `web.theme.palette`, else Suite), light/dark mode, terminal text,
 progress notes, and the fleet's Start directories — `spawnDirs`, saved to every host) and a Details panel (the session brief,
 then session details): same routes (hash routing `#/`, `#/s/<host>/<id>`), same polling (fleet 5s, messages 3s, peek 2s,
 paused while hidden) and the same `fleet.*` localStorage keys (`fleet.snapshot`, `fleet.filter`,

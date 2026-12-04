@@ -1118,6 +1118,15 @@ export function normalizeConfig(
   };
 
   // web.relay: a filtered CONNECT proxy for peers on another network (lib/relay.mjs); null = none.
+  // web.theme.palette: the colour palette a viewer gets until they pick one (Settings → Theme). Any
+  // palette id; the UI falls back to its built-in default (Suite) for one its build lacks.
+  const wth = web.theme == null ? {} : web.theme;
+  if (!isObject(wth)) throw new Error('config.web.theme must be an object { palette }');
+  if (wth.palette != null && (typeof wth.palette !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(wth.palette))) {
+    throw new Error('config.web.theme.palette must be a palette id (lowercase letters, digits and -), e.g. "suite"');
+  }
+  const theme = { palette: wth.palette ?? null };
+
   const relay = relayConfig(web.relay);
 
   // restore.onBoot: at start, bring back what the last boot left dormant (lib/dormant.mjs).
@@ -1189,6 +1198,7 @@ export function normalizeConfig(
     restore,
     operator,
     focus,
+    theme,
     relay,
   };
 }

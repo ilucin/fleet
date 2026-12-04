@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 
 import { THEME_KEY, ThemeContext, resolveTheme, type ResolvedTheme, type ThemeChoice } from '@/hooks/useTheme'
-import { BASE_PALETTE, DEFAULT_PALETTE, PALETTE_KEY, parsePalette, themeColor, type PaletteId } from '@/lib/palettes'
+import { BASE_PALETTE, PALETTE_KEY, defaultPalette, parsePalette, themeColor, type PaletteId } from '@/lib/palettes'
 import { storage } from '@/lib/storage'
 
 const LIGHT_QUERY = '(prefers-color-scheme: light)'
@@ -51,7 +51,8 @@ export function ThemeProvider({ children, forced }: { children: ReactNode; force
       palette,
       setPalette: (p: PaletteId) => {
         setPaletteState(p)
-        if (p === DEFAULT_PALETTE) storage.remove(PALETTE_KEY)
+        // The default (the server's) is not stored: a viewer who never picked follows the config.
+        if (p === defaultPalette()) storage.remove(PALETTE_KEY)
         else storage.set(PALETTE_KEY, p)
       },
     }),

@@ -8,8 +8,18 @@ export type PaletteId = 'suite' | 'graphite' | 'earth' | 'dusk'
 export type PaletteMode = 'light' | 'dark'
 
 export const PALETTE_KEY = 'fleet.palette'
-/** What a viewer gets until they pick one (not stored). */
+/** The built-in default, when the server names none (config `web.theme.palette`) or one this build lacks. */
 export const DEFAULT_PALETTE: PaletteId = 'suite'
+
+const known = (v: string | null | undefined): v is PaletteId => PALETTES.some((p) => p.id === v)
+
+/**
+ * What a viewer gets until they pick one (not stored): the server's `web.theme.palette`, which it
+ * writes on <html data-default-palette> when it serves index.html; else the built-in default.
+ */
+export function defaultPalette(attr: string | null | undefined = typeof document === 'undefined' ? null : document.documentElement.dataset.defaultPalette): PaletteId {
+  return known(attr) ? attr : DEFAULT_PALETTE
+}
 /** The palette of index.css's base tokens: no `data-palette` attribute. */
 export const BASE_PALETTE: PaletteId = 'graphite'
 
@@ -67,9 +77,9 @@ export const PALETTES: readonly Palette[] = [
   },
 ]
 
-/** A stored `fleet.palette` value → a known palette (anything else → the default, Suite). */
-export function parsePalette(v: string | null | undefined): PaletteId {
-  return PALETTES.some((p) => p.id === v) ? (v as PaletteId) : DEFAULT_PALETTE
+/** A stored `fleet.palette` value → a known palette (anything else → the default: the server's, else Suite). */
+export function parsePalette(v: string | null | undefined, fallback: PaletteId = defaultPalette()): PaletteId {
+  return known(v) ? v : fallback
 }
 
 export function paletteById(id: PaletteId): Palette {

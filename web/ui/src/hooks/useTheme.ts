@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react'
 
-import { DEFAULT_PALETTE, type PaletteId } from '@/lib/palettes'
+import { defaultPalette, type PaletteId } from '@/lib/palettes'
 
 export type ThemeChoice = 'system' | 'dark' | 'light'
 export type ResolvedTheme = 'dark' | 'light'
@@ -26,7 +26,7 @@ export const ThemeContext = createContext<ThemeState>({
   theme: 'system',
   resolved: 'dark',
   setTheme: () => {},
-  palette: DEFAULT_PALETTE,
+  palette: defaultPalette(),
   setPalette: () => {},
 })
 

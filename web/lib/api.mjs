@@ -1668,6 +1668,8 @@ export function createApi({
           operator: { enabled: Boolean(operator), hosts: config.operator?.hosts ?? [config.self] },
           notes: notes ? { enabled: true, name: notes.name ?? null } : { enabled: false },
           focus: { host: config.focus?.host ?? null },
+          // The default colour palette (web.theme.palette; null: the UI's own, Suite).
+          theme: { palette: config.theme?.palette ?? null },
           // `generate`: whether creating a stack calls the model (the CLI's `stacks.enabled`).
           stacks: { enabled: Boolean(stacks), model: config.stacks?.model ?? DEFAULT_STACKS_MODEL, generate: config.stacks?.generate !== false },
         },

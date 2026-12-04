@@ -701,7 +701,7 @@ async function loadPeerTokens() {
 if (peerTokenSources.length) loadPeerTokens().catch((err) => logError(err, 'peer tokens'));
 // VS Code's web UI at /code/<host>/ (lib/code.mjs): this host's serve-web, or a peer's through it.
 const code = createCodeProxy({ config, log, logError });
-const servers = addresses.map(() => createHttpServer({ handleApi, uiDir: config.uiDir, guard, auth, code, log, logError }));
+const servers = addresses.map(() => createHttpServer({ handleApi, uiDir: config.uiDir, guard, auth, code, theme: config.theme, log, logError }));
 for (const s of servers) {
   s.on('error', (err) => {
     // A tailnet address that is not up yet (EADDRNOTAVAIL): exit, launchd starts us again.

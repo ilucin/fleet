@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 
-import { PALETTES, parsePalette, themeColor, type PaletteMode } from './palettes'
+import { PALETTES, defaultPalette, parsePalette, themeColor, type PaletteMode } from './palettes'
 
 test('parsePalette: known ids pass, anything else is the default (Suite)', () => {
   expect(parsePalette('earth')).toBe('earth')
@@ -15,6 +15,18 @@ test('parsePalette: known ids pass, anything else is the default (Suite)', () =>
   expect(parsePalette('')).toBe('suite')
   expect(parsePalette('Earth')).toBe('suite')
   expect(parsePalette('toString')).toBe('suite')
+})
+
+test('defaultPalette: the server\'s (data-default-palette) when this build knows it, else Suite', () => {
+  expect(defaultPalette('earth')).toBe('earth')
+  expect(defaultPalette('productive')).toBe('suite')
+  expect(defaultPalette(null)).toBe('suite')
+  expect(parsePalette(null, 'dusk')).toBe('dusk')
+  expect(parsePalette('earth', 'dusk')).toBe('earth')
+})
+
+test('the index.html pre-paint script falls back to the server default before Suite', () => {
+  expect(html).toContain("p = document.documentElement.getAttribute('data-default-palette')")
 })
 
 test('themeColor: the palette background per mode', () => {

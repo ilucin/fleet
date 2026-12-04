@@ -54,7 +54,16 @@ function pipeResult(res, { status, headers = {}, stream }, logError, context) {
   });
 }
 
-export function createHttpServer({ handleApi, uiDir, guard = null, auth = null, code = null, log = () => {}, logError = () => {} }) {
+/**
+ * index.html with the server's default palette on <html data-default-palette> (config
+ * web.theme.palette), so the pre-paint script and the app start in it. Pure.
+ */
+export function withDefaultPalette(html, palette) {
+  if (!palette) return html;
+  return html.replace(/<html\b/i, `<html data-default-palette="${palette.replace(/[^a-z0-9-]/g, '')}"`);
+}
+
+export function createHttpServer({ handleApi, uiDir, guard = null, auth = null, code = null, theme = null, log = () => {}, logError = () => {} }) {
   async function serveStatic(req, res, url) {
     if (!uiDir) {
       sendJson(res, 404, { error: 'not found' });
@@ -84,6 +93,20 @@ export function createHttpServer({ handleApi, uiDir, guard = null, auth = null, 
         return;
       }
       sendJson(res, 404, { error: 'not found' });
+      return;
+    }
+
+    // The app's page carries the default palette (web.theme.palette): written in, its own ETag.
+    if (theme?.palette && path.resolve(file) === path.resolve(uiDir, 'index.html')) {
+      const html = withDefaultPalette(await fsp.readFile(file, 'utf8'), theme.palette);
+      const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}-${theme.palette}"`;
+      if (etagMatches(req.headers['if-none-match'], etag)) {
+        res.writeHead(304, { etag, 'cache-control': 'no-cache' });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache', etag, 'content-length': Buffer.byteLength(html) });
+      res.end(req.method === 'HEAD' ? undefined : html);
       return;
     }
 
