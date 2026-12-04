@@ -1371,7 +1371,8 @@ as a bot client (`web/lib/veranda.mjs`, [CLI](cli.md#veranda-connections), Detai
   /api/veranda/link`; the passphrase it answers shows in the panel until dismissed, with Copy.
 - **Connect**: `fleet veranda connect --room <name>` generates the passphrase — three short words and two
   digits (`plava-kava-sunce-17`; ~265 plain words, `crypto.randomInt`, ≈ 30 bits; guests also need
-  a Veranda account) — opens the room (`PUT` with it, `label` = the session's name) and answers it
+  a Veranda account) — opens the room (`PUT` with it, `label` = the session's name; a renamed session's new name follows
+  on the next state pass, a `PUT` with the same expiry and no passphrase, retried while Veranda is down) and answers it
   once; it is never stored or logged. The connection starts after the room's newest guest message, so
   nothing from an earlier opening is delivered.
 - **What Fleet enforces**, not the model: one session per room and one room per session; until when

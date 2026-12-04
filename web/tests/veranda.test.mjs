@@ -477,6 +477,41 @@ test('state mirrored to the room; waiting 30 s gets one notice (configurable)', 
   assert.deepEqual(notes.map((m) => m.text), ['Asistent čeka vlasnika.']);
 });
 
+test('rename: the room\'s label follows the session name, expiry and passphrase untouched; Veranda down is retried', async (t) => {
+  const fx = await fixture(t);
+  let down = false;
+  const logs = [];
+  const client = { ...fx.opts.client, putRoom: (name, body) => (down ? Promise.reject(new VerandaError('Veranda: connect ENOENT', 502)) : fx.opts.client.putRoom(name, body)) };
+  const bridge = createVerandaBridge({ ...fx.opts, client, log: (m) => logs.push(m) });
+  t.after(() => bridge.stop());
+  const l = await bridge.link({ pane: '%5', room: 'demo', minutes: 60 });
+  assert.equal(fx.veranda.rooms.get('demo').label, 'demo');
+  const puts = () => fx.veranda.requests.filter((r) => r.method === 'PUT');
+  await bridge.tick();
+  assert.equal(puts().length, 1, 'no PUT while the name stays');
+  fx.sessions[0].display_title = 'pricing-review';
+  down = true;
+  fx.advance(7000);
+  await bridge.tick();
+  assert.equal(fx.veranda.rooms.get('demo').label, 'demo');
+  assert.ok(logs.some((m) => /renaming in room demo failed/.test(m)));
+  down = false;
+  fx.advance(7000);
+  await bridge.tick();
+  const room = fx.veranda.rooms.get('demo');
+  assert.equal(room.label, 'pricing-review');
+  assert.equal(room.generation, 1, 'not reopened');
+  const put = puts().at(-1);
+  assert.equal(put.body.passphrase, undefined);
+  assert.equal(Date.parse(put.body.expiresAt), l.until);
+  fx.advance(7000);
+  await bridge.tick();
+  assert.equal(puts().length, 2, 'pushed once');
+  const saved = JSON.parse(fs.readFileSync(fx.opts.file, 'utf8')).links[0];
+  assert.equal(saved.sessionName, 'pricing-review');
+  assert.equal(saved.label, 'pricing-review');
+});
+
 test('extend: PUT without a passphrase; never from the linked session itself', async (t) => {
   const fx = await fixture(t);
   const l = await fx.bridge.link({ pane: '%5', room: 'demo', minutes: 60 });

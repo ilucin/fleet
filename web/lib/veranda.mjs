@@ -61,6 +61,7 @@ const MAX_ENDED = 20;
 const PAGE = 200;
 const MAX_SKIP_PAGES = 50;
 export const POLL_MS = 3000;
+const MAX_LABEL = 40; // Veranda's limit on a room's label
 const STATE_MS = 6000; // how often the linked sessions' state is read (and mirrored to the room)
 const DELIVER_GAP_MS = 8000; // after a delivery the session needs a moment to show as busy
 export const WAITING_AFTER_MS = 30000;
@@ -563,6 +564,7 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
         host,
         session: s.session_id,
         sessionName,
+        label: sessionName ?? null, // the name Veranda shows on the session's posts
         room,
         title: titleText || null,
         note: noteText,
@@ -693,6 +695,7 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
     l.until = until;
     l.minutes = Math.round((until - l.createdAt) / 60000);
     if (titleText) l.title = titleText;
+    if (l.sessionName) l.label = l.sessionName;
     await save();
     await audit('extend', l, { minutes: mins });
     return view(l);
@@ -918,6 +921,7 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
         }
         const name = sessionTitle(s);
         if (name && name !== l.sessionName) l.sessionName = name;
+        if (l.sessionName && l.sessionName !== l.label) await relabel(l);
         await mirror(l, s);
         if (s.status === 'idle' && links.includes(l) && due(l)) {
           try {
@@ -940,6 +944,23 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
       await save();
     } finally {
       disarm();
+    }
+  }
+
+  /**
+   * A renamed session: its room's label (the name on its posts) follows. Expiry stays as it is
+   * (Veranda needs it on every PUT; the same value adds no notice), no passphrase. A failure is
+   * logged and retried on the next state pass, since `label` still differs; one Veranda refuses
+   * (4xx: the room is closed, which the poll ends) is not retried for this name.
+   */
+  async function relabel(l) {
+    try {
+      await client.putRoom(l.room, { expiresAt: new Date(l.until).toISOString(), label: l.sessionName.slice(0, MAX_LABEL) });
+      l.label = l.sessionName;
+      log(`[veranda] ${l.id}: room ${l.room} now shows "${l.label}"`);
+    } catch (err) {
+      log(`[veranda] ${l.id}: renaming in room ${l.room} failed: ${err?.message ?? err}`);
+      if (err instanceof VerandaError && err.veranda >= 400 && err.veranda < 500) l.label = l.sessionName;
     }
   }
 
