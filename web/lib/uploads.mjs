@@ -5,7 +5,7 @@
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { Transform } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import { DEFAULT_UPLOAD_MAX_MB, DEFAULT_UPLOAD_RETENTION_DAYS } from './config.mjs';
@@ -35,6 +35,19 @@ export function sanitizeUploadName(raw) {
   if (base.length + ext.length > NAME_MAX) base = base.slice(0, NAME_MAX - ext.length);
   base = base.replace(/[.-]+$/, '');
   return (base || 'file') + ext;
+}
+
+/**
+ * Bytes already in memory as an upload body (what `store` and `streamToPeer` read from a
+ * request): a stream with `headers`, `complete` once it has ended.
+ */
+export function bufferBody(bytes) {
+  const r = Readable.from([bytes]);
+  r.headers = { 'content-type': 'application/octet-stream', 'content-length': String(bytes.length) };
+  r.on('end', () => {
+    r.complete = true;
+  });
+  return r;
 }
 
 /** `YYYY-MM-DD` in local time. */

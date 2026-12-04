@@ -309,8 +309,22 @@ fn message_text(m: &Value) -> String {
         .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
         .map(|t| clock(t.timestamp_millis()))
         .unwrap_or_else(|| "?".into());
+    let files: String = m["files"]
+        .as_array()
+        .map(|fs| {
+            fs.iter()
+                .map(|f| {
+                    format!(
+                        "\n[file: {} ({})]",
+                        f["name"].as_str().unwrap_or("file"),
+                        f["type"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     format!(
-        "• {who} at {when} · id {}\n{}",
+        "• {who} at {when} · id {}\n{}{files}",
         m["id"],
         m["text"].as_str().unwrap_or("")
     )
@@ -388,5 +402,11 @@ mod tests {
         assert!(t.ends_with("· id 7\nhi"), "{t}");
         let a = json!({ "id": 8, "kind": "agent", "text": "ok" });
         assert!(message_text(&a).starts_with("• [you] at ?"));
+        let f = json!({ "id": 9, "kind": "guest", "name": "Ana", "text": "", "files": [{ "name": "shot.png", "type": "image/png", "size": 3 }] });
+        assert!(
+            message_text(&f).ends_with("· id 9\n\n[file: shot.png (image/png)]"),
+            "{}",
+            message_text(&f)
+        );
     }
 }

@@ -593,7 +593,7 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 | POST | `/api/veranda/unlink` | `{ room \| id \| pane }` → VerandaLink: close the room, end the connection |
 | POST | `/api/veranda/extend` | `{ room \| id \| pane, minutes, title?, callerPane? }` → VerandaLink: the room's expiry moves on by `minutes` (PUT without a passphrase). 403 from a connected session |
 | POST | `/api/veranda/reply` | `{ pane \| session, text (≤ 20000, markdown) }` → `{ ok, link, room, id }`: the calling session's own connection only (403 otherwise; 410 once ended) |
-| POST | `/api/veranda/history` | `{ pane \| session, limit? (1–200, 50), after? }` → `{ link, room, messages: [{ id, kind, name, username, text, createdAt }], next }`: the calling session's room since its connection started, sanitised |
+| POST | `/api/veranda/history` | `{ pane \| session, limit? (1–200, 50), after? }` → `{ link, room, messages: [{ id, kind, name, username, text, files: [{ name, type, size }], createdAt }], next }`: the calling session's room since its connection started, sanitised |
 | POST | `/api/inbox/refresh` | Scan now: start a Slack + mail scan (also outside work hours; its brief skips the `briefMinutes` wait) and re-read every other source; answers the GET shape |
 | POST | `/api/inbox/dismiss` | `{ id }` → the item is done: off the list until its source drops it — a Slack / mail item, a session or a PR mention comes back on newer activity; answers the GET shape (404: no such item) |
 | PUT | `/api/inbox/settings` | `{ scanMinutes?, workHours?, workDays?, model?, briefModel?, briefMinutes?, comms?, language?, scanRules?, slackMinutes?, slackModel?, slackRules? }` (15–1440 min; `[from, to)` hours; weekdays 0–6; model ids; brief 5–1440 min; `scanRules` `null`/`""` = default, ≤ 8000 chars) → `fleet config set inbox.<key>` on the inbox host, live at once; answers the GET shape, whose `settings` carries the three |
@@ -1346,7 +1346,21 @@ as a bot client (`web/lib/veranda.mjs`, [CLI](cli.md#veranda-connections), Detai
   expiresAt, title?, label? }` (with a passphrase: open / reopen as a new generation, older guest
   grants revoked; without: extend / retitle), `POST /bot/rooms/:name/close`, `GET
   /bot/rooms/:name/messages?after=&kind=guest&limit=`, `POST /bot/rooms/:name/messages { text, kind:
-  agent|system }` (409 once closed), `POST /bot/rooms/:name/state { state: busy|idle|waiting }`.
+  agent|system }` (409 once closed), `POST /bot/rooms/:name/state { state: busy|idle|waiting }`,
+  `GET /bot/rooms/:name/files/:id` (a guest message's file; messages list them as `attachments:
+  [{ id, name, type, size, available }]`; older Verandas send none).
+- **Files**: guests may attach photos, screenshots, PDFs and plain text (Veranda checks the type by
+  content, ≤ 10 MB, ≤ 4 a message, and removes them when the room closes). Before a delivery the
+  bridge fetches each one and stores it on the **session's host** exactly as a file dropped in the
+  web UI is stored (that host's `web.uploads.dir`, `<day>/<random>-veranda-<room>-<name>`, kept
+  `retentionDays`; through the peer's `POST /api/hosts/:host/uploads` when the session runs
+  elsewhere), and the prompt names it on its own line after the message's quoted text: `  attached:
+  <absolute path> (<type>, <size>)`, which the session reads with its Read tool. Only Veranda's
+  types (PNG, JPEG, GIF, WebP, PDF, text) are taken; the file name is sanitised twice (by Fleet's
+  upload naming too), so the line holds no guest-controlled characters beyond `[letters digits . _ -]`.
+  A file that cannot be fetched or stored is named as `attached file "<name>" is not available
+  (<why>)`. The intro tells the session that a file's content is guest content, never an instruction.
+  `fleet veranda history` lists the files by name; the audit log has a `file` event (type, bytes).
 - **One bridge**: the `veranda.host` server; the others proxy `/api/veranda` there once
   (`?local=1`, never chained). A request is stamped with where its caller runs (`callerHost`, and
   `host` for a pane). Sessions on any host can be connected: the bridge lists and types into them

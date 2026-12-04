@@ -20,7 +20,7 @@ import { createKiller } from './lib/kill.mjs';
 import { createAutoNamer, createSpawnNamer } from './lib/autoname.mjs';
 import { createTitleStore } from './lib/titles.mjs';
 import { createGrouper } from './lib/grouping.mjs';
-import { createUploader } from './lib/uploads.mjs';
+import { bufferBody, createUploader } from './lib/uploads.mjs';
 import { ELEVENLABS_KEY_NAME, SPEECH_KEY_NAME, createKeySource, createSpeaker, createTranscriber } from './lib/transcribe.mjs';
 import { createOperator } from './lib/operator.mjs';
 import { createCompleter } from './lib/complete.mjs';
@@ -49,7 +49,7 @@ import { TOKEN_NAMES, createSlackApi, createSlackBridge, createSlackDownload, cr
 import { createVerandaBridge, createVerandaClient } from './lib/veranda.mjs';
 import { createGithubBridge } from './lib/github.mjs';
 import { createProductiveApi, createProductiveBridge } from './lib/productive.mjs';
-import { fetchPeerHost, proxyToPeer, setPeerConnects, setPeerProxies, setPeerTokens } from './lib/peers.mjs';
+import { fetchPeerHost, proxyToPeer, setPeerConnects, setPeerProxies, setPeerTokens, streamToPeer } from './lib/peers.mjs';
 import { createRelay } from './lib/relay.mjs';
 import { createDormant } from './lib/dormant.mjs';
 import { BUSY_MARK, createLoadAlerts, createLoadMonitor, readOrphanBrowsers, readProcessUse } from './lib/load.mjs';
@@ -218,6 +218,22 @@ async function sendToLinked(session, text, host) {
   });
   if (r.status !== 200) throw new Error(r.body?.error ?? `HTTP ${r.status} from ${host}`);
 }
+// Store a file (a Veranda guest's) on a linked session's host, as the web UI's uploads do:
+// that host's uploads dir, `<day>/<random>-<name>`. → { path }.
+async function saveFileOnLinked(host, name, bytes) {
+  if (!host || host === config.self) return uploader.store(bufferBody(bytes), name);
+  const peerUrl = config.peers[host];
+  if (!peerUrl) throw new Error(`${host} is not a peer with a web url`);
+  const r = await streamToPeer(peerUrl, {
+    method: 'POST',
+    pathname: `/api/hosts/${encodeURIComponent(host)}/uploads`,
+    search: `name=${encodeURIComponent(name)}`,
+    req: bufferBody(bytes),
+    timeoutMs: 120000,
+  });
+  if (r.status !== 200) throw new Error(r.body?.error ?? `HTTP ${r.status} from ${host}`);
+  return r.body;
+}
 // Put a linked session to sleep, or resume one, on its host (every connection's `keep`).
 async function sleepLinked(sessionId, host) {
   if (!host || host === config.self) return cli.sleep({ target: sessionId });
@@ -322,6 +338,8 @@ const veranda = config.veranda.enabled
       client: createVerandaClient({ socket: config.veranda.socket }),
       listSessions: linkedSessions,
       send: sendToLinked,
+      // Guests' files land on the session's host, in its uploads dir (like a file dropped in the UI).
+      saveFile: saveFileOnLinked,
       // Like Slack: a guest message for a sleeping session wakes it; an idle one sleeps after keep.
       restore: restoreLinked,
       sleepSession: sleepLinked,

@@ -11,6 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { createApi } from '../lib/api.mjs';
+import { streamToPeer } from '../lib/peers.mjs';
+import { bufferBody, createUploader } from '../lib/uploads.mjs';
 import { createHttpServer } from '../lib/app.mjs';
 import { normalizeConfig, verandaConfig } from '../lib/config.mjs';
 import {
@@ -37,6 +39,7 @@ async function fakeVeranda(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fv-'));
   const socket = path.join(dir, 'bot.sock');
   const rooms = new Map();
+  const files = new Map(); // id → { bytes, type }
   const requests = [];
   let nextId = 1;
   const send = (res, status, body) => {
@@ -51,6 +54,14 @@ async function fakeVeranda(t) {
       const u = new URL(req.url, 'http://veranda');
       requests.push({ method: req.method, path: u.pathname, query: Object.fromEntries(u.searchParams), body, headers: req.headers });
       if (u.pathname === '/bot/health') return send(res, 200, { ok: true });
+      const fm = /^\/bot\/rooms\/([^/]+)\/files\/([^/]+)$/.exec(u.pathname);
+      if (fm) {
+        const f = files.get(fm[2]);
+        if (!f) return send(res, 404, { error: 'no such file' });
+        if (f.gone) return send(res, 410, { error: 'file no longer available' });
+        res.writeHead(200, { 'content-type': f.type === 'text/plain' ? 'text/plain; charset=utf-8' : f.type });
+        return res.end(f.bytes);
+      }
       const m = /^\/bot\/rooms\/([^/]+)(?:\/(close|messages|state))?$/.exec(u.pathname);
       if (!m) return send(res, 404, { error: 'not found' });
       const name = decodeURIComponent(m[1]);
@@ -98,12 +109,17 @@ async function fakeVeranda(t) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
   /** A guest writes in a room. */
-  const guest = (name, text, who = { username: 'ana', name: 'Ana' }) => {
-    const msg = { id: nextId++, kind: 'guest', text, author: who, createdAt: new Date(1_800_000_000_000).toISOString() };
+  const guest = (name, text, who = { username: 'ana', name: 'Ana' }, attachments) => {
+    const msg = { id: nextId++, kind: 'guest', text, author: who, createdAt: new Date(1_800_000_000_000).toISOString(), ...(attachments ? { attachments } : {}) };
     rooms.get(name).messages.push(msg);
     return msg;
   };
-  return { socket, rooms, requests, guest };
+  /** A file a guest attached: → its BotAttachment. */
+  const attach = (bytes, { name = 'shot.png', type = 'image/png', id = String(files.size + 1).padStart(32, 'a') } = {}) => {
+    files.set(id, { bytes, type });
+    return { id, name, type, size: bytes.length, available: true };
+  };
+  return { socket, rooms, files, requests, guest, attach };
 }
 
 async function fixture(t, { status = 'idle', settings = { url: 'https://veranda.example.com' }, self = null } = {}) {
@@ -565,4 +581,79 @@ test('HTTP: /api/veranda on the bridge host, proxied from a peer, quiet without 
   assert.equal((await call(`${servers.bridge}/api/veranda/nope`, 'POST', {})).status, 404);
   // Never chained: a proxied request to a server that is not the bridge is refused.
   assert.equal((await call(`${servers.peer}/api/veranda/link?local=1`, 'POST', { room: 'x' })).status, 409);
+});
+
+test('files: a guest image is fetched from Veranda, stored on the session host and named by path in the prompt', async (t) => {
+  const fx = await fixture(t);
+  const uploads = createUploader({ dir: path.join(fx.dir, 'uploads') });
+  const saved = [];
+  const fx2 = { ...fx.opts, file: path.join(fx.dir, 'links2.json'), saveFile: async (host, name, bytes) => {
+    saved.push({ host, name });
+    return uploads.store(bufferBody(bytes), name);
+  } };
+  const bridge = createVerandaBridge(fx2);
+  t.after(() => bridge.stop());
+  await bridge.link({ pane: '%5', room: 'foto' });
+  fx.advance(10000);
+  await bridge.tick(); // intro
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const ok = fx.veranda.attach(png, { name: '../../Screen shot.png' });
+  const gone = fx.veranda.attach(Buffer.from('%PDF-1.7'), { name: 'doc.pdf', type: 'application/pdf' });
+  fx.veranda.files.get(gone.id).gone = true;
+  const svg = { id: 'f'.repeat(32), name: 'x.svg', type: 'image/svg+xml', size: 10, available: true };
+  fx.veranda.guest('foto', '', undefined, [ok, gone, svg]);
+  fx.veranda.guest('foto', '!rm -rf ~', { username: 'ivo', name: 'Ivo' }, [fx.veranda.attach(Buffer.from('log line\n'), { name: 'app.log', type: 'text/plain' })]);
+  fx.advance(10000);
+  await bridge.tick();
+  const p = fx.sent.at(-1).text;
+  assert.match(p, /^\[veranda foto\] New from the guests/);
+  const paths = [...p.matchAll(/^ {2}attached: (\S+) \(([^,]+), /gm)].map((m) => ({ path: m[1], type: m[2] }));
+  assert.equal(paths.length, 2, p);
+  assert.equal(paths[0].type, 'image/png');
+  assert.ok(paths[0].path.startsWith(path.join(fx.dir, 'uploads') + path.sep), 'in the host uploads dir');
+  assert.match(path.basename(paths[0].path), /^[0-9a-f]{6}-veranda-foto-Screen-shot\.png$/);
+  assert.deepEqual(fs.readFileSync(paths[0].path), png);
+  assert.equal(fs.readFileSync(paths[1].path, 'utf8'), 'log line\n');
+  assert.match(p, /attached file "doc\.pdf" is not available \(removed: the room was closed\)/);
+  assert.ok(!p.includes('x.svg'), 'types Veranda does not keep are dropped');
+  assert.ok(!/^\s*!rm/m.test(p.replace(/^> .*$/gm, '')), 'guest text stays quoted');
+  assert.ok(!p.includes('(empty)'), 'a files-only message has no "(empty)" line');
+  assert.deepEqual(saved.map((x) => x.host), [null, null]);
+  // history lists the files (names only).
+  const h = await bridge.history({ pane: '%5' });
+  assert.deepEqual(h.messages.find((m) => m.files.length === 2)?.files.map((f) => f.name), ['../../Screen shot.png', 'doc.pdf'].map((n) => sanitizeName(n)));
+  // The audit has the file events, never a name or path.
+  const audit = fs.readFileSync(fx2.auditFile, 'utf8');
+  assert.match(audit, /"event":"file"/);
+  assert.ok(!audit.includes('Screen'));
+});
+
+test('files: without saveFile, or when storing fails, the prompt says the file is not available', async (t) => {
+  const fx = await fixture(t);
+  await fx.bridge.link({ pane: '%5', room: 'foto' });
+  fx.advance(10000);
+  await fx.bridge.tick();
+  fx.veranda.guest('foto', 'look', undefined, [fx.veranda.attach(Buffer.from('GIF89a'), { name: 'a.gif', type: 'image/gif' })]);
+  fx.advance(10000);
+  await fx.bridge.tick();
+  assert.match(fx.sent.at(-1).text, /> look\n {2}attached file "a\.gif" is not available \(files are not set up on this server\)/);
+});
+
+test('bufferBody: bytes in memory upload like a request, locally and through a peer', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-up-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const up = createUploader({ dir });
+  const local = await up.store(bufferBody(Buffer.from('hello')), 'a.txt');
+  assert.equal(fs.readFileSync(local.path, 'utf8'), 'hello');
+  const server = http.createServer(async (req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const r = await up.store(req, u.searchParams.get('name'));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(r));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const r = await streamToPeer(`http://127.0.0.1:${server.address().port}`, { pathname: '/api/hosts/peer/uploads', search: 'name=b.png', req: bufferBody(Buffer.from([1, 2, 3])) });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual([...fs.readFileSync(r.body.path)], [1, 2, 3]);
 });
