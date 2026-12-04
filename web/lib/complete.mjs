@@ -2,12 +2,17 @@
 //   skills  `/name` — Claude Code's built-in commands, user / project skills and commands, and the
 //           skills of enabled plugins (`plugin:name`), with their descriptions
 //   files   `@path` — the .md / .plain files under the session cwd (git ls-files; a walk outside git)
-//   brain   `brain:ref` — the markdown notes under `brain_root:` from ~/.brainrc (the `brain` CLI's
-//           notes dir); ref = the note's file name when unique, else its path, without `.md`
+//   brain   `brain:ref` — the markdown notes under the brain folder (config web.brain.root, the
+//           same as the Brain explorer's); ref = the note's file name when unique, else its path,
+//           without `.md`
 // Lists are whole (the UI filters as you type), capped, and cached briefly per cwd.
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+
+import { parseBrainrc } from './config.mjs';
+
+export { parseBrainrc };
 
 export const MAX_ITEMS = 5000;
 const MAX_DEPTH = 12;
@@ -163,15 +168,6 @@ function ancestors(cwd, home) {
   return out;
 }
 
-/** `brain_root:` from a ~/.brainrc (`key: value` lines), `~` expanded. */
-export function parseBrainrc(text, home) {
-  const m = /^brain_root:\s*(.+?)\s*$/m.exec(text ?? '');
-  if (!m) return null;
-  const v = m[1].replace(/^(["'])(.*)\1$/, '$2');
-  const root = v === '~' || v.startsWith('~/') ? path.join(home, v.slice(1)) : v;
-  return path.isAbsolute(root) ? root : null;
-}
-
 /** Notes → `{ ref, path, title? }`: the bare file name as ref unless two notes share it. */
 export function brainRefs(notes) {
   const count = new Map();
@@ -188,11 +184,13 @@ export function brainRefs(notes) {
 
 /**
  * @param {object} deps
- *   home   $HOME
- *   run    lib/run.mjs (git ls-files)
- *   now    clock, for the caches
+ *   home       $HOME
+ *   run        lib/run.mjs (git ls-files)
+ *   now        clock, for the caches
+ *   brainRoot  the brain folder (config web.brain.root; null: no brain). Absent: `brain_root:`
+ *              from ~/.brainrc
  */
-export function createCompleter({ home, run, now = Date.now } = {}) {
+export function createCompleter({ home, run, now = Date.now, brainRoot = undefined } = {}) {
   const cache = new Map(); // `${kind}\0${cwd}` → { at, value }
   const titles = new Map(); // abs → { mtimeMs, title }
 
@@ -301,7 +299,7 @@ export function createCompleter({ home, run, now = Date.now } = {}) {
   }
 
   async function brain() {
-    const root = parseBrainrc(await fsp.readFile(path.join(home, '.brainrc'), 'utf8').catch(() => null), home);
+    const root = brainRoot !== undefined ? brainRoot : parseBrainrc(await fsp.readFile(path.join(home, '.brainrc'), 'utf8').catch(() => null), home);
     if (!root || !fs.existsSync(root)) return { available: false, notes: [] };
     const rels = await walk(root, ['.md']);
     const notes = [];

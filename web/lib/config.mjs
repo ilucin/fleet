@@ -4,7 +4,7 @@
 // Shape (v1) — see config.example.json and ARCHITECTURE.md:
 //   { version, self, defaultHost, hosts: { name: { ssh, web, editorSsh } },
 //     web: { port, bind, dir, ui, editor, editorSsh, quickReplies, models: [ { id, label } ],
-//            features: { inbox, operator, code, dictation, memos, notes, focus, beads },  (switches; absent = on)
+//            features: { inbox, operator, code, dictation, memos, brain, focus, beads },  (switches; absent = on)
 //            autoName: { enabled, intervalMinutes },
 //            grouping: { enabled, intervalMinutes }, uploads: { dir, maxMB, retentionDays },
 //            memos: { dir, audioDir, model, vocabulary },
@@ -147,6 +147,25 @@ export const DEFAULT_MODELS = [
 const BIN_FALLBACK_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
 
 /** Expand a leading `~` / `~/` against `home`. Other paths pass through. */
+/** `brain_root:` from a ~/.brainrc (`key: value` lines), `~` expanded; null when absent or relative. */
+export function parseBrainrc(text, home) {
+  const m = /^brain_root:\s*(.+?)\s*$/m.exec(text ?? '');
+  if (!m) return null;
+  const v = m[1].replace(/^(["'])(.*)\1$/, '$2');
+  const root = v === '~' || v.startsWith('~/') ? path.join(home, v.slice(1)) : v;
+  return path.isAbsolute(root) ? root : null;
+}
+
+/** The ~/.brainrc fallback for web.brain.root: its `brain_root:` when that folder exists. */
+function brainrcRoot(home, fsImpl = fs) {
+  try {
+    const root = parseBrainrc(fsImpl.readFileSync(path.join(home, '.brainrc'), 'utf8'), home);
+    return root && fsImpl.existsSync(root) ? root : null;
+  } catch {
+    return null;
+  }
+}
+
 export function expandHome(p, home = os.homedir()) {
   if (typeof p !== 'string') return p;
   if (p === '~') return home;
@@ -946,34 +965,42 @@ export function normalizeConfig(
   }
   const files = { roots: fileRoots };
 
-  // web.notes: the notes explorer (lib/notes.mjs) — off unless `root` is set.
-  const wn = web.notes == null ? {} : web.notes;
-  if (!isObject(wn)) throw new Error('config.web.notes must be an object { root, name, searchCmd, exclude }');
-  let notes = null;
-  if (wn.root != null) {
-    if (typeof wn.root !== 'string' || !wn.root.trim()) throw new Error('config.web.notes.root must be a non-empty string');
-    const root = expandHome(wn.root.trim(), home);
-    if (!path.isAbsolute(root)) throw new Error(`config.web.notes.root must be absolute or start with ~: ${wn.root}`);
-    if (wn.name != null && (typeof wn.name !== 'string' || !wn.name.trim())) throw new Error('config.web.notes.name must be a non-empty string');
+  // web.brain: one folder of markdown notes — the Brain explorer (lib/notes.mjs) and the composer's
+  // `brain:` autocomplete. `web.notes`, its old name, is read when web.brain is absent; without a
+  // root in either, `brain_root:` from ~/.brainrc (a fallback, when that folder exists). Off without a root.
+  const brainKey = web.brain != null ? 'brain' : 'notes';
+  const wn = web[brainKey] == null ? {} : web[brainKey];
+  if (!isObject(wn)) throw new Error(`config.web.${brainKey} must be an object { root, name, searchCmd, exclude }`);
+  let brain = null;
+  let brainRoot = wn.root;
+  if (brainRoot == null) {
+    const fallback = brainrcRoot(home, fsImpl);
+    if (fallback) brainRoot = fallback;
+  }
+  if (brainRoot != null) {
+    if (typeof brainRoot !== 'string' || !brainRoot.trim()) throw new Error(`config.web.${brainKey}.root must be a non-empty string`);
+    const root = expandHome(brainRoot.trim(), home);
+    if (!path.isAbsolute(root)) throw new Error(`config.web.${brainKey}.root must be absolute or start with ~: ${brainRoot}`);
+    if (wn.name != null && (typeof wn.name !== 'string' || !wn.name.trim())) throw new Error(`config.web.${brainKey}.name must be a non-empty string`);
     let searchCmd = null;
     if (wn.searchCmd != null) {
       const argv = typeof wn.searchCmd === 'string' ? wn.searchCmd.trim().split(/\s+/) : wn.searchCmd;
       if (!Array.isArray(argv) || !argv.length || argv.some((a) => typeof a !== 'string' || !a)) {
-        throw new Error('config.web.notes.searchCmd must be an argv array of strings, e.g. ["rg", "-n", "-i", "-F", "{query}"]');
+        throw new Error(`config.web.${brainKey}.searchCmd must be an argv array of strings, e.g. ["rg", "-n", "-i", "-F", "{query}"]`);
       }
       searchCmd = [expandHome(argv[0], home), ...argv.slice(1)];
     }
     if (wn.exclude != null && (!Array.isArray(wn.exclude) || wn.exclude.some((e) => typeof e !== 'string' || !e.trim()))) {
-      throw new Error('config.web.notes.exclude must be an array of names or root-relative paths');
+      throw new Error(`config.web.${brainKey}.exclude must be an array of names or root-relative paths`);
     }
-    notes = {
+    brain = {
       root: path.normalize(root),
-      name: wn.name?.trim() || path.basename(path.normalize(root)),
+      name: wn.name?.trim() || 'Brain',
       searchCmd,
       exclude: (wn.exclude ?? []).map((e) => e.trim().replace(/^\/+|\/+$/g, '')),
     };
   }
-  if (!featureOn(features, 'notes')) notes = null;
+  if (!featureOn(features, 'brain')) brain = null;
 
   // web.memos: voice memos (lib/memos.mjs) — transcripts as markdown in `dir` (a notes folder,
   // say), segment audio in `audioDir`; `model` names their titles.
@@ -1153,7 +1180,7 @@ export function normalizeConfig(
     productive,
     uploads,
     files,
-    notes,
+    brain,
     memos,
     voice,
     briefs,

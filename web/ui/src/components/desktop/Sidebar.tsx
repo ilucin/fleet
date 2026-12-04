@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { NotebookTextIcon } from 'lucide-react'
+import { BrainIcon } from 'lucide-react'
 
 import { DormantCard } from '@/components/board/DormantCard'
 import { ClosedSection } from '@/components/ClosedSection'
@@ -98,14 +98,14 @@ export function Sidebar({ list, now, cursorKey, selectedKey }: SidebarProps) {
   )
 }
 
-/** Link to the notes explorer; nothing when no host has notes. */
+/** Link to the Brain explorer; nothing when no host has a brain. */
 export function NotesLink({ className, size = 'icon' }: { className?: string; size?: 'icon' | 'icon-sm' }) {
   const hosts = useNotesHosts()
   if (!hosts.length) return null
   return (
     <Button asChild variant="ghost" size={size} className={cn('text-dimmer hover:text-foreground', className)}>
-      <a href="#/notes" aria-label="Notes" title={withHint('Notes', 'notes')}>
-        <NotebookTextIcon />
+      <a href="#/brain" aria-label="Brain" title={withHint('Brain', 'notes')}>
+        <BrainIcon />
       </a>
     </Button>
   )

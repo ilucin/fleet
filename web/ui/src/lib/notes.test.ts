@@ -39,16 +39,18 @@ describe('buildTree', () => {
 
 describe('routes', () => {
   it('encodes each segment and decodes back', () => {
-    expect(notesHref()).toBe('/notes')
-    expect(notesHref('work station')).toBe('/notes/work%20station')
-    expect(notesHref('ws', 'a b/c#d.md')).toBe('/notes/ws/a%20b/c%23d.md')
+    expect(notesHref()).toBe('/brain')
+    expect(notesHref('work station')).toBe('/brain/work%20station')
+    expect(notesHref('ws', 'a b/c#d.md')).toBe('/brain/ws/a%20b/c%23d.md')
     expect(decodeNotePath('a%20b/c%23d.md')).toBe('a b/c#d.md')
     expect(decodeNotePath('')).toBeNull()
     expect(decodeNotePath('%E0%A4%A')).toBeNull()
     expect(parseNotesLocation('/notes')).toEqual({ host: null, path: null })
     expect(parseNotesLocation('/notes/ws')).toEqual({ host: 'ws', path: null })
     expect(parseNotesLocation('/notes/work%20station/a%20b/c.md')).toEqual({ host: 'work station', path: 'a b/c.md' })
+    expect(parseNotesLocation('/brain/ws/a.md')).toEqual({ host: 'ws', path: 'a.md' })
     expect(parseNotesLocation('/notesx')).toBeNull()
+    expect(parseNotesLocation('/brainx')).toBeNull()
     expect(parseNotesLocation('/s/ws/id')).toBeNull()
   })
 })

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useLocation } from 'wouter'
-import { AudioLinesIcon, InboxIcon, BotIcon, Link2Icon, CircleDotIcon, GaugeIcon, GitPullRequestIcon, BoxesIcon, NotebookPenIcon, SquareCheckBigIcon, NotebookTextIcon, Settings2Icon } from 'lucide-react'
+import { AudioLinesIcon, InboxIcon, BotIcon, Link2Icon, CircleDotIcon, GaugeIcon, GitPullRequestIcon, BoxesIcon, NotebookPenIcon, SquareCheckBigIcon, BrainIcon, Settings2Icon } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -47,7 +47,7 @@ function useModules(): Module[] {
     settings.memos ? { id: 'memos', label: 'Voice memos', icon: <CircleDotIcon />, href: '#/memos', hint: 'memos', group: 'work' } : null,
     { id: 'scratchpad', label: 'Scratchpad', icon: <NotebookPenIcon />, run: () => (scratchpad.isOpen() ? scratchpad.hide() : scratchpad.show()), hint: 'scratchpad', group: 'work' },
     hasArch ? { id: 'arch', label: 'Architecture', icon: <BoxesIcon />, href: '#/arch', group: 'work' } : null,
-    notesHosts.length ? { id: 'notes', label: 'Notes', icon: <NotebookTextIcon />, href: '#/notes', hint: 'notes', group: 'work' } : null,
+    notesHosts.length ? { id: 'notes', label: 'Brain', icon: <BrainIcon />, href: '#/brain', hint: 'notes', group: 'work' } : null,
     { id: 'connections', label: 'Connections', icon: <Link2Icon />, href: '#/connections', group: 'work' },
     { id: 'jobs', label: 'Bots', icon: <BotIcon />, href: '#/bots', hint: 'jobs', group: 'work' },
     { id: 'usage', label: 'Usage limits', icon: <GaugeIcon />, href: '#/usage', hint: 'usage', group: 'utility' },

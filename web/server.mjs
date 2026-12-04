@@ -613,7 +613,8 @@ const handleApi = createApi({
   operator,
   files: createFiles({ home: os.homedir(), run, touched, roots: config.files.roots }),
   touched,
-  completer: createCompleter({ home: os.homedir(), run }),
+  // `brain:` completes from the same folder as the Brain explorer.
+  completer: createCompleter({ home: os.homedir(), run, brainRoot: config.brain?.root ?? null }),
   differ,
   // The diff reviewer's entries: each checkout's repo + PR, the brief's PRs without a worktree.
   reviewPrs: createReviewPrs({ gh: (args, opts) => run(ghBin, args, opts), differ, clones: () => cli.repos({ all: false }) }),
@@ -629,7 +630,8 @@ const handleApi = createApi({
   }),
   // The spec map's agent layer (groups, extra nodes / edges, notes), per reviewed session.
   specMapAnnotations: createSpecMapAnnotations({ dir: path.join(fleetStateDir(process.env), 'spec-maps') }),
-  notes: createNotes({ config: config.notes, home: os.homedir(), run }),
+  // The Brain explorer (web.brain, or web.notes / ~/.brainrc): served at /api/hosts/:host/notes.
+  notes: createNotes({ config: config.brain, home: os.homedir(), run }),
   // Beads (bd) issues a session works on: on when this host has `bd`.
   beads: (() => {
     const bdBin = resolveBinary('bd');

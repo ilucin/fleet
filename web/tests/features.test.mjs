@@ -28,16 +28,16 @@ test('featureSwitches: booleans per known id; anything else is a config error', 
 });
 
 test('featuresView: absent = on; active = on and nothing missing; beta marked', () => {
-  const view = featuresView({ notes: false }, { inbox: ['inbox.host'] });
+  const view = featuresView({ brain: false }, { inbox: ['inbox.host'] });
   assert.deepEqual(view.map((f) => f.id), FEATURE_IDS);
   const by = Object.fromEntries(view.map((f) => [f.id, f]));
   assert.deepEqual([by.inbox.enabled, by.inbox.ready, by.inbox.active, by.inbox.missing], [true, false, false, ['inbox.host']]);
-  assert.deepEqual([by.notes.enabled, by.notes.active], [false, false]);
+  assert.deepEqual([by.brain.enabled, by.brain.active], [false, false]);
   assert.deepEqual([by.code.enabled, by.code.active], [true, true]);
   assert.equal(by.inbox.beta, true);
   assert.equal(by.operator.beta, true);
   assert.equal(by.code.beta, true);
-  assert.equal(by.notes.beta, false);
+  assert.equal(by.brain.beta, false);
 });
 
 test('a switched-off feature is normalized as if it were not configured', () => {
@@ -48,15 +48,15 @@ test('a switched-off feature is normalized as if it were not configured', () => 
   };
   const on = normalizeConfig(raw, { env: {}, home: '/home/tester' });
   assert.equal(on.inbox.enabled, true);
-  assert.equal(on.notes.root, '/notes');
+  assert.equal(on.brain.root, '/notes');
   assert.equal(on.focus.host, 'laptop');
   assert.equal(on.code.enabled, true);
 
   const off = normalizeConfig({ ...raw, web: { ...raw.web, features: { inbox: false, notes: false, focus: false, code: false } } }, { env: {}, home: '/home/tester' });
-  assert.deepEqual(off.features, { inbox: false, notes: false, focus: false, code: false });
+  assert.deepEqual(off.features, { inbox: false, brain: false, focus: false, code: false }, 'notes: the old name of brain');
   assert.equal(off.inbox.enabled, false);
   assert.equal(off.inbox.host, null);
-  assert.equal(off.notes, null);
+  assert.equal(off.brain, null);
   assert.equal(off.focus.host, null);
   assert.equal(off.code.enabled, false);
 });

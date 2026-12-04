@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react'
-import { ChevronLeftIcon, CodeXmlIcon, NotebookTextIcon, SearchIcon, XIcon } from 'lucide-react'
+import { ChevronLeftIcon, CodeXmlIcon, BrainIcon, SearchIcon, XIcon } from 'lucide-react'
 import { useLocation } from 'wouter'
 
 import { HostDot } from '@/components/HostBadge'
@@ -40,7 +40,7 @@ export interface NotesScreenProps {
 }
 
 /**
- * `#/notes[/<host>[/<path>]]`: browse (folder tree), search (debounced, snippets with the
+ * `#/brain[/<host>[/<path>]]`: browse (folder tree), search (debounced, snippets with the
  * matches marked) and read the markdown notes of any host that has `web.notes.root`.
  */
 export function NotesScreen({ layout = 'screen', searchRef }: NotesScreenProps) {
@@ -173,10 +173,10 @@ export function NotesScreen({ layout = 'screen', searchRef }: NotesScreenProps) 
 
   const notice = !hosts.length ? (
     <Empty title="No notes configured">
-      Point a host at a folder of markdown notes: <code className="font-mono">fleet config set web.notes.root ~/notes</code>, then restart its web server.
+      Point a host at your brain, a folder of markdown notes: <code className="font-mono">fleet config set web.brain.root '"~/notes"'</code> (or Settings → Features), then restart its web server.
     </Empty>
   ) : error && !tree ? (
-    <Empty title="Notes unavailable">{error}</Empty>
+    <Empty title="Brain unavailable">{error}</Empty>
   ) : null
 
   const results = q.trim() && host ? (
@@ -202,7 +202,7 @@ export function NotesScreen({ layout = 'screen', searchRef }: NotesScreenProps) 
                   <Button variant="ghost" size="icon" aria-label="Back" onClick={back} className="-my-1.5 size-11 shrink-0 rounded-xl">
                     <ChevronLeftIcon className="size-6" />
                   </Button>
-                  <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{tree?.name ?? 'Notes'}</span>
+                  <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{tree?.name ?? 'Brain'}</span>
                 </div>
               </ScreenHeader>
             )
@@ -217,13 +217,13 @@ export function NotesScreen({ layout = 'screen', searchRef }: NotesScreenProps) 
 
   if (pane) {
     return (
-      <section aria-label="Notes" className="flex h-full min-w-0 flex-1 flex-col bg-background">
+      <section aria-label="Brain" className="flex h-full min-w-0 flex-1 flex-col bg-background">
         <header
           data-tauri-drag-region="deep"
           className="titlebar titlebar-lead flex shrink-0 items-center gap-2 border-b py-1.5 pr-2 pl-4 [--titlebar-pad:1rem]"
         >
           <h1 className="flex shrink-0 items-center gap-1.5 text-[0.9375rem] font-bold">
-            <NotebookTextIcon className="size-4 text-muted-foreground" /> {tree?.name ?? 'Notes'}
+            <BrainIcon className="size-4 text-muted-foreground" /> {tree?.name ?? 'Brain'}
           </h1>
           {hostPicker}
           <div className="mx-2 flex max-w-xl min-w-0 flex-1">{searchField}</div>
@@ -269,7 +269,7 @@ export function NotesScreen({ layout = 'screen', searchRef }: NotesScreenProps) 
           <Button variant="ghost" size="icon" aria-label="Back" onClick={() => navigate('/')} className="-my-1.5 size-11 shrink-0 rounded-xl">
             <ChevronLeftIcon className="size-6" />
           </Button>
-          <h1 className="min-w-0 flex-1 truncate text-xl font-bold tracking-tight">{tree?.name ?? 'Notes'}</h1>
+          <h1 className="min-w-0 flex-1 truncate text-xl font-bold tracking-tight">{tree?.name ?? 'Brain'}</h1>
         </div>
         <div className="mt-2 flex flex-col gap-2">
           {searchField}

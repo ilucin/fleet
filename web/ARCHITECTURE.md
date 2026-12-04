@@ -50,7 +50,7 @@ lib/reviews.mjs       the diff reviewer's comment threads: prompts with `[review
 lib/asks.mjs          the diff reviewer's side questions: a read-only `claude -p` fork of the session (--resume --fork-session --no-session-persistence), streamed (stream-json) into an in-memory ask the UI polls; never typed into the session
 lib/review-prs.mjs    the diff reviewer's entries: each checkout's GitHub repo + the PR on its branch (gh, cached), the brief's PRs → a checkout / worktree on their branch, else a diff from a clone
 lib/pr-notes.mjs      the diff reviewer over a PR without a session: notes kept per PR under <state>/fleet/pr-notes (thread-shaped), one posted to GitHub as a review comment via gh, or all handed to a session as its first prompt
-lib/complete.mjs      composer autocomplete: skills/commands (built-in, user, project, enabled plugins), the cwd's .md/.plain files, brain notes (~/.brainrc)
+lib/complete.mjs      composer autocomplete: skills/commands (built-in, user, project, enabled plugins), the cwd's .md/.plain files, brain notes (web.brain.root)
 lib/touched.mjs       absolute paths a session's tool calls touched, parsed incrementally from its transcript (for lib/files.mjs)
 lib/brief-format.mjs  session brief file format: parse/serialise, resource + Git-line merge, model-output check, continue prompt (pure)
 lib/brief-extract.mjs brief resources + todos from a transcript (incremental, no model); the conversation delta for the model
@@ -58,7 +58,7 @@ lib/briefs.mjs        brief store (atomic files), budgeted `claude -p` generatio
 lib/dormant.mjs       dormant + recently closed sessions (session recovery): `fleet --local restore [--closed] … --json` errors → HTTP, restore.onBoot
 lib/stacks.mjs        session stacks: `fleet stack` errors → HTTP, sibling spawn dir rule, post-spawn `stack add`, background `stack sync`
 lib/editor.mjs        "Open in editor" links (vscode:// / cursor://, local folder or Remote-SSH)
-lib/notes.mjs         notes explorer: the `web.notes.root` sandbox, tree, frontmatter, built-in search / `searchCmd`
+lib/notes.mjs         Brain explorer: the `web.brain.root` sandbox, tree, frontmatter, built-in search / `searchCmd`
 lib/peers.mjs         peer fetch + one-hop proxy (JSON bodies; uploads streamed up, files/raw streamed down, unbuffered)
 lib/relay.mjs         web.relay: a CONNECT-only proxy to an allowlist of host:port (via an upstream proxy or direct), on its own listener
 lib/api.mjs           /api/* request handling (no UI knowledge)
@@ -93,7 +93,7 @@ The server reads the **shared fleet config** written by `fleet init`:
 | `web.briefs` | `{ enabled, model, idleMs, minIntervalMs, maxDeltaChars, maxCallsPerHour, minNewTurns, minNewChars, maxBriefChars }`, default `{ false, "haiku", 60000, 900000, 12000, 12, 2, 2000, 3000 }` (opt-in): background brief generation on this host (see Session briefs); GET/PUT and a manual regenerate work when off |
 | `web.stacks` | `{ syncMinutes }`, default `{ 2 }` (> 0): how often the background `fleet stack sync` runs — only while the last `fleet list` shows a session in a stack; first run 30 s after start (see Session stacks) |
 | `stacks` | the CLI's (`{ enabled, model }`, default `{ true, "sonnet" }`: whether/which model writes a new StackBrief). The server only reports them in `/api/settings`; a bad value falls back to the default, never a startup error |
-| `web.notes` | `{ root, name?, searchCmd?, exclude? }`, default none (off): the notes explorer over the markdown notes under `root` (`~` expanded, absolute). `name` defaults to the root's basename; `searchCmd` is an argv array (or a space-separated string) run with cwd = root — `{query}` is the query as one argument, `{args}` one argument per word, neither → the query is appended; `exclude` = extra names / root-relative paths to hide (see Notes) |
+| `web.brain` | `{ root, name?, searchCmd?, exclude? }`, default none (off; `web.notes` is its old name, read when `web.brain` is absent; without a root in either, `brain_root:` from `~/.brainrc` when that folder exists): the Brain explorer and the composer's `brain:` autocomplete over the markdown notes under `root` (`~` expanded, absolute). `name` defaults to `Brain`; `searchCmd` is an argv array (or a space-separated string) run with cwd = root — `{query}` is the query as one argument, `{args}` one argument per word, neither → the query is appended; `exclude` = extra names / root-relative paths to hide (see Notes) |
 | `web.files.roots` | array of dirs (`~` expanded, default `[]`): extra places a relative path in chat may live, tried after the session's touched files (see files). They add candidates only; the sandbox stays `$HOME` + cwd |
 | `grouping.host` | the host whose server runs grouping; set, it is the only one (a `web.grouping.enabled` elsewhere is ignored) and every other server proxies `/api/groups` to it |
 | `restore.onBoot` | `true`: at start, `fleet --local restore --all` once when this host has dormant sessions — once per boot (marker `${XDG_STATE_HOME:-~/.local/state}/fleet/web-restored-boot`), logged. Default `false`; a non-boolean is a config error. Recently closed sessions are never included (`restore.keepClosedDays` is the CLI's) |
@@ -226,7 +226,7 @@ JSON everywhere, same origin, no auth. Errors are `{ "error": "message" }`.
 | GET | `/api/hosts/:host/sessions/:id/files/raw` | `?path=<as in chat or absolute>`, `&download=1` | the file's bytes (streamed; see Files). 400 no path / a directory, 403 outside the sandbox, 404 missing, 413 text over 5 MB inline |
 | POST | `/api/hosts/:host/sessions/:id/files/open` | `{ path }` | `{ ok, host, path, revealed, command }` — 403/404 as raw, 501 no `open`/`xdg-open` on the host, 502 the opener failed |
 | GET | `/api/hosts/:host/sessions/:id/brief` | | `Brief` (below). No brief yet → the empty skeleton with `exists: false` (not an error). A session that is gone: served from its file by full id, else 404 |
-| GET | `/api/hosts/:host/notes/tree` | | `{ host, name, root (~/…), rootAbs, searchEngine: builtin \| command, files: [NoteEntry], truncated, scannedAt, editorUrl }` — 501 when `web.notes.root` is unset on that host, 503 when the root is missing |
+| GET | `/api/hosts/:host/notes/tree` | | `{ host, name, root (~/…), rootAbs, searchEngine: builtin \| command, files: [NoteEntry], truncated, scannedAt, editorUrl }` — 501 when `web.brain.root` is unset on that host, 503 when the root is missing |
 | GET | `/api/hosts/:host/notes/search` | `?q=<query>&limit=50` (1..200) | `{ host, q, engine, fallback?, results: [{ path, kind, title, mtime, score, matches: [{ line, text, ranges: [[start, end]] }], more }], total, ms }` |
 | GET | `/api/hosts/:host/notes/file` | `?path=<root-relative>` | `{ host, path, abs, kind, size, mtime, title, encrypted, meta: [[key, value \| [values]]], body, bodyLine, text, editorUrl }` — 400 bad path / an image, 404 not listed, 413 over 2 MB |
 | GET | `/api/hosts/:host/notes/raw` | `?path=<root-relative image>` | the image bytes (streamed, also through a peer); 400 for anything but an image |
@@ -271,7 +271,7 @@ Proxied to a peer like the other session routes (PUT bodies included).
 `stacks` is that host's session stacks, compact (what its `fleet stack` calls last showed); the server building a merged view stamps `stack: { id, label, host }` on the rows of members that run on other hosts (`lib/stacks.mjs#stampForeign`), since only a stack's home host lists it.
 Each host advertises its own `spawnDirs` (absolute paths on that host; the New session menu), its
 `hiddenSpawnDirs` when it has any (allowed, not offered: the embed view accepts them), its `home` (to expand a
-`~/…` path from a client, e.g. the embed view's `dir`; older servers omit it) and, when it has `web.notes.root`, `notes`.
+`~/…` path from a client, e.g. the embed view's `dir`; older servers omit it) and, when it has `web.brain.root`, `notes`.
 
 **Session** = the `fleet list --json` object + `host` + `editorUrl` (for its cwd; set by the server that answered). Sorted `waiting` → `busy` → `idle` →
 `unknown`, then `updated_at` descending.
@@ -373,7 +373,7 @@ the 20s timeout covers the response head only). **open** runs `open <path>` (mac
 runnable extension (`.app`, `.command`, `.sh`, `.py`, `.pkg`, `.webloc`, …) is revealed instead
 (`open -R` / `xdg-open <dir>`, `revealed: true`).
 
-**notes** (the notes explorer, `web.notes`). Everything is root-relative: a path must be plain
+**notes** (the Brain explorer, `web.brain`). Everything is root-relative: a path must be plain
 (no leading `/`, no `..`, no hidden segment, no NUL / backslash — else 400), resolve after
 `realpath` inside the root's realpath (a symlink out is refused) and be a file the tree lists
 (else 404). The tree lists `.md`/`.markdown`/`.mdx`…, common text files (`.txt`, `.json`, `.yaml`,

@@ -163,7 +163,7 @@ export function Composer({
     : completions.error
       ? `Couldn't list: ${completions.error}`
       : completing?.kind === 'brain' && completions.data?.available === false
-        ? `No brain on ${host} (no brain_root in ~/.brainrc)`
+        ? `No brain on ${host} (web.brain.root)`
         : null
   const popupId = useId()
   const pick = (s: Suggestion) => {

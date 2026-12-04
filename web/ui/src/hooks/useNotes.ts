@@ -35,7 +35,7 @@ export function useNotesTree(host: string | null) {
         setState((s) => (s.host === host ? { host, tree, error: null } : s))
       } catch (err) {
         if (isAbortError(err)) return
-        const error = err instanceof ApiError && err.status === 501 ? `Notes are not configured on ${host}` : (err as Error)?.message || 'could not load notes'
+        const error = err instanceof ApiError && err.status === 501 ? `No brain configured on ${host}` : (err as Error)?.message || 'could not load notes'
         setState((s) => (s.host === host ? { ...s, error } : s))
       }
     },

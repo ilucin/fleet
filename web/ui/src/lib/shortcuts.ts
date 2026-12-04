@@ -254,7 +254,7 @@ export const SHORTCUT_HELP: { title: string; items: ShortcutHelp[] }[] = [
     title: 'Layout',
     items: [
       { action: 'view', label: 'Switch List / Board (sessions grouped by work)' },
-      { action: 'notes', label: 'Notes explorer (Esc back to the sessions)' },
+      { action: 'notes', label: 'Brain explorer (Esc back to the sessions)' },
       { action: 'scratchpad', label: 'Scratchpad: a floating, autosaved text buffer (again or Esc closes it)' },
       { action: 'help', label: 'This help' },
     ],

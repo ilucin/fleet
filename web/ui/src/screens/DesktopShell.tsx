@@ -18,7 +18,7 @@ import {
   MonitorIcon,
   MoonIcon,
   NotebookPenIcon,
-  NotebookTextIcon,
+  BrainIcon,
   PaletteIcon,
   PencilIcon,
   PlusIcon,
@@ -133,7 +133,7 @@ export function DesktopShell() {
   const prsOpen = isPrsLocation(location)
   // `#/tasks`: the tasks board too.
   const tasksOpen = isTasksLocation(location)
-  // `#/notes…`: the notes explorer, in the pane.
+  // `#/brain…`: the Brain explorer, in the pane.
   const notesLoc = parseNotesLocation(location)
   const notesOpen = notesLoc !== null
   // `#/review/:host/:id`: the diff reviewer (with the session beside it) takes the whole window.
@@ -587,7 +587,7 @@ export function DesktopShell() {
           : []),
         { id: 'scratchpad', label: 'Scratchpad', icon: <NotebookPenIcon />, shortcut: shortcutHint('scratchpad'), keywords: ['editor', 'text', 'paste', 'clipboard', 'draft'], run: () => scratchpad.show() },
         ...(notesHosts.length
-          ? [{ id: 'notes', label: 'Notes…', icon: <NotebookTextIcon />, shortcut: shortcutHint('notes'), keywords: ['notes', 'markdown', 'knowledge', 'wiki', 'search'], run: () => navigate(notesHref()) }]
+          ? [{ id: 'notes', label: 'Brain…', icon: <BrainIcon />, shortcut: shortcutHint('notes'), keywords: ['brain', 'notes', 'markdown', 'knowledge', 'wiki', 'search'], run: () => navigate(notesHref()) }]
           : []),
         ...(settings.inbox
           ? [
@@ -651,7 +651,7 @@ export function DesktopShell() {
         { id: 'help', label: 'Keyboard shortcuts', icon: <KeyboardIcon />, shortcut: shortcutHint('help'), run: () => setHelpOpen(true) },
       ],
     },
-    { heading: paletteNotes ? `Notes · ${paletteNotes.name} (${paletteNotesHost})` : 'Notes', items: noteItems },
+    { heading: paletteNotes ? `Brain · ${paletteNotes.name} (${paletteNotesHost})` : 'Brain', items: noteItems },
     {
       heading: 'Filter',
       items: STATUS_FILTERS.map((f) => ({

@@ -1501,7 +1501,7 @@ export function createApi({
       operator: [...(tts ? [] : ['OPENAI_TEXT_TO_SPEECH_API_KEY']), ...(stt ? [] : [sttKey])],
       dictation: stt ? [] : [sttKey],
       memos: stt ? [] : [sttKey],
-      notes: config.notes ? [] : ['web.notes.root'],
+      brain: config.brain ? [] : ['web.brain.root'],
       focus: !config.focus?.host
         ? ['web.focus.host']
         : config.focus.host === config.self && !(config.focus.start && config.focus.stop)

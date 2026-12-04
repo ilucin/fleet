@@ -48,10 +48,10 @@ export const FEATURES = [
     requires: ['OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY', 'optional: web.memos.dir, the folder the notes go to'],
   },
   {
-    id: 'notes',
-    label: 'Notes',
-    summary: 'Browse and search a folder of markdown notes next to your sessions.',
-    requires: ['web.notes.root: the notes folder'],
+    id: 'brain',
+    label: 'Brain',
+    summary: 'Your brain, a folder of markdown notes: browse and search it next to your sessions, and reference a note as brain:<name> in a message.',
+    requires: ['web.brain.root: the notes folder (else brain_root from ~/.brainrc)'],
   },
   {
     id: 'focus',
@@ -69,6 +69,9 @@ export const FEATURES = [
 
 export const FEATURE_IDS = FEATURES.map((f) => f.id);
 
+/** Old feature ids still read from the config: `notes` is now `brain`. */
+const FEATURE_ALIASES = { notes: 'brain' };
+
 /**
  * `web.features` → { [id]: boolean } (only the ids set). Throws on a non-object, an unknown id or
  * a non-boolean value, like the rest of the config.
@@ -77,9 +80,12 @@ export function featureSwitches(raw) {
   if (raw == null) return {};
   if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('config.web.features must be an object { <feature>: true | false }');
   const out = {};
-  for (const [id, on] of Object.entries(raw)) {
-    if (!FEATURE_IDS.includes(id)) throw new Error(`config.web.features.${id}: unknown feature (known: ${FEATURE_IDS.join(', ')})`);
-    if (typeof on !== 'boolean') throw new Error(`config.web.features.${id} must be true or false`);
+  for (const [key, on] of Object.entries(raw)) {
+    const id = FEATURE_ALIASES[key] ?? key;
+    if (!FEATURE_IDS.includes(id)) throw new Error(`config.web.features.${key}: unknown feature (known: ${FEATURE_IDS.join(', ')})`);
+    if (typeof on !== 'boolean') throw new Error(`config.web.features.${key} must be true or false`);
+    // The current id wins over its old name when both are set.
+    if (key !== id && id in raw) continue;
     out[id] = on;
   }
   return out;

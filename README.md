@@ -135,7 +135,7 @@ Without it, it is meant to be reachable only over your
 tailnet: bind it to the Tailscale interface (or firewall it) and never expose it publicly. A
 Host/Origin guard refuses DNS rebinding and cross-site requests from pages open in your browser
 ([docs/architecture.md](docs/architecture.md)), but it is not a login. Anyone
-who can reach the port can type into your Claude sessions (and read the notes under `web.notes.root`, when set). See
+who can reach the port can type into your Claude sessions (and read the notes under `web.brain.root`, when set). See
 [docs/setup.md#security](docs/setup.md#security).
 
 ## License

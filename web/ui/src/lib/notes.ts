@@ -1,4 +1,4 @@
-// Notes explorer helpers (pure): the folder tree, `#/notes/…` routes, note-to-note links
+// Brain explorer helpers (pure): the folder tree, `#/brain/…` routes (`#/notes/…`, the old name, still parses), note-to-note links
 // (relative markdown links and `[[wiki]]` links) and search-match highlighting.
 import type { NoteEntry } from '@/api/types'
 import { basename, dirname, normalizePath } from '@/lib/paths'
@@ -53,15 +53,16 @@ export function ancestorDirs(path: string): string[] {
 
 const encPath = (p: string) => p.split('/').map(encodeURIComponent).join('/')
 
-/** `#/notes`, `#/notes/<host>`, `#/notes/<host>/<path…>` (segments encoded). */
+/** `#/brain`, `#/brain/<host>`, `#/brain/<host>/<path…>` (segments encoded). */
 export function notesHref(host?: string | null, path?: string | null): string {
-  if (!host) return '/notes'
-  return path ? `/notes/${encodeURIComponent(host)}/${encPath(path)}` : `/notes/${encodeURIComponent(host)}`
+  if (!host) return '/brain'
+  return path ? `/brain/${encodeURIComponent(host)}/${encPath(path)}` : `/brain/${encodeURIComponent(host)}`
 }
 
-/** A hash location → the explorer's host + note path, or null when it is not a notes route. */
+/** A hash location → the explorer's host + note path, or null when it is not a brain route
+ *  (`#/brain…`, or `#/notes…` from before the rename). */
 export function parseNotesLocation(location: string): { host: string | null; path: string | null } | null {
-  const m = /^\/notes(?:\/([^/]*)(?:\/(.*))?)?\/?$/.exec(location)
+  const m = /^\/(?:brain|notes)(?:\/([^/]*)(?:\/(.*))?)?\/?$/.exec(location)
   if (!m) return null
   let host: string | null = null
   try {

@@ -151,6 +151,13 @@ test('brain: notes under brain_root with titles and refs; absent without a ~/.br
   assert.deepEqual(await createCompleter({ home: fx.home, run: noGit }).list('brain', null), { available: false, notes: [] });
 });
 
+test('brain: the configured brain folder (web.brain.root) wins over ~/.brainrc; null = no brain', async (t) => {
+  const fx = fixture(t);
+  const c = createCompleter({ home: fx.home, run: noGit, brainRoot: path.join(fx.home, 'brain', 'dev') });
+  assert.deepEqual((await c.list('brain', null)).notes, [{ ref: 'fleet', path: 'fleet/fleet.md', title: 'Fleet notes' }]);
+  assert.deepEqual(await createCompleter({ home: fx.home, run: noGit, brainRoot: null }).list('brain', null), { available: false, notes: [] });
+});
+
 // --- over HTTP: laptop proxies to workstation ------------------------------------------
 
 function listen(server) {

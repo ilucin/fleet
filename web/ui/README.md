@@ -82,7 +82,7 @@ src/
                       desktop icons) come from a shared design system kept outside this repo; Default is unchanged
   lib/newWindow.ts    ⌘-click (Ctrl, middle click) on anything that navigates opens a new window: the main router's
                       `aroundNav` turns the navigate of a modified click into `window.open` (a tab; in Fleet.app a window)
-  lib/notes.ts        notes explorer: buildTree(), notesHref() / parseNotesLocation() (`#/notes/<host>/<path>`),
+  lib/notes.ts        Brain explorer: buildTree(), notesHref() / parseNotesLocation() (`#/brain/<host>/<path>`; `#/notes…` parses too),
                       indexNotes() + resolveNoteLink() (relative + `[[wiki]]` links), splitRanges(), highlightTerms()
   lib/review.ts       diff reviewer: reviewHref() / parseReviewLocation() (`#/review/<host>/<id>`), fileTree() +
                       treeOrder(), splitRows() (side-by-side pairing), fileSignature() (Viewed resets on change),
@@ -158,7 +158,7 @@ src/
   components/notes/   NoteTree, NoteResults / RecentNotes, NoteView (frontmatter, body, actions), SendNoteDialog
   screens/            ListScreen (`#/`), SessionScreen (`#/s/:host/:id`; `layout="pane"` on desktop),
                       SettingsScreen (`#/settings`; `layout="pane"` on desktop),
-                      NotesScreen (`#/notes[/<host>[/<path>]]`; `layout="pane"` on desktop),
+                      NotesScreen (`#/brain[/<host>[/<path>]]`; `layout="pane"` on desktop),
                       JobsScreen (`#/bots`; `layout="pane"` on desktop),
                       ReviewScreen (`#/review/:host/:id`; desktop: file tree | diff | the session),
                       DesktopShell (≥ lg master–detail + the keyboard handler)
@@ -167,7 +167,7 @@ src/
 
 ## Conventions
 
-- **Routing**: wouter with hash location, (`#/`, `#/s/<host>/<id>`; plus `#/settings`, `#/notes…`),
+- **Routing**: wouter with hash location, (`#/`, `#/s/<host>/<id>`; plus `#/settings`, `#/brain…`),
   so no server SPA fallback is needed and old bookmarks/PWA installs keep working.
 - **Data**: one `FleetProvider` polls `/api/fleet` for the whole app; screens read it with
   `useFleet()` (`fleet`, `fleetAt`, `error`, `refreshing`, `refresh()`, `applyFleet()`).
@@ -480,8 +480,8 @@ src/
   Resolve and Remove. A thread whose lines changed is *Outdated*; one whose lines left the diff
   shows at the top of its file, one whose file left the diff at the bottom. Polled every 2 s
   while an answer is due, else every 10 s.
-- **Notes** (`#/notes[/<host>[/<path>]]`; ../ARCHITECTURE.md → notes): browse, search and read the
-  markdown notes of any host with `web.notes.root` (hosts come from `/api/fleet` entries carrying
+- **Brain** (`#/brain[/<host>[/<path>]]`, `#/notes…` its old route; ../ARCHITECTURE.md → notes): browse, search and read the
+  markdown notes of any host with `web.brain.root` (hosts come from `/api/fleet` entries carrying
   `notes`; the last one used is `fleet.notesHost`). Reached from the ⋯ More menu in the mobile
   list header, the desktop top bar, ⌘K → Notes… (the palette also
   lists the first notes host's 300 most recent notes) and ⌘⇧E. Folder tree (expanded folders
@@ -579,6 +579,6 @@ New Session** menu item that dispatches a `fleet:command` DOM event into the pag
 | ⌘/Ctrl+`B` | switch List / Board |
 | ⌘/Ctrl+`\` | toggle the sidebar |
 | ⌘/Ctrl+`I` | toggle the details panel (brief + session details) |
-| ⌘/Ctrl+⇧`E` | notes explorer (again, or `Esc`: back to the sessions) |
+| ⌘/Ctrl+⇧`E` | Brain explorer (again, or `Esc`: back to the sessions) |
 | ⌘/Ctrl+`K` | command palette: jump to any session (all hosts, ignores filters), actions (Settings…, Refresh now, Open in VS Code), filters, theme |
 | ⌘/Ctrl+`?`, ⌘/Ctrl+`/` | shortcuts help |

@@ -231,15 +231,32 @@ test('search command: {query} substituted, cwd = root, output mapped to listed f
   assert.ok(fb.results.some((x) => x.path === 'recipes/soup.md'));
 });
 
-test('config: web.notes parsed, off by default, bad shapes rejected', () => {
+test('config: web.brain (or its old name web.notes) parsed, off by default, bad shapes rejected', () => {
   const opts = { env: {}, home: '/home/tester' };
-  assert.equal(normalizeConfig({}, opts).notes, null);
-  const c = normalizeConfig({ web: { notes: { root: '~/notes', searchCmd: '~/bin/search -n {query}', exclude: ['/drafts/'] } } }, opts).notes;
-  assert.deepEqual(c, { root: '/home/tester/notes', name: 'notes', searchCmd: ['/home/tester/bin/search', '-n', '{query}'], exclude: ['drafts'] });
-  assert.equal(normalizeConfig({ web: { notes: { root: '/n', name: 'Wiki' } } }, opts).notes.name, 'Wiki');
-  for (const bad of [{ root: 'rel/dir' }, { root: '' }, { root: '/n', searchCmd: [] }, { root: '/n', searchCmd: [1] }, { root: '/n', exclude: 'x' }, 'x']) {
-    assert.throws(() => normalizeConfig({ web: { notes: bad } }, opts), /web\.notes/);
+  assert.equal(normalizeConfig({}, opts).brain, null);
+  for (const key of ['brain', 'notes']) {
+    const c = normalizeConfig({ web: { [key]: { root: '~/notes', searchCmd: '~/bin/search -n {query}', exclude: ['/drafts/'] } } }, opts).brain;
+    assert.deepEqual(c, { root: '/home/tester/notes', name: 'Brain', searchCmd: ['/home/tester/bin/search', '-n', '{query}'], exclude: ['drafts'] });
+    assert.equal(normalizeConfig({ web: { [key]: { root: '/n', name: 'Wiki' } } }, opts).brain.name, 'Wiki');
+    for (const bad of [{ root: 'rel/dir' }, { root: '' }, { root: '/n', searchCmd: [] }, { root: '/n', searchCmd: [1] }, { root: '/n', exclude: 'x' }, 'x']) {
+      assert.throws(() => normalizeConfig({ web: { [key]: bad } }, opts), new RegExp(`web\\.${key}`));
+    }
   }
+  // web.brain wins over web.notes.
+  assert.equal(normalizeConfig({ web: { brain: { root: '/b' }, notes: { root: '/n' } } }, opts).brain.root, '/b');
+});
+
+test('config: with no root in web.brain nor web.notes, brain_root from ~/.brainrc (when that folder exists)', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-brainrc-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const opts = { env: {}, home };
+  fs.writeFileSync(path.join(home, '.brainrc'), 'brain_root: ~/brain\n');
+  assert.equal(normalizeConfig({}, opts).brain, null, 'the folder does not exist yet');
+  fs.mkdirSync(path.join(home, 'brain'));
+  assert.deepEqual(normalizeConfig({}, opts).brain, { root: path.join(home, 'brain'), name: 'Brain', searchCmd: null, exclude: [] });
+  assert.equal(normalizeConfig({ web: { brain: { root: '/elsewhere' } } }, opts).brain.root, '/elsewhere');
+  assert.equal(normalizeConfig({ web: { brain: { name: 'Mine' } } }, opts).brain.name, 'Mine', 'a brain without a root still falls back');
+  assert.equal(normalizeConfig({ web: { features: { brain: false } } }, opts).brain, null);
 });
 
 function listen(server) {
