@@ -37,7 +37,7 @@ export const FEATURES = [
     summary: "VS Code's web UI on a session's checkout, beside its chat (code serve-web on the session's host).",
     requires: ['VS Code (its `code` CLI) on each host that serves it'],
     beta: true,
-    settings: [{ key: 'web.code.cli', label: 'code CLI', kind: 'path', placeholder: 'code (from PATH)', hint: 'Path to the `code` CLI, when it is not on PATH.' }],
+    settings: [{ key: 'web.code.cli', label: 'code CLI', kind: 'path', placeholder: 'code (from PATH)', hint: 'Path to the VS Code CLI, when it is not on PATH.' }],
   },
   {
     id: 'dictation',

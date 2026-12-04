@@ -249,7 +249,7 @@ function FeatureSettingsForm({ feature: f, onSaved }: { feature: Feature; onSave
                 autoCapitalize="off"
                 autoCorrect="off"
                 onChange={(e) => set(e.target.value)}
-                className={cn('h-8 text-sm', (s.kind === 'command' || s.kind === 'path') && 'font-mono text-xs')}
+                className={cn('h-8 placeholder:text-dimmer/70', (s.kind === 'command' || s.kind === 'path') && 'font-mono md:text-xs')}
               />
             )}
             {s.hint ? <p className="text-[0.6875rem] text-dimmer">{s.hint}</p> : null}

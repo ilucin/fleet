@@ -765,7 +765,7 @@ servers[0].listen(config.port, addresses[0], () => {
     inbox.start();
     const ib = config.inbox;
     log(`[fleet-web] inbox on (${inboxSlackApi ? `Slack poller every ${ib.slackMinutes}m, ${ib.slackModel}; ` : ''}${ib.comms ? `${inboxSlackApi ? 'mail' : 'Slack + mail'} every ${ib.scanMinutes}m in work hours, ${ib.model}` : 'no connector scan'}; brief ${ib.briefModel}, ≥ ${ib.briefMinutes}m apart)`);
-  } else if (config.inbox.host) {
+  } else if (config.inbox.host && config.inbox.host !== config.self) {
     log(`[fleet-web] inbox: served by ${config.inbox.host}`);
   }
   queue.start();
