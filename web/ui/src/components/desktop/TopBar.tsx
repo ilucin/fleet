@@ -59,7 +59,7 @@ export function TopBar({ list, now, view, onView, searchRef, onSearchNav, onNew,
       <h1 className="text-lg font-bold tracking-tight">Fleet</h1>
       <SessionFilters list={list} hostPicker={false} />
 
-      <div className="relative w-64 min-w-40">
+      <div className="relative w-32">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-dimmer" />
         <Input
           ref={searchRef}
@@ -68,7 +68,7 @@ export function TopBar({ list, now, view, onView, searchRef, onSearchNav, onNew,
           autoCorrect="off"
           autoCapitalize="none"
           spellCheck={false}
-          placeholder="Search name, title, cwd…"
+          placeholder="Search"
           aria-label="Search sessions"
           aria-keyshortcuts={ariaShortcut('search')}
           value={query}
