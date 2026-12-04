@@ -42,7 +42,11 @@ cat > build/ExportOptions.plist <<PLIST
 </dict></plist>
 PLIST
 
-xcodebuild -exportArchive -archivePath "$ARCHIVE" \
+if ! xcodebuild -exportArchive -archivePath "$ARCHIVE" \
   -exportOptionsPlist build/ExportOptions.plist -exportPath build/export \
-  "${AUTH[@]}" 2>&1 | grep -E "Upload succeeded|error|EXPORT" || true
+  "${AUTH[@]}" > build/export.log 2>&1; then
+  grep -E "error|EXPORT" build/export.log
+  echo "✗ Upload failed (build/export.log)"
+  exit 1
+fi
 echo "✓ Uploaded build $BUILD: it shows up in TestFlight once Apple has processed it."
