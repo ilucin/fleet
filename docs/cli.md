@@ -255,8 +255,13 @@ since the session last reviewed.
 **Starting a session from GitHub**: with `github.spawn` set, a review requested from the account on
 a PR no session follows opens a new session on `github.host`, connected to the PR, the request as its
 first prompt — only when the person who requested it is in `github.spawn.from` (GitHub logins, or
-`"anyone"`; none = nobody), and only for requests made after the bridge first ran.
-`fleet config set github '{"host":"<host>","spawn":{"dir":"~/work","model":"opus","keep":"1d","from":["<login>"]}}'`
+`"anyone"`) or the PR's repository is in `github.spawn.repos` (`"owner/name"`, or `"owner/*"` for all
+of an owner's repositories; whoever asked — the PR's author, CODEOWNERS, a team's auto-assignment).
+Either match is enough, both compare case-insensitively; both empty = nobody. Only for requests made
+after the bridge first ran, and only requests of the account itself: a request of a team it is in
+(a CODEOWNERS team that GitHub does not expand to members) starts nothing — name the account in
+CODEOWNERS, or let the team's auto-assignment pick it.
+`fleet config set github '{"host":"<host>","spawn":{"dir":"~/work","model":"opus","keep":"1d","from":["<login>"],"repos":["<owner>/<repo>"]}}'`
 (`keep`, default `1d`: such sessions sleep after that long idle; the next event resumes them, and if
 that fails a new session takes the connection over and reads the PR's history first). Once its PR is
 merged or closed, such a session is put to sleep as soon as it is idle (after a 10-minute grace);

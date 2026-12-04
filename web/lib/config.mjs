@@ -314,6 +314,7 @@ export function resolveUiDir(uiRaw, { webRoot = null, home = os.homedir() } = {}
 const SLACK_USER_RE = /^[UW][A-Z0-9]+$/;
 
 const GH_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const GH_REPO_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/(?:[A-Za-z0-9_.-]+|\*)$/;
 
 /** `<section>.bridges`: `{ "<session host>": "<bridge host>" }` — hosts whose sessions another bridge links. */
 function bridgeMap(raw, section) {
@@ -333,11 +334,13 @@ function bridgeMap(raw, section) {
  * server. `{ dir?, model?, harness?, keep?, task?, from }` — `dir` a spawn dir (`~/…` is this
  * host's home), `keep` how long an idle session stays open (a duration like 12h or 1d, or
  * "never"; default 1d), `from` the GitHub logins whose request may start one ("anyone" for
- * everyone; none = nobody).
+ * everyone), `repos` the repositories (`owner/name`, or `owner/*` for all of an owner's) whose PRs
+ * start one whoever asked (a reviewer CODEOWNERS or a team's auto-assignment picks). Either match is
+ * enough; both empty = nobody. Both compare case-insensitively.
  */
 export function githubSpawn(raw) {
   if (raw == null || raw === false) return null;
-  if (!isObject(raw)) throw new Error('config.github.spawn must be an object { dir, model, harness, keep, task, from }');
+  if (!isObject(raw)) throw new Error('config.github.spawn must be an object { dir, model, harness, keep, task, from, repos }');
   const str = (k) => {
     const v = raw[k];
     if (v == null || v === '') return null;
@@ -350,6 +353,11 @@ export function githubSpawn(raw) {
     else if (Array.isArray(raw.from) && raw.from.every((u) => typeof u === 'string' && GH_LOGIN_RE.test(u.trim().replace(/^@/, '')))) from = raw.from.map((u) => u.trim().replace(/^@/, ''));
     else throw new Error('config.github.spawn.from must be "anyone" or a list of GitHub logins');
   }
+  let repos = [];
+  if (raw.repos != null) {
+    if (Array.isArray(raw.repos) && raw.repos.every((r) => typeof r === 'string' && GH_REPO_RE.test(r.trim()))) repos = raw.repos.map((r) => r.trim());
+    else throw new Error('config.github.spawn.repos must be a list of repositories like "owner/name" or "owner/*"');
+  }
   let keep = 24 * 60;
   if (raw.keep != null && raw.keep !== '') {
     const k = String(raw.keep).trim().toLowerCase();
@@ -361,7 +369,7 @@ export function githubSpawn(raw) {
       keep = mins;
     }
   }
-  return { dir: str('dir'), model: str('model'), harness: str('harness'), task: str('task'), keep, from };
+  return { dir: str('dir'), model: str('model'), harness: str('harness'), task: str('task'), keep, from, repos };
 }
 
 const PRODUCTIVE_FROM_RE = /^(\d+|[^\s@]+@[^\s@]+\.[^\s@]+)$/;
@@ -382,7 +390,7 @@ export function productiveSpawn(raw) {
     else throw new Error('config.productive.spawn.from must be "anyone" or a list of Productive person ids or emails');
   }
   // The rest is github.spawn's shape (dir, model, harness, task, keep).
-  const g = githubSpawn({ ...raw, from: [] });
+  const { repos: _repos, ...g } = githubSpawn({ ...raw, from: [], repos: null });
   return { ...g, from };
 }
 

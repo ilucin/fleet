@@ -19,7 +19,9 @@
 //
 // Starting from GitHub (config `github.spawn`): a review requested from the account on a PR no
 // session follows opens a new session for it, linked, the request as its first prompt — when
-// the person who requested it is in `spawn.from` (a list of GitHub logins; none = nobody).
+// the person who requested it is in `spawn.from` (a list of GitHub logins), or the PR's repository
+// is in `spawn.repos` (`owner/name` or `owner/*`: whoever asked, e.g. CODEOWNERS or a team's
+// auto-assignment). Either match is enough; both empty = nobody.
 // Requests made before the bridge first ran never start one.
 //
 // Notifications can be late or lost (GitHub's own incidents), so a sweep backs them up: every
@@ -311,16 +313,31 @@ export function eventsPrompt(l, events, pr) {
   return out.join('\n');
 }
 
+/**
+ * May a review request by `actor` on a PR in `repo` start a session (`github.spawn`)? The requester
+ * in `from` ("anyone" = everyone) or the repository in `repos` (`owner/name`, `owner/*`), any case.
+ */
+export function spawnAllows(cfg, actor, repo) {
+  const from = Array.isArray(cfg?.from) ? cfg.from : [];
+  if (from.some((f) => f === 'anyone' || same(f, actor))) return true;
+  const [owner, name] = String(repo ?? '').toLowerCase().split('/');
+  if (!owner || !name) return false;
+  return (Array.isArray(cfg?.repos) ? cfg.repos : []).some((r) => {
+    const [o, n] = String(r).toLowerCase().split('/');
+    return o === owner && (n === '*' || n === name);
+  });
+}
+
 /** The first prompt of a session started by a review request. */
 export function requestPrompt(pr, actor, login) {
-  return `@${actor} requested your review (as @${login}) on ${pr.repo}#${pr.number}. Review it: read the whole diff and enough context, check CI, then leave your review on the PR.`;
+  return `${actor ? `@${actor}` : 'GitHub'} requested your review (as @${login}) on ${pr.repo}#${pr.number}. Review it: read the whole diff and enough context, check CI, then leave your review on the PR.`;
 }
 
 const tmuxName = (repo, number) => `review-${String(repo).split('/').pop()}-${number}`.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 40);
 
 /**
  * @param deps
- *   settings      { spawn: { dir, model, harness, keep (minutes), from: [login], task } | null, login?, cli?, notifications? } — read live
+ *   settings      { spawn: { dir, model, harness, keep (minutes), from: [login], repos: ['owner/name' | 'owner/*'], task } | null, login?, cli?, notifications? } — read live
  *                 `login`: the account's login when `gh api user` cannot tell (an app's token); `cli`: the command a
  *                 session posts with (default `gh`); `notifications: false`: no inbox (an app) — linked PRs are read
  *                 every few minutes only
@@ -635,16 +652,15 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
     if (events.some(wakes)) schedule(0);
   }
 
-  /** A review request on a PR nobody follows: start a session when the requester may. */
+  /** A review request on a PR nobody follows: start a session when the requester or the repository may. */
   async function maybeStart(pr) {
     const cfg = settings.spawn;
     if (!cfg || !spawn) return;
     const req = pr.requests.at(-1);
     if (!req || state.started.includes(req.key)) return;
     if (!req.at || req.at < state.since) return; // asked before the bridge ran
-    const from = Array.isArray(cfg.from) ? cfg.from : [];
-    if (!from.some((f) => f === 'anyone' || same(f, req.actor))) {
-      log(`[github] ${pr.repo}#${pr.number}: review requested by @${req.actor}, not in github.spawn.from — no session`);
+    if (!spawnAllows(cfg, req.actor, pr.repo)) {
+      log(`[github] ${pr.repo}#${pr.number}: review requested by ${req.actor ? `@${req.actor}` : 'GitHub'}, neither the requester in github.spawn.from nor the repository in github.spawn.repos — no session`);
       state.started.push(req.key);
       await save();
       return;
@@ -655,7 +671,7 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
     starting.add(key);
     try {
       const l = await startSession(pr, { first: requestPrompt(pr, req.actor, login), startedBy: { login: req.actor, at: req.at } });
-      log(`[github] ${l.id}: ${l.sessionName} started by @${req.actor}'s review request on ${ref(l)}`);
+      log(`[github] ${l.id}: ${l.sessionName} started by ${req.actor ? `@${req.actor}'s` : 'a'} review request on ${ref(l)}`);
     } catch (err) {
       if (err?.overloaded) {
         // The host holds new sessions (lib/load.mjs): not consumed, the tick tries it again.

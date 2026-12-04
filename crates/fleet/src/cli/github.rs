@@ -77,12 +77,21 @@ pub fn list(json: bool) -> Result<()> {
         v["host"].as_str().unwrap_or("?"),
         v["login"].as_str().unwrap_or("?")
     );
-    match v["spawn"]["from"].as_array() {
-        Some(from) if !from.is_empty() => {
-            let names: Vec<&str> = from.iter().filter_map(Value::as_str).collect();
-            println!("review requests start sessions from: {}", names.join(", "));
-        }
-        _ => println!("review requests start no sessions (github.spawn)"),
+    let list = |k: &str| -> Vec<&str> {
+        v["spawn"][k]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
+    };
+    let (from, repos) = (list("from"), list("repos"));
+    if !from.is_empty() {
+        println!("review requests start sessions from: {}", from.join(", "));
+    }
+    if !repos.is_empty() {
+        println!("review requests start sessions in: {}", repos.join(", "));
+    }
+    if from.is_empty() && repos.is_empty() {
+        println!("review requests start no sessions (github.spawn)");
     }
     let links = v["links"].as_array().cloned().unwrap_or_default();
     if links.is_empty() {

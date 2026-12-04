@@ -13,6 +13,7 @@ import { githubSpawn, normalizeConfig } from '../lib/config.mjs';
 import {
   createGithubBridge,
   eventsPrompt,
+  spawnAllows,
   mentions,
   newEvents,
   notificationPr,
@@ -313,6 +314,51 @@ test('a review request from a login not in spawn.from, or from before the bridge
   assert.equal((await s.bridge.status()).links.length, 0);
 });
 
+test('spawn.repos: a request on a PR in a listed repository starts a session whoever asked (CODEOWNERS, auto-assignment)', async () => {
+  const s = setup({ spawnCfg: { from: [], repos: ['ACME/App'], keep: 24 * 60 } });
+  await s.bridge.tick();
+  const pr = s.gh.pr(8, { requested: true });
+  pr.requests.push({ id: 'R1', at: s.at(1000), actor: 'stranger' });
+  s.gh.notify(8, 'review_requested');
+  await s.tick();
+  assert.equal(s.spawned.length, 1);
+  await s.tick();
+  assert.match(s.sent[0].text, /@stranger requested your review \(as @mak\) on acme\/app#8/);
+  // A request with no actor (GitHub's own assignment) starts one too, and says so.
+  const pr2 = s.gh.pr(9, { requested: true });
+  pr2.requests.push({ id: 'R2', at: s.at(1000), actor: null });
+  s.gh.notify(9, 'review_requested');
+  s.idle();
+  await s.tick();
+  assert.equal(s.spawned.length, 2);
+});
+
+test('spawn.repos: a repository not listed starts nothing; from still works beside it', async () => {
+  const s = setup({ spawnCfg: { from: ['alex'], repos: ['acme/other', 'globex/*'], keep: 24 * 60 } });
+  await s.bridge.tick();
+  const pr = s.gh.pr(10, { requested: true });
+  pr.requests.push({ id: 'R1', at: s.at(1000), actor: 'stranger' });
+  s.gh.notify(10, 'review_requested');
+  await s.tick();
+  assert.equal(s.spawned.length, 0);
+  const pr2 = s.gh.pr(11, { requested: true });
+  pr2.requests.push({ id: 'R2', at: s.at(1000), actor: 'alex' });
+  s.gh.notify(11, 'review_requested');
+  await s.tick();
+  assert.equal(s.spawned.length, 1);
+});
+
+test('spawnAllows: from or repos, case-insensitive, owner/* for a whole owner, both empty = nobody', () => {
+  assert.equal(spawnAllows({ from: [], repos: [] }, 'alex', 'acme/app'), false);
+  assert.equal(spawnAllows({}, 'alex', 'acme/app'), false);
+  assert.equal(spawnAllows({ from: ['Alex'] }, 'alex', 'acme/app'), true);
+  assert.equal(spawnAllows({ from: ['anyone'] }, null, 'acme/app'), true);
+  assert.equal(spawnAllows({ repos: ['Acme/APP'] }, null, 'acme/app'), true);
+  assert.equal(spawnAllows({ repos: ['acme/app'] }, 'x', 'acme/app-2'), false);
+  assert.equal(spawnAllows({ repos: ['acme/*'] }, 'x', 'ACME/anything'), true);
+  assert.equal(spawnAllows({ repos: ['acme/*'] }, 'x', 'acmex/app'), false);
+});
+
 test('on a linked PR: a push or a label wakes nothing, a reply in its thread does (👀), a plain comment waits as context', async () => {
   const s = setup();
   await s.bridge.tick();
@@ -573,6 +619,11 @@ test('config: github.host enables the bridge on that host; spawn.from is a login
   assert.deepEqual(githubSpawn({}).from, []);
   assert.throws(() => githubSpawn({ from: ['not a login!'] }), /list of GitHub logins/);
   assert.throws(() => githubSpawn({ keep: '1m' }), /keep must be/);
+  assert.deepEqual(githubSpawn({}).repos, []);
+  assert.deepEqual(githubSpawn({ repos: [' productiveio/sheds ', 'acme/*'] }).repos, ['productiveio/sheds', 'acme/*']);
+  assert.throws(() => githubSpawn({ repos: ['sheds'] }), /spawn.repos must be/);
+  assert.throws(() => githubSpawn({ repos: ['*/*'] }), /spawn.repos must be/);
+  assert.throws(() => githubSpawn({ repos: 'acme/app' }), /spawn.repos must be/);
   const app = normalizeConfig({ self: 'hub', github: { host: 'hub', gh: 'gh-fleetbot', cli: 'gh-fleetbot', login: 'fleetbot', notifications: false } }, { env: {} }).github;
   assert.deepEqual([app.gh, app.cli, app.login, app.notifications], ['gh-fleetbot', 'gh-fleetbot', 'fleetbot', false]);
   assert.equal(normalizeConfig({ self: 'shed', github: { host: 'shed' } }, { env: {} }).github.notifications, true);
