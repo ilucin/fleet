@@ -269,23 +269,29 @@ struct RecordingStrip: View {
     var level: Float
     var elapsed: TimeInterval
     var cancel: () -> Void
-    @State private var history: [Float] = Array(repeating: 0, count: 40)
+    @State private var history: [Float] = Array(repeating: 0, count: 90)
 
     var body: some View {
         HStack(spacing: 8) {
             Button(action: cancel) { Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary) }
-            HStack(alignment: .center, spacing: 2) {
-                ForEach(Array(history.enumerated()), id: \.offset) { _, v in
-                    Capsule().fill(Theme.destructive.opacity(0.8)).frame(width: 3, height: max(3, CGFloat(v) * 28))
+            // As many bars as fit, newest on the right: never wider than what is left (zoomed displays).
+            Canvas { ctx, size in
+                let step: CGFloat = 5, w: CGFloat = 3
+                let n = min(history.count, Int(size.width / step))
+                for (i, v) in history.suffix(n).enumerated() {
+                    let h = max(3, CGFloat(v) * (size.height - 2))
+                    let x = size.width - CGFloat(n - i) * step
+                    ctx.fill(Path(roundedRect: CGRect(x: x, y: (size.height - h) / 2, width: w, height: h), cornerRadius: w / 2),
+                             with: .color(Theme.destructive.opacity(0.8)))
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 30, alignment: .trailing)
-            .clipped()
-            .layoutPriority(-1)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 30, maxHeight: 30)
             Text(Duration.seconds(elapsed).formatted(.time(pattern: .minuteSecond)))
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .fixedSize()
         }
         .padding(.horizontal, 10).padding(.vertical, 4)
+        .frame(minWidth: 0, maxWidth: .infinity)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
         .onChange(of: level) { _, v in history.removeFirst(); history.append(min(1, v * 2.5)) }
     }
