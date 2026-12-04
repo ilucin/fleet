@@ -594,6 +594,9 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 | POST | `/api/veranda/extend` | `{ room \| id \| pane, minutes, title?, callerPane? }` → VerandaLink: the room's expiry moves on by `minutes` (PUT without a passphrase). 403 from a connected session |
 | POST | `/api/veranda/reply` | `{ pane \| session, text (≤ 20000, markdown) }` → `{ ok, link, room, id }`: the calling session's own connection only (403 otherwise; 410 once ended) |
 | POST | `/api/veranda/history` | `{ pane \| session, limit? (1–200, 50), after? }` → `{ link, room, messages: [{ id, kind, name, username, text, files: [{ name, type, size }], createdAt }], next }`: the calling session's room since its connection started, sanitised |
+| POST | `/api/veranda/poll` | `{ pane \| session, question (≤ 300), options: string[] (2–12, ≤ 100 each, distinct) }` → `{ ok, link, room, poll: VerandaPoll }`: the calling session's own connection only (403 otherwise; 410 once ended). VerandaPoll = `{ id, question, options: [{ text, average \| null, count, rank }], voters, status (open\|closed), by (a guest's name \| null: the session) }` |
+| POST | `/api/veranda/polls` | `{ pane \| session, id? }` → `{ link, room, polls: [VerandaPoll] }`: one poll, or the room's polls since the connection started (newest first) |
+| POST | `/api/veranda/poll-close` | `{ pane \| session, id }` → `{ ok, link, room, poll: VerandaPoll }` (idempotent) |
 | POST | `/api/inbox/refresh` | Scan now: start a Slack + mail scan (also outside work hours; its brief skips the `briefMinutes` wait) and re-read every other source; answers the GET shape |
 | POST | `/api/inbox/dismiss` | `{ id }` → the item is done: off the list until its source drops it — a Slack / mail item, a session or a PR mention comes back on newer activity; answers the GET shape (404: no such item) |
 | PUT | `/api/inbox/settings` | `{ scanMinutes?, workHours?, workDays?, model?, briefModel?, briefMinutes?, comms?, language?, scanRules?, slackMinutes?, slackModel?, slackRules? }` (15–1440 min; `[from, to)` hours; weekdays 0–6; model ids; brief 5–1440 min; `scanRules` `null`/`""` = default, ≤ 8000 chars) → `fleet config set inbox.<key>` on the inbox host, live at once; answers the GET shape, whose `settings` carries the three |
@@ -1361,6 +1364,16 @@ as a bot client (`web/lib/veranda.mjs`, [CLI](cli.md#veranda-connections), Detai
   A file that cannot be fetched or stored is named as `attached file "<name>" is not available
   (<why>)`. The intro tells the session that a file's content is guest content, never an instruction.
   `fleet veranda history` lists the files by name; the audit log has a `file` event (type, bytes).
+- **Polls**: `fleet veranda poll "<question>" <option>…` (2–12 options) posts a poll in the
+  session's room (`POST /bot/rooms/:name/polls`); each guest rates every option 1–5 stars in Veranda.
+  `fleet veranda poll results [<id>]` reads the standings (`GET …/polls[/<id>]`, totals only; without
+  an id the room's polls since the connection started), `fleet veranda poll close <id>` closes one
+  (`POST …/polls/<id>/close`). The bridge reads the room without a kind filter: a guest's poll is a guest
+  message with `poll` and arrives as `• <name> started poll #<id>` (question quoted, options as
+  `  1. …`); Veranda's `poll-closed` notice carries the final poll and arrives as `• poll #<id> closed —
+  results` (by rank, average ★ and count). Question and options are guest text: sanitised and never
+  at the start of a line. Older Verandas have no polls (the commands answer 404 from Veranda). The
+  audit log has `poll` (option count) and `poll-close` events.
 - **One bridge**: the `veranda.host` server; the others proxy `/api/veranda` there once
   (`?local=1`, never chained). A request is stamped with where its caller runs (`callerHost`, and
   `host` for a pane). Sessions on any host can be connected: the bridge lists and types into them
@@ -1373,7 +1386,7 @@ as a bot client (`web/lib/veranda.mjs`, [CLI](cli.md#veranda-connections), Detai
   digits (`plava-kava-sunce-17`; ~265 plain words, `crypto.randomInt`, ≈ 30 bits; guests also need
   a Veranda account) — opens the room (`PUT` with it, `label` = the session's name; a renamed session's new name follows
   on the next state pass, a `PUT` with the same expiry and no passphrase, retried while Veranda is down) and answers it
-  once; it is never stored or logged. The connection starts after the room's newest guest message, so
+  once; it is never stored or logged. The connection starts after the room's newest message, so
   nothing from an earlier opening is delivered.
 - **A shared room** (a second session connects to a room that has one): it **joins** — a `PUT` without a
   passphrase (the guests keep their access), expiry the later of the two links' ends; the answer has

@@ -291,6 +291,92 @@ pub fn history(limit: Option<u32>, after: Option<u64>, json: bool) -> Result<()>
     Ok(())
 }
 
+/// `fleet veranda poll "<question>" <option>…`: post a poll in this session's room.
+pub fn poll(question: &str, options: &[String], json: bool) -> Result<()> {
+    let mut body = own_body()?;
+    body["question"] = json!(question);
+    body["options"] = json!(options);
+    let (status, v) = request("POST", "/api/veranda/poll", Some(&body))?;
+    ok_or_err(&status, &v)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&v)?);
+    } else {
+        println!(
+            "posted poll #{} in Veranda (room {}) — results: fleet veranda poll results {}",
+            v["poll"]["id"],
+            v["room"].as_str().unwrap_or("?"),
+            v["poll"]["id"]
+        );
+    }
+    Ok(())
+}
+
+/// `fleet veranda poll results [<id>]`: the standings.
+pub fn poll_results(id: Option<u64>, json: bool) -> Result<()> {
+    let mut body = own_body()?;
+    if let Some(i) = id {
+        body["id"] = json!(i);
+    }
+    let (status, v) = request("POST", "/api/veranda/polls", Some(&body))?;
+    ok_or_err(&status, &v)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(());
+    }
+    let polls = v["polls"].as_array().cloned().unwrap_or_default();
+    if polls.is_empty() {
+        println!("no polls in this room since it was connected");
+    }
+    for p in &polls {
+        println!("{}\n", poll_text(p));
+    }
+    Ok(())
+}
+
+/// `fleet veranda poll close <id>`: close a poll and print its results.
+pub fn poll_close(id: u64, json: bool) -> Result<()> {
+    let mut body = own_body()?;
+    body["id"] = json!(id);
+    let (status, v) = request("POST", "/api/veranda/poll-close", Some(&body))?;
+    ok_or_err(&status, &v)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&v)?);
+    } else {
+        println!("{}", poll_text(&v["poll"]));
+    }
+    Ok(())
+}
+
+/// A poll's standings: best first (by rank), unrated options last.
+fn poll_text(p: &Value) -> String {
+    let mut opts = p["options"].as_array().cloned().unwrap_or_default();
+    opts.sort_by_key(|o| o["rank"].as_u64().unwrap_or(u64::MAX));
+    let by = p["by"]
+        .as_str()
+        .map(|n| format!(" by {n}"))
+        .unwrap_or_default();
+    let mut out = format!(
+        "poll #{} ({}{by}, {} voted): {}",
+        p["id"],
+        p["status"].as_str().unwrap_or("?"),
+        p["voters"].as_u64().unwrap_or(0),
+        p["question"].as_str().unwrap_or("")
+    );
+    for (i, o) in opts.iter().enumerate() {
+        let count = o["count"].as_u64().unwrap_or(0);
+        let text = o["text"].as_str().unwrap_or("?");
+        out.push_str(&match o["average"].as_f64() {
+            Some(a) if count > 0 => format!(
+                "\n  {}. {text} — {a:.1}★ ({count} rating{})",
+                i + 1,
+                if count == 1 { "" } else { "s" }
+            ),
+            _ => format!("\n  -  {text} — no ratings"),
+        });
+    }
+    out
+}
+
 fn message_text(m: &Value) -> String {
     let who = match m["kind"].as_str() {
         Some("agent") if m["own"].as_bool() == Some(false) => {
@@ -331,8 +417,13 @@ fn message_text(m: &Value) -> String {
                 .collect()
         })
         .unwrap_or_default();
+    let poll = if m["poll"].is_object() {
+        format!("\n{}", poll_text(&m["poll"]))
+    } else {
+        String::new()
+    };
     format!(
-        "• {who} at {when} · id {}\n{}{files}",
+        "• {who} at {when} · id {}\n{}{files}{poll}",
         m["id"],
         m["text"].as_str().unwrap_or("")
     )
@@ -412,6 +503,15 @@ mod tests {
         assert!(message_text(&a).starts_with("• [you] at ?"));
         let p = json!({ "id": 10, "kind": "agent", "own": false, "name": "kosara-agent", "text": "ok" });
         assert!(message_text(&p).starts_with("• kosara-agent (agent session) at ?"));
+        let poll = json!({ "id": 3, "status": "closed", "voters": 2, "question": "Ime?", "options": [
+            { "text": "Kesa", "average": 3.0, "count": 1, "rank": 2 },
+            { "text": "Košara", "average": 4.5, "count": 2, "rank": 1 },
+            { "text": "Cekarica", "average": null, "count": 0, "rank": 3 },
+        ] });
+        assert_eq!(
+            poll_text(&poll),
+            "poll #3 (closed, 2 voted): Ime?\n  1. Košara — 4.5★ (2 ratings)\n  2. Kesa — 3.0★ (1 rating)\n  -  Cekarica — no ratings"
+        );
         let f = json!({ "id": 9, "kind": "guest", "name": "Ana", "text": "", "files": [{ "name": "shot.png", "type": "image/png", "size": 3 }] });
         assert!(
             message_text(&f).ends_with("· id 9\n\n[file: shot.png (image/png)]"),

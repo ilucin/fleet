@@ -215,6 +215,9 @@ there is typed into it, and it answers there. Without the section, nothing runs,
 | `fleet veranda extend --for <duration> [--room <name>]` | the connection and the room last that much longer (from the current end; at most 30 days from now). Refused (403) from inside a connected session — a guest could ask it to |
 | `fleet veranda reply <markdown>` | post in this session's room (at most 20000 chars) — what the connected session runs to answer. Only from the connected session's pane (another pane: 403); refused (exit 3) once the connection has ended or Veranda closed the room |
 | `fleet veranda history [--limit 50] [--after <id>] [--json]` | read this session's room since the connection started (guests, `[you]`, `[system]`; guests' files as `[file: <name> (<type>)]`), a page at a time; read-only, the connected session only |
+| `fleet veranda poll "<question>" <option>… [--json]` | post a poll in this session's room (2–12 options): each guest rates every option 1–5 stars in Veranda and sees the averages live. A guest's poll, and every poll's results when it closes, reach the session as a note; the connected session only |
+| `fleet veranda poll results [<id>] [--json]` | the standings — each option's average ★, ratings and rank, how many voted — of one poll, or of every poll in the room since the connection started |
+| `fleet veranda poll close <id> [--json]` | close a poll of this session's room and print its results |
 | `fleet veranda guard` | the same hook as `fleet slack guard`, which also covers Veranda connections when the config has a `veranda` section: AskUserQuestion is denied in a connected session and it is told to ask in the room |
 
 How it works: one host's web server runs the bridge (`veranda.host`), a client of Veranda's bot

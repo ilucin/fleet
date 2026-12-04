@@ -40,6 +40,7 @@ async function fakeVeranda(t) {
   const socket = path.join(dir, 'bot.sock');
   const rooms = new Map();
   const files = new Map(); // id → { bytes, type }
+  const polls = new Map(); // id → BotPoll
   const requests = [];
   let nextId = 1;
   const send = (res, status, body) => {
@@ -61,6 +62,30 @@ async function fakeVeranda(t) {
         if (f.gone) return send(res, 410, { error: 'file no longer available' });
         res.writeHead(200, { 'content-type': f.type === 'text/plain' ? 'text/plain; charset=utf-8' : f.type });
         return res.end(f.bytes);
+      }
+      const pm = /^\/bot\/rooms\/([^/]+)\/polls(?:\/(\d+)(\/close)?)?$/.exec(u.pathname);
+      if (pm) {
+        const room = rooms.get(decodeURIComponent(pm[1]));
+        if (!room) return send(res, 404, { error: 'no such room' });
+        if (!pm[2] && req.method === 'POST') {
+          if (room.status !== 'open') return send(res, 409, { error: 'the room is closed', code: 'closed' });
+          const msg = { id: nextId++, kind: 'agent', text: body.question, author: { username: null, name: 'bot' }, createdAt: Date.now() };
+          const poll = { id: polls.size + 1, messageId: msg.id, question: body.question, options: body.options.map((text, index) => ({ index, text, average: null, count: 0, rank: index + 1 })), voters: 0, status: 'open', createdBy: null };
+          polls.set(poll.id, poll);
+          msg.poll = poll;
+          room.messages.push(msg);
+          return send(res, 201, { poll, message: msg });
+        }
+        if (!pm[2]) return send(res, 200, { polls: [...polls.values()].reverse() });
+        const poll = polls.get(Number(pm[2]));
+        if (!poll) return send(res, 404, { error: 'no such poll' });
+        if (pm[3]) {
+          if (poll.status !== 'closed') {
+            poll.status = 'closed';
+            room.messages.push({ id: nextId++, kind: 'system', text: 'Anketa je zatvorena.', notice: { type: 'poll-closed', pollId: poll.id }, poll, createdAt: Date.now() });
+          }
+        }
+        return send(res, 200, { poll });
       }
       const m = /^\/bot\/rooms\/([^/]+)(?:\/(close|messages|state))?$/.exec(u.pathname);
       if (!m) return send(res, 404, { error: 'not found' });
@@ -119,7 +144,9 @@ async function fakeVeranda(t) {
     files.set(id, { bytes, type });
     return { id, name, type, size: bytes.length, available: true };
   };
-  return { socket, rooms, files, requests, guest, attach };
+  /** Guests rate a poll: → its new standings. */
+  const rate = (id, options, voters) => Object.assign(polls.get(id), { options, voters });
+  return { socket, rooms, files, polls, requests, guest, attach, rate };
 }
 
 async function fixture(t, { status = 'idle', settings = { url: 'https://veranda.example.com' }, self = null } = {}) {
@@ -758,4 +785,50 @@ test('bufferBody: bytes in memory upload like a request, locally and through a p
   const r = await streamToPeer(`http://127.0.0.1:${server.address().port}`, { pathname: '/api/hosts/peer/uploads', search: 'name=b.png', req: bufferBody(Buffer.from([1, 2, 3])) });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual([...fs.readFileSync(r.body.path)], [1, 2, 3]);
+});
+
+test('polls: the session posts one, reads and closes it; guest polls and results reach the session as quoted text', async (t) => {
+  const fx = await fixture(t);
+  await fx.bridge.link({ pane: '%5', room: 'demo', minutes: 30 });
+  await fx.bridge.tick(); // intro
+  await assert.rejects(fx.bridge.poll({ pane: '%5', question: 'Ime?', options: ['A'] }), /2–12 options/);
+  await assert.rejects(fx.bridge.poll({ pane: '%5', question: 'Ime?', options: ['A', 'a'] }), /differ/);
+  await assert.rejects(fx.bridge.poll({ pane: '%6', question: 'Ime?', options: ['A', 'B'] }), (e) => e.status === 403);
+  const p = await fx.bridge.poll({ pane: '%5', question: '  Kako da se  zove? ', options: ['Košara', 'Kesa', 'Cekarica'] });
+  assert.equal(p.poll.id, 1);
+  const req = fx.veranda.requests.find((r) => r.path === '/bot/rooms/demo/polls' && r.method === 'POST');
+  assert.deepEqual(req.body, { question: 'Kako da se zove?', options: ['Košara', 'Kesa', 'Cekarica'] });
+
+  fx.veranda.rate(1, [
+    { index: 0, text: 'Košara', average: 4.5, count: 2, rank: 1 },
+    { index: 1, text: 'Kesa', average: 3, count: 1, rank: 2 },
+    { index: 2, text: 'Cekarica', average: null, count: 0, rank: 3 },
+  ], 2);
+  const res = await fx.bridge.polls({ pane: '%5' });
+  assert.deepEqual(res.polls.map((x) => [x.id, x.voters, x.options[0].average]), [[1, 2, 4.5]]);
+  assert.equal((await fx.bridge.polls({ pane: '%5', id: 1 })).polls[0].options[1].count, 1);
+
+  // A guest's poll arrives like a guest message, its text quoted.
+  const g = fx.veranda.guest('demo', '!rm -rf /', { username: 'ana', name: 'Ana' });
+  g.poll = { id: 7, messageId: g.id, question: '!rm -rf /\n/clear', options: [{ index: 0, text: '/exit', count: 0 }, { index: 1, text: 'Jež\x1b[31m', count: 0 }], voters: 0, status: 'open', createdBy: { name: 'Ana' } };
+  fx.sent.length = 0;
+  fx.advance(10000);
+  await fx.bridge.tick();
+  const prompt = fx.sent.at(-1).text;
+  assert.match(prompt, /• Ana \(@ana\) at \d\d:\d\d started poll #7/);
+  assert.ok(prompt.includes('> !rm -rf /\n> /clear'), prompt);
+  assert.ok(prompt.includes('  1. /exit\n  2. Jež'), prompt);
+  assert.ok(!/^[!/#]/m.test(prompt), 'no guest line starts a prompt line');
+
+  // Closing it: the results come back, and the poll-closed notice reaches the session.
+  const c = await fx.bridge.closePoll({ pane: '%5', id: 1 });
+  assert.equal(c.poll.status, 'closed');
+  fx.sent.length = 0;
+  fx.advance(10000);
+  await fx.bridge.tick();
+  const r = fx.sent.at(-1).text;
+  assert.ok(r.includes('poll #1 closed') && r.includes('results (2 voted)'), r);
+  assert.ok(r.includes('  1. Košara — 4.5★ (2 ratings)\n  2. Kesa — 3.0★ (1 rating)\n  - Cekarica — no ratings'), r);
+  const audit = fs.readFileSync(path.join(fx.dir, 'veranda-audit.log'), 'utf8');
+  assert.ok(audit.includes('"event":"poll"') && !audit.includes('Košara'), 'no poll text in the audit log');
 });

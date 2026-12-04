@@ -1058,9 +1058,42 @@ enum VerandaCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Post a poll in this session's room: every guest rates each option 1–5 stars. Also
+    /// `poll results [<id>]` (the standings) and `poll close <id>` (its results come back)
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+    Poll {
+        #[command(subcommand)]
+        cmd: Option<VerandaPollCmd>,
+        /// The question (at most 300 characters)
+        #[arg(required = true)]
+        question: Option<String>,
+        /// The options: 2–12, each at most 100 characters
+        #[arg(value_name = "OPTION")]
+        options: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Claude Code PreToolUse hook (matcher `AskUserQuestion`): the same as `fleet slack guard`,
     /// which covers Slack and Veranda connections
     Guard,
+}
+
+#[derive(Subcommand)]
+enum VerandaPollCmd {
+    /// The standings of a poll (default: every poll in this session's room since it was connected)
+    Results {
+        /// The poll's number (#id)
+        id: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Close a poll of this session's room and print its results
+    Close {
+        /// The poll's number (#id)
+        id: u64,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1902,6 +1935,16 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
             } => veranda_cmd::extend(&duration, room.as_deref(), json)?,
             VerandaCmd::Reply { text, json } => veranda_cmd::reply(&text, json)?,
             VerandaCmd::History { limit, after, json } => veranda_cmd::history(limit, after, json)?,
+            VerandaCmd::Poll {
+                cmd,
+                question,
+                options,
+                json,
+            } => match cmd {
+                Some(VerandaPollCmd::Results { id, json }) => veranda_cmd::poll_results(id, json)?,
+                Some(VerandaPollCmd::Close { id, json }) => veranda_cmd::poll_close(id, json)?,
+                None => veranda_cmd::poll(question.as_deref().unwrap_or(""), &options, json)?,
+            },
             VerandaCmd::Guard => slack_cmd::guard()?,
         },
         Commands::Slack { cmd } => match cmd.unwrap_or(SlackCmd::List { json: false }) {
