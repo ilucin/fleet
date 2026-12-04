@@ -18,7 +18,8 @@ export interface FocusState {
 export function useFocus(): FocusState {
   const { focusHost } = useSettings()
   const [status, setStatus] = useState<FocusStatus | null>(null)
-  // A host without focus commands (501) hides the toggle for the rest of the page load.
+  // A host without focus commands (501) hides the toggle until it answers again (a restart or a
+  // deploy can answer 501 for a moment; polling goes on, so the toggle comes back by itself).
   const [unavailable, setUnavailable] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -27,13 +28,14 @@ export function useFocus(): FocusState {
       if (!focusHost) return
       try {
         setStatus(await api.focus(focusHost, { signal }))
+        setUnavailable(false)
       } catch (err) {
         if (isAbortError(err)) return
         if (err instanceof ApiError && err.status === 501) setUnavailable(true)
       }
     },
     30 * 1000,
-    { enabled: Boolean(focusHost) && !unavailable },
+    { enabled: Boolean(focusHost) },
   )
 
   const toggle = useCallback(
