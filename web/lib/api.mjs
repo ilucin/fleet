@@ -171,7 +171,7 @@ const TASK_URL_RE = /^https?:\/\/app\.productive\.io\/\d+-[\w-]+\/tasks?\/([1-9]
 /** A task fetch is a few API calls; status changes and spawns one more. */
 const TASKS_PROXY_MS = 130 * 1000;
 const FOCUS_ROUTE = /^\/api\/hosts\/([^/]+)\/focus$/;
-/** `focus start` runs Shortcuts and quits apps: a few seconds. */
+/** A focus start command may take a few seconds (Shortcuts, quitting apps). */
 const FOCUS_PROXY_MS = 45 * 1000;
 const HARNESSES_ROUTE = /^\/api\/hosts\/([^/]+)\/harnesses$/;
 /** `fleet harness list` runs `pi --list-models` (a node start): keep its answer a while. */
@@ -1499,7 +1499,11 @@ export function createApi({
       dictation: stt ? [] : [sttKey],
       memos: stt ? [] : [sttKey],
       notes: config.notes ? [] : ['web.notes.root'],
-      focus: config.focus?.host ? [] : ['web.focus.host'],
+      focus: !config.focus?.host
+        ? ['web.focus.host']
+        : config.focus.host === config.self && !(config.focus.start && config.focus.stop)
+          ? ['web.focus.start and web.focus.stop (the commands, on this host)']
+          : [],
       beads: beads ? [] : ['bd on this host'],
     });
   }
@@ -2961,7 +2965,7 @@ export function createApi({
       const status = on === null ? await focus.status() : on ? await focus.start(minutes) : await focus.stop();
       return { status: 200, body: { host: config.self, ...status } };
     } catch (err) {
-      if (err?.missing) throw new HttpError('the focus CLI is not installed on this host', 501);
+      if (err?.missing) throw new HttpError(String(err.message), 501);
       throw new HttpError(String(err?.message ?? err), err?.timedOut ? 504 : 502);
     }
   }

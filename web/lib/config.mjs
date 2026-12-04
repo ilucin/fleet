@@ -32,6 +32,7 @@ import path from 'node:path';
 import { DEFAULT_EDITOR, EDITORS } from './editor.mjs';
 import { loadSettings } from './load.mjs';
 import { featureOn, featureSwitches } from './features.mjs';
+import { DEFAULT_FOCUS_MINUTES } from './focus.mjs';
 
 export const DEFAULT_PORT = 7777;
 export const DEFAULT_SELF = 'local';
@@ -1068,12 +1069,24 @@ export function normalizeConfig(
     dir: path.join(fleetStateDir(env, home), 'operator'),
   };
 
-  // web.focus.host: the machine whose `focus` CLI the Focus toggle drives — the one you sit at
-  // (unset: no toggle). Every host's server proxies there.
+  // web.focus: the Focus toggle (lib/focus.mjs). `host` is the machine you sit at, whose server runs
+  // the commands; `start` (`{minutes}` → the length), `stop` and an optional `status` are shell
+  // commands, read by that host's server; `minutes` is a session's default length.
   const wfo = web.focus == null ? {} : web.focus;
-  if (!isObject(wfo)) throw new Error('config.web.focus must be an object { host }');
+  if (!isObject(wfo)) throw new Error('config.web.focus must be an object { host, start, stop, status, minutes }');
   if (wfo.host != null && (typeof wfo.host !== 'string' || !wfo.host.trim())) throw new Error('config.web.focus.host must be a host name');
-  const focus = { host: (featureOn(features, 'focus') && wfo.host?.trim()) || null };
+  for (const key of ['start', 'stop', 'status']) {
+    if (wfo[key] != null && (typeof wfo[key] !== 'string' || !wfo[key].trim())) throw new Error(`config.web.focus.${key} must be a shell command`);
+  }
+  if (wfo.minutes != null && (!Number.isInteger(wfo.minutes) || wfo.minutes < 1 || wfo.minutes > 600)) throw new Error('config.web.focus.minutes must be a whole number from 1 to 600');
+  const focusOn = featureOn(features, 'focus');
+  const focus = {
+    host: (focusOn && wfo.host?.trim()) || null,
+    start: (focusOn && wfo.start?.trim()) || null,
+    stop: (focusOn && wfo.stop?.trim()) || null,
+    status: (focusOn && wfo.status?.trim()) || null,
+    minutes: wfo.minutes ?? DEFAULT_FOCUS_MINUTES,
+  };
 
   // web.relay: a filtered CONNECT proxy for peers on another network (lib/relay.mjs); null = none.
   const relay = relayConfig(web.relay);

@@ -594,7 +594,8 @@ const handleApi = createApi({
   autoNamer,
   spawnNamer,
   uploader,
-  focus: createFocus({ run }),
+  // Focus mode: the commands in web.focus (start / stop / status), run here when this is the focus host.
+  focus: createFocus({ run, start: config.focus.start, stop: config.focus.stop, status: config.focus.status, minutes: config.focus.minutes }),
   transcriber,
   memos,
   speaker: createSpeaker({ getKey: speechKey, voice: config.operator.voice ?? undefined, log }),

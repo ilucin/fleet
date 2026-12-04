@@ -619,10 +619,11 @@ export interface FocusStatus {
   host: string
   active: boolean
   remainingMs: number
-  /** Epoch ms (null when off). */
+  /** Epoch ms (null when off, or on with an unknown end: started outside this server). */
   endsAt: number | null
+  /** Always empty (kept for the API's shape). */
   apps: string[]
-  /** State left behind by a dead watchdog: `focus stop` cleans it up. */
+  /** Always false (kept for the API's shape). */
   stale: boolean
 }
 

@@ -7,18 +7,18 @@ import { usePoller } from '@/hooks/usePoller'
 import { useSettings } from '@/hooks/useSettings'
 
 export interface FocusState {
-  /** The host the toggle drives; null: no toggle (unset, or that host has no `focus`). */
+  /** The host the toggle drives; null: no toggle (unset, or that host has no focus commands). */
   host: string | null
   status: FocusStatus | null
   busy: boolean
   toggle: (minutes?: number) => Promise<void>
 }
 
-/** The Focus toggle's state: `web.focus.host`'s `focus status`, every 30s; `toggle` starts or stops. */
+/** The Focus toggle's state: `web.focus.host`'s focus status, every 30s; `toggle` starts or stops. */
 export function useFocus(): FocusState {
   const { focusHost } = useSettings()
   const [status, setStatus] = useState<FocusStatus | null>(null)
-  // A host without the `focus` CLI (501) hides the toggle for the rest of the page load.
+  // A host without focus commands (501) hides the toggle for the rest of the page load.
   const [unavailable, setUnavailable] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -52,7 +52,7 @@ export function useFocus(): FocusState {
   return { host: focusHost && !unavailable ? focusHost : null, status, busy, toggle }
 }
 
-/** Minutes left, rounded up ("42m"); null when off. */
+/** Minutes left, rounded up ("42m"); null when off or the end is unknown (started elsewhere). */
 export function focusLeft(focus: FocusState, now: number): string | null {
   const s = focus.status
   if (!s?.active || s.endsAt == null) return null

@@ -53,8 +53,8 @@ export const FEATURES = [
   {
     id: 'focus',
     label: 'Focus mode',
-    summary: 'A toggle that runs your focus command (do not disturb, quit distracting apps) on the machine you sit at.',
-    requires: ['web.focus.host: the machine you sit at'],
+    summary: 'A toggle that runs your own focus commands (do not disturb, quit distracting apps) on the machine you sit at.',
+    requires: ['web.focus.host: the machine you sit at', 'web.focus.start / web.focus.stop: the commands that turn focus on and off (`{minutes}` in start: the length); optional web.focus.status'],
   },
   {
     id: 'beads',
