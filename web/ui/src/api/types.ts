@@ -670,9 +670,23 @@ export interface Feature {
   active: boolean
   /** The requirements this server still lacks. */
   missing: string[]
+  /** What Settings can set for it (config keys) and what the config file has (older servers: absent). */
+  settings?: FeatureSetting[]
 }
 
-export type FeatureId = 'inbox' | 'operator' | 'code' | 'dictation' | 'memos' | 'notes' | 'focus' | 'beads'
+/** One config key a feature can be set up with from Settings → Features. */
+export interface FeatureSetting {
+  /** Dotted config key, e.g. `web.focus.start`. */
+  key: string
+  label: string
+  kind: 'host' | 'text' | 'path' | 'command' | 'number'
+  placeholder?: string
+  hint?: string
+  /** What the config file sets (null: unset). */
+  value: string | number | null
+}
+
+export type FeatureId = 'inbox' | 'operator' | 'code' | 'dictation' | 'memos' | 'brain' | 'focus' | 'beads'
 
 /** GET /api/features. `restart`: the server can restart itself to apply a switch. */
 export interface FeaturesResponse {

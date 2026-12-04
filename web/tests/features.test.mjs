@@ -132,3 +132,33 @@ test('the inbox host without a token: Settings says what it needs, /api/inbox sa
   assert.equal(r.body.enabled, false);
   assert.match(r.body.error, /token/);
 });
+
+test('feature settings: GET shows what the config file sets; POST checks and writes only that feature\'s keys', async (t) => {
+  const raw = { self: 'laptop', hosts: { laptop: {}, shed: {} }, web: { notes: { root: '~/old', exclude: ['drafts'] }, focus: { host: 'laptop', minutes: 25 } } };
+  const { url, sets } = await startApi(t, raw, { readConfigFile: () => raw });
+  const by = Object.fromEntries((await call(`${url}/api/features`)).body.features.map((f) => [f.id, f]));
+  const val = (f) => Object.fromEntries(by[f].settings.map((s) => [s.key, s.value]));
+  assert.deepEqual(val('focus'), { 'web.focus.host': 'laptop', 'web.focus.start': null, 'web.focus.stop': null, 'web.focus.status': null, 'web.focus.minutes': 25 });
+  assert.equal(val('brain')['web.brain.root'], '~/old', 'web.notes, the old name, is shown as web.brain');
+  assert.deepEqual(by.dictation.settings, []);
+
+  const r = await call(`${url}/api/features/focus/settings`, 'POST', { values: { 'web.focus.start': ' dnd on {minutes} ', 'web.focus.status': '', 'web.focus.minutes': '50' } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(sets, [['web.focus.start', 'dnd on {minutes}'], ['web.focus.status', null], ['web.focus.minutes', 50]]);
+  assert.equal(r.body.settings.find((s) => s.key === 'web.focus.start').value, 'dnd on {minutes}');
+
+  // The first brain save moves web.notes to web.brain, keeping its other keys.
+  sets.length = 0;
+  assert.equal((await call(`${url}/api/features/brain/settings`, 'POST', { values: { 'web.brain.root': '~/brain' } })).status, 200);
+  assert.deepEqual(sets, [['web.brain', { root: '~/brain', exclude: ['drafts'] }]]);
+
+  sets.length = 0;
+  const bad = async (id, values) => (await call(`${url}/api/features/${id}/settings`, 'POST', { values })).status;
+  assert.equal(await bad('focus', { 'web.brain.root': '/x' }), 400, 'not this feature\'s key');
+  assert.equal(await bad('focus', { 'web.focus.minutes': 'soon' }), 400);
+  assert.equal(await bad('focus', { 'web.focus.minutes': 9999 }), 400, 'the config check refuses it');
+  assert.equal(await bad('focus', { 'web.focus.host': 'nowhere' }), 400, 'not a configured host');
+  assert.equal(await bad('brain', { 'web.brain.root': 'relative' }), 400);
+  assert.equal(await bad('nope', { x: 1 }), 404);
+  assert.deepEqual(sets, []);
+});

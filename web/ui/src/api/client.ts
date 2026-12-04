@@ -2,6 +2,7 @@
 // in dev, Vite proxies /api to a running server (see vite.config.ts).
 import type {
   FeatureId,
+  FeatureSetting,
   FeaturesResponse,
   DiffFile,
   AutoNameRun,
@@ -222,6 +223,9 @@ export const api = {
   /** This server's optional features (Settings → Features). */
   features: (o: Opts = {}) => request<FeaturesResponse>('/api/features', o),
   /** Flip one feature's switch in this server's config; it applies when the server restarts. */
+  /** Write a feature's settings (`values`: config key → value, null clears); applies after a restart. */
+  setFeatureSettings: (id: FeatureId, values: Record<string, string | number | null>, o: Opts = {}) =>
+    request<{ host: string; id: FeatureId; settings: FeatureSetting[]; restart: boolean }>(`/api/features/${encodeURIComponent(id)}/settings`, { ...o, method: 'POST', body: { values } }),
   setFeature: (id: FeatureId, enabled: boolean, o: Opts = {}) =>
     request<{ host: string; id: FeatureId; enabled: boolean; running: boolean; restart: boolean }>(`/api/features/${encodeURIComponent(id)}`, { ...o, method: 'POST', body: { enabled } }),
   fleet: (o: Opts = {}) => request<FleetResponse>('/api/fleet', o),

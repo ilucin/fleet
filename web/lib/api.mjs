@@ -2,7 +2,8 @@
 // static UI; tests mount it on an ephemeral port with fake dependencies.
 // Endpoint reference: ARCHITECTURE.md → "HTTP API".
 import { createHash } from 'node:crypto';
-import { FEATURE_IDS, featureOn, featuresView } from './features.mjs';
+import { FEATURES, FEATURE_IDS, checkFeatureSettings, featureOn, featuresView, withSettings } from './features.mjs';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -19,7 +20,7 @@ import {
 import { createSnapshot } from './snapshot.mjs';
 import { DISABLED_GROUPS } from './grouping.mjs';
 import { checkInboxSettings, hasInboxToken, INBOX_TOKEN_HINT } from './inbox.mjs';
-import { DEFAULT_CONNECTION_KEEP, DEFAULT_MODELS, noSpawnMessage, slackSpawn, spawnRoots } from './config.mjs';
+import { DEFAULT_CONNECTION_KEEP, DEFAULT_MODELS, noSpawnMessage, normalizeConfig, slackSpawn, spawnRoots } from './config.mjs';
 import { parseKeep } from './keep.mjs';
 import { parseNameOutput } from './autoname.mjs';
 import { SESSION_ID_RE } from './briefs.mjs';
@@ -246,6 +247,8 @@ export const DEFAULT_QUICK_REPLIES = [
  *               grouping host, or a disabled response)
  *   inbox       lib/inbox.mjs instance when THIS host runs the inbox (absent → proxy to
  *               config.inbox.host, or a disabled response)
+ *   readConfigFile  () => the config file as written (raw JSON; {} when there is none) — Settings →
+ *               Features shows and checks its values; default: read config.configFile
  *   inboxTokens on the inbox host: which token sources it has ({ slack, productive, github },
  *               lib/inbox.mjs inboxTokens); null elsewhere
  *   warmFleet   keep the merged /api/fleet warm in the background (lib/snapshot.mjs)
@@ -305,6 +308,7 @@ export function createApi({
   grouper = null,
   inbox = null,
   inboxTokens = null,
+  readConfigFile = null,
   slack = null,
   veranda = null,
   github = null,
@@ -1491,6 +1495,18 @@ export function createApi({
     }
   }
 
+  /** The config file as written (Settings → Features: what is set, checked before a write). */
+  function rawConfig() {
+    if (readConfigFile) return readConfigFile() ?? {};
+    if (!config.configFile) return {};
+    try {
+      const raw = JSON.parse(fs.readFileSync(config.configFile, 'utf8'));
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+
   /** The optional features as Settings shows them, with what this server still lacks for each. */
   async function featuresState() {
     const stt = Boolean(await transcriber?.enabled());
@@ -1508,7 +1524,7 @@ export function createApi({
           ? ['web.focus.start and web.focus.stop (the commands, on this host)']
           : [],
       beads: beads ? [] : ['bd on this host'],
-    });
+    }, rawConfig());
   }
 
   /**
@@ -1523,6 +1539,7 @@ export function createApi({
       return { status: 200, body: { host: config.self, features: await featuresState(), restart: !!restartSelf } };
     }
     if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
+    if (id.endsWith('/settings')) return saveFeatureSettings(req, id.slice(0, -'/settings'.length));
     if (!FEATURE_IDS.includes(id)) throw new HttpError(`unknown feature: ${id}`, 404);
     const body = await readJsonBody(req);
     if (typeof body?.enabled !== 'boolean') throw new HttpError('enabled must be true or false', 400);
@@ -1533,6 +1550,44 @@ export function createApi({
       throw new HttpError(`could not save: ${err?.message ?? err}`, 502);
     }
     return { status: 200, body: { host: config.self, id, enabled: body.enabled, running: featureOn(config.features, id), restart: !!restartSelf } };
+  }
+
+  /**
+   * POST /api/features/<id>/settings { values: { <key>: value | null } }: write a feature's
+   * settings (its keys only, `fleet config set` each) once the whole config still checks out.
+   * Like a switch, they apply when the server restarts.
+   */
+  async function saveFeatureSettings(req, id) {
+    if (!FEATURE_IDS.includes(id)) throw new HttpError(`unknown feature: ${id}`, 404);
+    const body = await readJsonBody(req);
+    const checked = checkFeatureSettings(id, body?.values);
+    if (checked.error) throw new HttpError(checked.error, 400);
+    if (typeof cli?.configSet !== 'function') throw new HttpError('config writes are not available on this server', 501);
+    const raw = rawConfig();
+    let writes = checked.ok;
+    const hosts = new Set([config.self, ...Object.keys(raw.hosts ?? {})]);
+    for (const [key, value] of writes) {
+      const st = FEATURES.find((f) => f.id === id).settings.find((x) => x.key === key);
+      if (st.kind === 'host' && value != null && !hosts.has(value)) throw new HttpError(`${st.label}: ${value} is not a configured host (${[...hosts].join(', ')})`, 400);
+    }
+    // web.notes (the old name) moves to web.brain on the first save, so it keeps its other keys.
+    if (id === 'brain' && raw.web?.brain == null && raw.web?.notes && typeof raw.web.notes === 'object') {
+      const moved = withSettings({ web: { brain: raw.web.notes } }, writes).web.brain;
+      writes = [['web.brain', moved]];
+    }
+    const next = withSettings(raw, writes);
+    try {
+      normalizeConfig(next, { env: {}, home: os.homedir() });
+    } catch (err) {
+      throw new HttpError(String(err?.message ?? err), 400);
+    }
+    try {
+      for (const [key, value] of writes) await cli.configSet({ key, value, configFile: config.configFile ?? null });
+    } catch (err) {
+      throw new HttpError(`could not save: ${err?.message ?? err}`, 502);
+    }
+    const view = featuresView(config.features, {}, next).find((f) => f.id === id);
+    return { status: 200, body: { host: config.self, id, settings: view.settings, restart: !!restartSelf } };
   }
 
   async function handleMemos(req, url) {
