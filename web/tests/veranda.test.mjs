@@ -96,7 +96,7 @@ async function fakeVeranda(t) {
       }
       if (m[2] === 'messages' && req.method === 'POST') {
         if (!open) return send(res, 409, { error: 'room is closed' });
-        const msg = { id: nextId++, kind: body.kind, text: body.text, author: { username: 'bot', name: 'bot' }, createdAt: new Date().toISOString() };
+        const msg = { id: nextId++, kind: body.kind, text: body.text, author: { username: null, name: body.name ?? room.label ?? 'bot' }, createdAt: new Date().toISOString() };
         room.messages.push(msg);
         return send(res, 200, { message: msg });
       }
@@ -234,18 +234,83 @@ test('link opens the room with a generated passphrase, shown once and never stor
   await assert.rejects(fx.bridge.link({ pane: '%6', room: 'Bad Room' }), /room must be/);
 });
 
-test('one session per room, one room per session', async (t) => {
+test('at most two sessions per room, one room per session', async (t) => {
+  const fx = await fixture(t);
+  const THIRD = 'cccccccc-0000-0000-0000-000000000003';
+  fx.sessions.push({ session_id: THIRD, name: 'third', status: 'idle', handle: '%7', backend: 'tmux' });
+  const first = await fx.bridge.link({ pane: '%5', room: 'demo' });
+  assert.match(first.passphrase, PASS_RE);
+  assert.equal(first.joined, false);
+  const second = await fx.bridge.link({ session: OTHER, room: 'demo', minutes: '3h' });
+  assert.equal(second.passphrase, null, 'joining keeps the passphrase');
+  assert.equal(second.joined, true);
+  const room = fx.veranda.rooms.get('demo');
+  assert.equal(room.generation, 1, 'no reopen: the guests stay in');
+  assert.equal(room.label, 'demo', 'the room keeps the first session\'s name');
+  assert.equal(Date.parse(room.expiresAt), 1_800_000_000_000 + 180 * 60000, 'open until the later link ends');
+  await assert.rejects(fx.bridge.link({ session: THIRD, room: 'demo' }), (e) => e.status === 409 && /at most 2 per room/.test(e.message) && /"demo", "other"/.test(e.message));
+  await assert.rejects(fx.bridge.link({ session: SID, room: 'another' }), (e) => e.status === 409 && /already connected to room demo/.test(e.message));
+  await assert.rejects(fx.bridge.unlink({ room: 'demo' }), (e) => e.status === 409 && /name one/.test(e.message));
+  // One leaves: the room stays open for the other, now under its name; the other is told.
+  await fx.bridge.unlink({ id: first.id });
+  assert.equal(room.status, 'open');
+  assert.equal(room.label, 'other');
+  assert.equal((await fx.bridge.list()).links.length, 1);
+  // The last one leaves: closed. Free again: a new opening has a new passphrase.
+  await fx.bridge.unlink({ room: 'demo' });
+  assert.equal(room.status, 'closed');
+  const again = await fx.bridge.link({ session: THIRD, room: 'demo' });
+  assert.match(again.passphrase, PASS_RE);
+  assert.equal(room.generation, 2);
+});
+
+test('a shared room: each session posts under its own name, hears the other, the busiest state shows', async (t) => {
   const fx = await fixture(t);
   await fx.bridge.link({ pane: '%5', room: 'demo' });
-  await assert.rejects(fx.bridge.link({ session: OTHER, room: 'demo' }), (e) => e.status === 409 && /already connected to session "demo"/.test(e.message));
-  await assert.rejects(fx.bridge.link({ session: SID, room: 'another' }), (e) => e.status === 409 && /already connected to room demo/.test(e.message));
-  // Unlinked: free again.
-  await fx.bridge.unlink({ room: 'demo' });
-  assert.equal(fx.veranda.rooms.get('demo').status, 'closed');
-  const again = await fx.bridge.link({ session: OTHER, room: 'demo' });
-  assert.equal(fx.veranda.rooms.get('demo').status, 'open');
-  assert.equal(fx.veranda.rooms.get('demo').generation, 2);
-  assert.equal(again.session, OTHER);
+  await fx.bridge.link({ session: OTHER, room: 'demo' });
+  fx.advance(10000);
+  await fx.bridge.tick();
+  fx.advance(10000);
+  await fx.bridge.tick();
+  const to = (id) => fx.sent.filter((x) => x.id === id).map((x) => x.text);
+  assert.ok(to(SID)[0].startsWith('[veranda demo] You are now connected'));
+  assert.ok(!/Another agent session/.test(to(SID)[0]), 'the first had the room to itself');
+  assert.match(to(OTHER)[0], /Another agent session is connected to this room too: "demo"/);
+  assert.equal(to(OTHER).length, 1);
+  assert.equal(to(SID).length, 2, 'the first hears that the other joined');
+  assert.match(to(SID)[1], /• other \(agent session\) at \d\d:\d\d:\n> \(joined this room/);
+  fx.sent.length = 0;
+  await fx.bridge.reply({ pane: '%5', text: 'Mislim da Soko.' });
+  await fx.bridge.reply({ pane: '%6', text: '!Ušparko je bolji' });
+  const msgs = fx.veranda.rooms.get('demo').messages;
+  assert.deepEqual(msgs.map((m) => [m.author.name, m.text]), [['demo', 'Mislim da Soko.'], ['other', '!Ušparko je bolji']]);
+  fx.veranda.guest('demo', 'Ja sam za Ušparka.');
+  fx.advance(10000);
+  await fx.bridge.tick();
+  const got = { [SID]: to(SID).join('\n'), [OTHER]: to(OTHER).join('\n') };
+  assert.match(got[SID], /• other \(agent session\) at \d\d:\d\d:\n> !Ušparko je bolji/);
+  assert.ok(!got[SID].includes('Mislim da Soko'), 'not its own post');
+  assert.match(got[SID], /• Ana \(@ana\)[^\n]*\n> Ja sam za Ušparka/);
+  assert.match(got[OTHER], /• demo \(agent session\)[^\n]*\n> Mislim da Soko/);
+  assert.match(got[OTHER], /Ja sam za Ušparka/);
+  for (const line of got[SID].split('\n')) assert.ok(!/^[!/#]/.test(line), line);
+  // State: busy wins over idle.
+  fx.sessions[1].status = 'busy';
+  fx.advance(10000);
+  await fx.bridge.tick();
+  assert.equal(fx.veranda.rooms.get('demo').state, 'busy');
+  fx.sessions[1].status = 'idle';
+  fx.advance(10000);
+  await fx.bridge.tick();
+  assert.equal(fx.veranda.rooms.get('demo').state, 'idle');
+  // Expiry of one leaves the room to the other.
+  const room = fx.veranda.rooms.get('demo');
+  await fx.bridge.extend({ room: undefined, id: (await fx.bridge.list()).links[1].id, minutes: 60 });
+  assert.equal(Date.parse(room.expiresAt), (await fx.bridge.list()).links[1].until);
+  fx.advance(120 * 60000);
+  await fx.bridge.tick();
+  assert.equal(room.status, 'open');
+  assert.deepEqual((await fx.bridge.list()).links.map((l) => l.session), [OTHER]);
 });
 
 test('guest messages go in only while the session is idle: intro first, then batched and prefixed', async (t) => {

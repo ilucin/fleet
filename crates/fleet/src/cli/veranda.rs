@@ -178,10 +178,15 @@ pub fn link(
     if let Some(u) = v["url"].as_str() {
         println!("  url:        {u}");
     }
-    println!(
-        "  passphrase: {}   (shown once — pass it on to the guests)",
-        v["passphrase"].as_str().unwrap_or("?").bold()
-    );
+    match v["passphrase"].as_str() {
+        Some(p) => println!(
+            "  passphrase: {}   (shown once — pass it on to the guests)",
+            p.bold()
+        ),
+        None => {
+            println!("  joined the open room: its passphrase stays as it was, the guests stay in")
+        }
+    }
     Ok(())
 }
 

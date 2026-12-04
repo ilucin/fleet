@@ -589,7 +589,7 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 | POST | `/api/slack/thread` | `{ link, ts, cursor?, limit?, pane? \| session? }` → the same shape, oldest first (Slack: the first message, then the latest replies; `nextCursor` pages back to earlier ones): one thread of the connected conversation (a thread connection: its own only, else 403) |
 | POST | `/api/slack/file` | `{ link, file, pane? \| session? }` → `{ link, id, name, mimetype, size, data (base64) }`: a file shared in the connected conversation (its `files.info` shares; a thread connection: in its thread, else 403), at most 20 MB (413). Needs `files:read` |
 | GET | `/api/veranda` | [Veranda connections](#veranda-connections): `{ configured, enabled, host, url, error?, links: [VerandaLink], ended: [VerandaLink] }` (VerandaLink: `{ id (vl-xxxxxx), host, session, sessionName, room, title, note, url, createdAt, until, minutes, pending, delivered, replies, state (busy\|idle\|waiting\|null), endedAt, endReason }`). Without a `veranda` section: `{ configured: false, enabled: false, … }` |
-| POST | `/api/veranda/link` | `{ room, host?, session \| pane \| tmuxSession, minutes? (default `veranda.defaultMinutes`; ≤ 30 days), title?, note? (≤ 1000), callerPane? }` → VerandaLink + `passphrase` (this answer only). 409: the room or the session is connected already; 403: `callerPane` is a connected session |
+| POST | `/api/veranda/link` | `{ room, host?, session \| pane \| tmuxSession, minutes? (default `veranda.defaultMinutes`; ≤ 30 days), title?, note? (≤ 1000), callerPane? }` → VerandaLink + `passphrase` (this answer only; `null` with `joined: true` when the session joined a room that already had one). 409: the room has two sessions already, or the session is connected already; 403: `callerPane` is a connected session |
 | POST | `/api/veranda/unlink` | `{ room \| id \| pane }` → VerandaLink: close the room, end the connection |
 | POST | `/api/veranda/extend` | `{ room \| id \| pane, minutes, title?, callerPane? }` → VerandaLink: the room's expiry moves on by `minutes` (PUT without a passphrase). 403 from a connected session |
 | POST | `/api/veranda/reply` | `{ pane \| session, text (≤ 20000, markdown) }` → `{ ok, link, room, id }`: the calling session's own connection only (403 otherwise; 410 once ended) |
@@ -1375,7 +1375,15 @@ as a bot client (`web/lib/veranda.mjs`, [CLI](cli.md#veranda-connections), Detai
   on the next state pass, a `PUT` with the same expiry and no passphrase, retried while Veranda is down) and answers it
   once; it is never stored or logged. The connection starts after the room's newest guest message, so
   nothing from an earlier opening is delivered.
-- **What Fleet enforces**, not the model: one session per room and one room per session; until when
+- **A shared room** (a second session connects to a room that has one): it **joins** — a `PUT` without a
+  passphrase (the guests keep their access), expiry the later of the two links' ends; the answer has
+  `passphrase: null, joined: true`. Each reply is posted with `name` = its session's name (Veranda's
+  per-message author; the room's `label` stays the first session's, and the state line shows the busiest
+  of the two). Fleet hands each reply to the other link's queue as a message marked `(agent session)`,
+  sanitised like a guest's, and tells each when the other joins or leaves. One link ending leaves the room
+  open (relabelled to the one that remains); the last one closes it. `--room` alone no longer names a
+  connection in a shared room (409 with the candidates).
+- **What Fleet enforces**, not the model: at most two sessions per room (`MAX_ROOM_SESSIONS`) and one room per session; until when
   (Fleet expires the connection itself, at its `until`, and closes the room — Veranda's own expiry is the
   backstop); which session may reply or read (`$TMUX_PANE` → that session's own connection; any other is a
   403, an ended connection a 410); a connected session cannot connect or `extend` (the CLI sends its pane as

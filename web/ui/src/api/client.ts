@@ -626,7 +626,7 @@ export const api = {
   veranda: (o: Opts = {}) => request<VerandaStatus>('/api/veranda', o),
   /** Open (or reopen) a Veranda room with a new passphrase and link a session to it; the answer carries the passphrase, shown only this once. */
   verandaLink: (body: { host: string; session: string; room: string; minutes: number; title?: string; note?: string; keep?: string | null }, o: Opts = {}) =>
-    request<VerandaLink & { passphrase: string }>('/api/veranda/link', { ...o, method: 'POST', body }),
+    request<VerandaLink & { passphrase: string | null; joined?: boolean }>('/api/veranda/link', { ...o, method: 'POST', body }),
   /** Close a Veranda room and end its link. */
   verandaUnlink: (room: string, o: Opts = {}) => request<VerandaLink>('/api/veranda/unlink', { ...o, method: 'POST', body: { room } }),
   /** A Veranda link (and its room) lasts `minutes` longer. */

@@ -184,9 +184,13 @@ export function ConnectionsSection({ host, session: s, size = 'sm' }: { host: st
 
   const linkVeranda = async (body: { room: string; minutes: number; title?: string; note?: string; keep?: string }) => {
     const l = await api.verandaLink({ host, session: sid, ...body })
-    shown.set(key, { room: l.room, passphrase: l.passphrase, url: l.url })
-    setTick((n) => n + 1)
-    toast.success('Connected to Veranda', { description: `room ${l.room} until ${clock(l.until)} — pass the passphrase on to the guests` })
+    if (l.passphrase) {
+      shown.set(key, { room: l.room, passphrase: l.passphrase, url: l.url })
+      setTick((n) => n + 1)
+    }
+    toast.success('Connected to Veranda', {
+      description: l.passphrase ? `room ${l.room} until ${clock(l.until)} — pass the passphrase on to the guests` : `joined room ${l.room} until ${clock(l.until)} — the passphrase stays as it was`,
+    })
     await refreshVeranda()
   }
 
