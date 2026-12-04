@@ -9,14 +9,26 @@ cd "$(dirname "$0")/.."
 source Local.env
 ASC_KEY_PATH="${ASC_KEY_PATH/#\~/$HOME}"
 
-DEVICE="${1:-}"
-if [[ -z "$DEVICE" ]]; then
-  DEVICE=$(xcrun devicectl list devices 2>/dev/null \
-    | awk '/iPhone/ && !/simulated/ && /connected|available/ {for (i=1;i<=NF;i++) if ($i ~ /^[0-9A-F-]{25,}$/) {print $i; exit}}')
-fi
-[[ -n "$DEVICE" ]] || { echo "✗ no iPhone connected (cable it in, unlock it, tap Trust)"; exit 1; }
-UDID=$(xcrun devicectl device info details --device "$DEVICE" 2>/dev/null | awk -F': ' '/udid/ {print $2; exit}')
-echo "▸ Device: $DEVICE ($UDID)"
+# "<coredevice id> <udid> <name>" of the wanted (or first) paired physical iPhone.
+JSON=$(mktemp)
+xcrun devicectl list devices --json-output "$JSON" >/dev/null 2>&1 || true
+read -r DEVICE UDID NAME < <(python3 - "$JSON" "${1:-}" <<'PY'
+import json, sys
+want = sys.argv[2]
+for d in json.load(open(sys.argv[1]))["result"]["devices"]:
+    hw, props = d.get("hardwareProperties", {}), d.get("deviceProperties", {})
+    if hw.get("reality") != "physical" or hw.get("platform") != "iOS":
+        continue
+    name = props.get("name", "")
+    if want and want not in (d["identifier"], hw.get("udid"), name):
+        continue
+    print(d["identifier"], hw.get("udid", ""), name)
+    break
+PY
+) || true
+rm -f "$JSON"
+[[ -n "${UDID:-}" ]] || { echo "✗ no iPhone paired with this Mac (cable it in, unlock it, tap Trust)"; exit 1; }
+echo "▸ Device: $NAME ($UDID)"
 
 xcodegen generate --quiet
 xcodebuild -project Fleet.xcodeproj -scheme Fleet -configuration Debug \

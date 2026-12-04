@@ -26,10 +26,10 @@ targets:
         CFBundleDisplayName: Fleet
         # Only standard HTTPS: skips the export-compliance question on every TestFlight upload.
         ITSAppUsesNonExemptEncryption: false
-        # Fleet's web server is reached over the tailnet, often as plain http://<host>:7777.
+        # Fleet's web server is reached over the tailnet, often as plain http://100.x.y.z:7777.
+        # Only NSAllowsArbitraryLoads: with NSAllowsLocalNetworking next to it, iOS ignores it.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-          NSAllowsLocalNetworking: true
         NSMicrophoneUsageDescription: Fleet records your voice and turns it into a message for a session.
         NSLocalNetworkUsageDescription: Fleet talks to the Fleet web server on your network.
         UIBackgroundModes: [audio]
