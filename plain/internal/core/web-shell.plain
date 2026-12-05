@@ -171,7 +171,7 @@ import:
 - The phone list header counts the :Session: items `waiting`, `busy` and `idle` on hosts that are not shared, snoozed ones left out; the waiting count shows only above 0.
 
 > spec: §shell.session-row
-- A :SessionList: row shows a status dot, the `New` pill while it is unread (§life.unread-shown), and the display title, then the first prompt, then a line of chips, the cwd, the context meter, the age and the host.
+- A :SessionList: row shows a status dot and the display title (bold, with the unread dot at the end of its line, while it is unread: §life.unread-shown), then the first prompt, then a line of chips, the cwd, the context meter, the age and the host.
   - The first prompt is its first non-empty line, cut at 240 characters with `…`; it is left out when the title is just its slug.
   - The status dot's tooltip is `needs you`, `working`, `idle` or `unknown`, with ` · <waiting for>` or ` · <background work>`.
   - The cwd shows `~` for the home directory and keeps its last 45 characters behind `…`.
@@ -267,7 +267,7 @@ import:
   - Its ✕ or Esc closes it to `#/`.
 
 > spec: §shell.board-card
-- A Board card shows the status dot, the `New` pill while it is unread (§life.unread-shown), the display title (editable as §shell.title-editor says), the host, the first prompt or the done note, the status label, the context meter and the age.
+- A Board card shows the status dot, the display title (editable as §shell.title-editor says; bold while unread: §life.unread-shown), the host, the unread dot while it is unread, the first prompt or the done note, the status label, the context meter and the age.
 
 > spec: §shell.list-cursor
 - The :ListCursor: walks the shown :Session: items in screen order: the list top to bottom, or the Board column by column.
@@ -327,7 +327,7 @@ import:
 
 > spec: §shell.palette-sessions
 - The :CommandPalette: lists every :Session: of every :Host:, ignoring the list's filters, most recently active first.
-  - A row shows the status dot, the `New` pill while it is unread, title, cwd, status label, host, and `open` for the open one; choosing it opens that :Session:.
+  - A row shows the status dot, title (bold, with the unread dot, while it is unread), cwd, status label, host, and `open` for the open one; choosing it opens that :Session:.
   - Its placeholder reads `Jump to a session or run an action…`; nothing found reads `No matches.`.
 
 > spec: §shell.palette-match

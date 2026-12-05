@@ -3,14 +3,17 @@ import type { ReactNode } from 'react'
 import type { Session } from '@/api/types'
 import { HostBadge } from '@/components/HostBadge'
 import { StatusDot } from '@/components/StatusDot'
-import { UnreadBadge } from '@/components/UnreadMark'
+import { UnreadDot } from '@/components/UnreadMark'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from '@/components/ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { useReadMarks } from '@/hooks/useUnread'
 import { shortCwd } from '@/lib/format'
 import { paletteFilter } from '@/lib/palette'
 import { statusLabel } from '@/lib/sessions'
 import { sessionKey } from '@/lib/shortcuts'
+import { READ_TITLE, UNREAD_TITLE } from '@/lib/styles'
 import { sessionTitle } from '@/lib/title'
+import { isUnread } from '@/lib/unread'
 
 export interface PaletteAction {
   id: string
@@ -33,6 +36,7 @@ export interface CommandPaletteProps {
 
 /** ⌘K / Ctrl+K: fuzzy-jump to any session (all hosts, ignoring list filters) or run an action. */
 export function CommandPalette({ open, onOpenChange, sessions, selectedKey, onOpenSession, actions }: CommandPaletteProps) {
+  const readMarks = useReadMarks()
   const pick = (fn: () => void) => {
     onOpenChange(false)
     fn()
@@ -59,11 +63,11 @@ export function CommandPalette({ open, onOpenChange, sessions, selectedKey, onOp
                       className="gap-2.5 py-2"
                     >
                       <StatusDot status={s.status} className="size-2" />
-                      <UnreadBadge session={s} />
                       <span className="min-w-0 flex-1 truncate">
-                        <span className="font-medium">{sessionTitle(s)}</span>
+                        <span className={isUnread(s, readMarks.get(key)) ? UNREAD_TITLE : READ_TITLE}>{sessionTitle(s)}</span>
                         {s.cwd ? <span className="ml-2 font-mono text-[0.6875rem] text-dimmer">{shortCwd(s.cwd, 40)}</span> : null}
                       </span>
+                      <UnreadDot session={s} />
                       <span className="shrink-0 text-[0.6875rem] text-muted-foreground">{statusLabel(s)}</span>
                       <HostBadge host={s.host} className="h-4 px-1 text-[0.625rem]" />
                       {key === selectedKey ? <CommandShortcut>open</CommandShortcut> : null}

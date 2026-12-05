@@ -143,7 +143,7 @@ import:
 
 > spec: §life.unread-shown
 - The :WebUi: marks an :Unread: :Session: louder than its status dot.
-  - Session list rows (also inside a stack) and board cards: a solid `New` pill in the primary colour before the title, and a primary leading edge on the row or card.
-  - The stack sheet's members, the desktop palette and its Needs-you list: the `New` pill.
-  - A collapsed stack's member dots and the stack switcher's menu: a primary unread dot (in place of the status dot in a collapsed stack); the switcher's button shows one when another member is :Unread:.
-  - The session list header leads with `<n> new`, the number of :Unread: sessions in view, when there are any.
+  - Its title is bold and a small filled unread dot in the primary colour, with no text, ends the title's line, as an unread channel in Slack or thread in Messages; a read :Session:'s title has the normal weight and no dot.
+  - It shows so on session list rows (also inside a stack), board cards, the stack sheet's members, the desktop palette and its Needs-you list.
+  - A collapsed stack's member dots and the stack switcher's menu: the same unread dot (in place of the status dot in a collapsed stack); the switcher's button shows one when another member is :Unread:.
+  - The session list header leads with the unread dot and `<n> unread`, the number of :Unread: sessions in view, when there are any.

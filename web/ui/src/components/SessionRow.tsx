@@ -14,7 +14,7 @@ import { PrChip } from '@/components/PrChip'
 import { TaskChip } from '@/components/TaskChip'
 import { StackChip } from '@/components/stack/StackChip'
 import { StatusDot } from '@/components/StatusDot'
-import { UnreadBadge } from '@/components/UnreadMark'
+import { UnreadDot } from '@/components/UnreadMark'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useLongPress } from '@/hooks/useLongPress'
 import { useUnread } from '@/hooks/useUnread'
@@ -24,7 +24,7 @@ import { harnessLabel, sessionHarness } from '@/lib/harness'
 import { isStackLead, sessionDone, sessionHref, statusLabel, statusMeta } from '@/lib/sessions'
 import { sessionKey } from '@/lib/shortcuts'
 import { isBack, isSnoozed, snoozeTime } from '@/lib/snooze'
-import { UNREAD_FRAME } from '@/lib/styles'
+import { READ_TITLE, UNREAD_TITLE } from '@/lib/styles'
 import { echoesTitle } from '@/lib/title'
 import { cn } from '@/lib/utils'
 
@@ -63,8 +63,8 @@ export interface SessionRowProps {
 }
 
 /**
- * One session in the list: status dot (its label / waiting_for on hover), the New pill and a primary
- * leading edge while unread (a reply since it was last opened), title, host, first prompt,
+ * One session in the list: status dot (its label / waiting_for on hover), title (bold while unread:
+ * a reply since it was last opened) and the unread dot at the end of its line, host, first prompt,
  * stack chip (opens the Stack sheet), Snoozed (until when) chip, the icon-only Back (from a snooze) / Done / Lead chips (each its own hue, explained in a tooltip), the done note in place of the prompt (it ran `fleet done`), job chip (started by a scheduled job), cwd, backend (unless tmux, the default), context, age, then the host bottom right (the title gets the whole first line). The title is editable in place: the pencil on hover
  * (desktop), ⌘E / F2 on the cursor row, or a long press (touch). Clicking the row opens it.
  */
@@ -95,7 +95,6 @@ export function SessionRow({ session: s, now, selected, cursor, inStack }: Sessi
         'group/row block min-h-16 rounded-xl border bg-card px-3.5 py-3 text-card-foreground transition-colors [-webkit-touch-callout:none]',
         'outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-muted',
         waiting ? 'border-status-waiting/35' : back ? 'border-sky-500/50' : done ? 'border-emerald-500/30 bg-card/60' : 'border-border/70',
-        unread && UNREAD_FRAME,
         selected && 'border-primary/60 bg-accent/60 hover:bg-accent/70',
         cursor && 'border-primary/40 ring-2 ring-primary/40',
       )}
@@ -108,8 +107,8 @@ export function SessionRow({ session: s, now, selected, cursor, inStack }: Sessi
         ) : (
           <StatusDot status={s.status} title={statusLabel(s)} />
         )}
-        <UnreadBadge session={s} />
-        <EditableTitle session={s} scope="row" className="text-[0.9375rem] font-bold" />
+        <EditableTitle session={s} scope="row" className={cn('text-[0.9375rem]', unread ? UNREAD_TITLE : READ_TITLE)} />
+        <UnreadDot session={s} />
       </div>
       {done?.note ? (
         <p className="mt-1 line-clamp-2 text-[0.8125rem] break-words text-foreground/80">{done.note}</p>

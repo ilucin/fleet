@@ -968,8 +968,9 @@ the transcript's last write when idle after a prompt), `read_at` and `unread`. O
 the app (phone, desktop, Fleet.app) runs `fleet read` on the session's own host, so every device and
 every host's web server agrees; nothing else marks it read, not attaching to its terminal. A
 session never opened counts the replies since its process started, so a spawned session that
-answered is unread and a restored one's old replies are not. The app shows unread sessions with a
-blue **New** pill and a blue leading edge, and the list header counts them.
+answered is unread and a restored one's old replies are not. The app shows an unread session's title
+in bold with a small dot in the accent colour, like an unread channel in Slack, and the list header
+counts them (`3 unread`).
 
 Read marks: `${XDG_STATE_HOME:-~/.local/state}/fleet/read.json` (`FLEET_READ_STATE`),
 `{ "reads": [{ sessionId, at }] }`, newest first (the last 2000), on the session's host.

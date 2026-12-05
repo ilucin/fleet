@@ -10,6 +10,7 @@ import { isStackLead, sessionHref, statusLabel } from '@/lib/sessions'
 import { sessionKey } from '@/lib/shortcuts'
 import { isUnread } from '@/lib/unread'
 import { sessionTitle } from '@/lib/title'
+import { UNREAD_DOT } from '@/lib/styles'
 import { cn } from '@/lib/utils'
 
 const same = (a: Session, b: Session) => a.host === b.host && a.session_id === b.session_id
@@ -29,7 +30,7 @@ export function StackSwitcher({ members, current, pane = false }: { members: Ses
       <StatusDot status={s.status} className="size-2" />
       {isStackLead(s) ? <CrownIcon aria-label="Lead" className="size-3 shrink-0 fill-current text-yellow-600 dark:text-yellow-300" /> : null}
       <span className={cn('min-w-0 truncate', active && 'font-medium')}>{sessionTitle(s)}</span>
-      {active ? null : <UnreadDot session={s} className="ml-auto size-2 ring-2" />}
+      {active ? null : <UnreadDot session={s} className="ml-auto" />}
     </>
   )
   return (
@@ -45,7 +46,7 @@ export function StackSwitcher({ members, current, pane = false }: { members: Ses
           )}
         >
           {label(current)}
-          {othersUnread ? <span aria-hidden className="size-2 shrink-0 rounded-full bg-primary ring-2 ring-primary/25" /> : null}
+          {othersUnread ? <span aria-hidden className={UNREAD_DOT} /> : null}
           <span className="shrink-0 text-dimmer tabular-nums">
             {members.findIndex((m) => same(m, current)) + 1}/{members.length}
           </span>

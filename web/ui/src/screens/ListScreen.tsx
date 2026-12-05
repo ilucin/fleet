@@ -36,6 +36,7 @@ import { allSessions, stackRuns, findStatusFilter } from '@/lib/sessions'
 import { stackHome } from '@/lib/stacks'
 import { sessionKey } from '@/lib/shortcuts'
 import { unreadCount } from '@/lib/unread'
+import { UNREAD_DOT } from '@/lib/styles'
 import { cn } from '@/lib/utils'
 
 export function ListScreen() {
@@ -90,8 +91,9 @@ export function ListScreen() {
           {fleet ? (
             <div className="flex min-w-0 items-center gap-2 overflow-hidden text-xs text-muted-foreground tabular-nums" aria-label="Status summary">
               {unreadN > 0 ? (
-                <span className="flex items-center gap-1 rounded-full bg-primary px-1.5 py-px font-bold text-primary-foreground" title={`${unreadN} with a reply you have not opened`}>
-                  {unreadN} new
+                <span className="flex shrink-0 items-center gap-1 font-semibold text-primary" title={`${unreadN} with a reply you have not opened`}>
+                  <span aria-hidden className={cn(UNREAD_DOT, 'size-2')} />
+                  {unreadN} unread
                 </span>
               ) : null}
               {summary.waiting > 0 ? (

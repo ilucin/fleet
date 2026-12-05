@@ -22,13 +22,14 @@ import { PeekDialog, type PeekTarget } from '@/components/PeekDialog'
 import { HostDot } from '@/components/HostBadge'
 import { Markdown } from '@/components/Markdown'
 import { StatusDot } from '@/components/StatusDot'
-import { UnreadBadge } from '@/components/UnreadMark'
+import { UnreadDot } from '@/components/UnreadMark'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useDormant } from '@/hooks/useDormant'
 import { useFleet } from '@/hooks/useFleet'
 import { useNow } from '@/hooks/useNow'
+import { useReadMarks } from '@/hooks/useUnread'
 import { STACK_POLL_MS, useStack } from '@/hooks/useStack'
 import { useRenameStack, useStackLabel } from '@/hooks/useStackLabels'
 import { openSiblingSpawn } from '@/hooks/useStackUi'
@@ -36,6 +37,7 @@ import { briefTime, editorLabel, gitLine } from '@/lib/brief'
 import { findEntry } from '@/lib/dormant'
 import { relTime, shortCwd } from '@/lib/format'
 import { findSession, sessionHref, statusLabel, statusMeta } from '@/lib/sessions'
+import { sessionKey } from '@/lib/shortcuts'
 import {
   MAX_STACK_LABEL,
   conflictUpdated,
@@ -46,8 +48,9 @@ import {
   stackErrorMessage,
   stackLabelChanged,
 } from '@/lib/stacks'
-import { STATUS_TEXT } from '@/lib/styles'
+import { STATUS_TEXT, UNREAD_TITLE } from '@/lib/styles'
 import { sessionTitle } from '@/lib/title'
+import { isUnread } from '@/lib/unread'
 import { cn } from '@/lib/utils'
 
 export interface StackSheetProps {
@@ -415,6 +418,7 @@ function Members({
   const { fleet } = useFleet()
   const { hosts: dormant, resume, resumeClosed } = useDormant()
   const [peek, setPeek] = useState<PeekTarget | null>(null)
+  const readMarks = useReadMarks()
   const members = sortedMembers(stack.members, stack.lead)
   return (
     <Part title="Sessions" aside={<span className="tabular-nums">{memberCountsText(stack)}</span>}>
@@ -440,8 +444,8 @@ function Members({
                   className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-muted"
                 >
                   {live ? <StatusDot status={status} className="size-2" /> : <span aria-label="closed" className="inline-block size-2 shrink-0 rounded-full border border-dimmer" />}
-                  <span className={cn('min-w-0 flex-1 truncate text-sm', !live && 'text-muted-foreground')}>{title}</span>
-                  {live ? <UnreadBadge session={session} /> : null}
+                  <span className={cn('min-w-0 flex-1 truncate text-sm', !live && 'text-muted-foreground', live && session && isUnread(session, readMarks.get(sessionKey(session))) && UNREAD_TITLE)}>{title}</span>
+                  {live ? <UnreadDot session={session} /> : null}
                   {elsewhere ? (
                     <span className="flex shrink-0 items-center gap-1 text-[0.6875rem] text-dimmer" title={`Runs on ${ref.host}`}>
                       <HostDot host={ref.host} />

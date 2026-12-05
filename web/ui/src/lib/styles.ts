@@ -17,8 +17,11 @@ export const STATUS_TEXT: Record<StatusKey, string> = {
   unknown: 'text-status-unknown',
 }
 
-/** Row / card frame of an unread session (components/UnreadMark.tsx): a primary accent on the leading edge. */
-export const UNREAD_FRAME = 'border-primary/55 border-l-[3px] border-l-primary'
+/** The unread dot (components/UnreadMark.tsx): a filled primary dot at the end of the title line. */
+export const UNREAD_DOT = 'inline-block size-2.5 shrink-0 rounded-full bg-primary'
+/** Title weight of an unread session vs a read one (§life.unread-shown). */
+export const UNREAD_TITLE = 'font-bold'
+export const READ_TITLE = 'font-medium'
 
 // One stable colour per host name (slots --host-0..3).
 const HOST_BADGE = [

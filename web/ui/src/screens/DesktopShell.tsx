@@ -41,7 +41,7 @@ import { Sidebar } from '@/components/desktop/Sidebar'
 import { TopBar } from '@/components/desktop/TopBar'
 import { NewSessionDialog } from '@/components/NewSessionDrawer'
 import { StatusDot } from '@/components/StatusDot'
-import { UnreadBadge } from '@/components/UnreadMark'
+import { UnreadDot } from '@/components/UnreadMark'
 import { Kbd } from '@/components/ui/kbd'
 import { useFleet } from '@/hooks/useFleet'
 import { focusPaletteLabel, toggleFocus, useFocus } from '@/hooks/useFocus'
@@ -54,6 +54,7 @@ import { useSettings } from '@/hooks/useSettings'
 import { openStackLink } from '@/hooks/useStackUi'
 import { useTheme } from '@/hooks/useTheme'
 import { openTitleEditor, startEditing, useSessionTitle } from '@/hooks/useTitles'
+import { useReadMarks } from '@/hooks/useUnread'
 import { editorLabel } from '@/lib/brief'
 import { canAttachInApp, copyWithToast, sessionAttachCommand, sessionAttachLink } from '@/lib/clipboard'
 import { boardOrder, type ViewMode } from '@/lib/groups'
@@ -85,7 +86,9 @@ import {
   stepCursor,
   type ShortcutAction,
 } from '@/lib/shortcuts'
+import { READ_TITLE, UNREAD_TITLE } from '@/lib/styles'
 import { sessionTitle } from '@/lib/title'
+import { isUnread } from '@/lib/unread'
 import { cn } from '@/lib/utils'
 import { NotesScreen } from '@/screens/NotesScreen'
 import { ArchitectureScreen } from '@/screens/ArchitectureScreen'
@@ -876,6 +879,7 @@ export function DesktopShell() {
 const UNDER_TOP_BAR = { '--titlebar-offset': '100vw' } as CSSProperties
 
 function EmptyPane({ waitingSessions, onOpen }: { waitingSessions: Session[]; onOpen: (s: Session) => void }) {
+  const readMarks = useReadMarks()
   const hints: [string[], string][] = [
     [['↑', '↓'], 'move'],
     [['Enter'], 'open'],
@@ -912,8 +916,8 @@ function EmptyPane({ waitingSessions, onOpen }: { waitingSessions: Session[]; on
                 className="flex items-center gap-2 rounded-lg border border-status-waiting/35 bg-card px-3 py-2 text-left text-sm outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50"
               >
                 <StatusDot status={s.status} className="size-2" />
-                <UnreadBadge session={s} />
-                <span className="min-w-0 flex-1 truncate font-medium">{sessionTitle(s)}</span>
+                <span className={cn('min-w-0 flex-1 truncate', isUnread(s, readMarks.get(sessionKey(s))) ? UNREAD_TITLE : READ_TITLE)}>{sessionTitle(s)}</span>
+                <UnreadDot session={s} />
                 <span className="shrink-0 truncate text-xs text-status-waiting">{statusLabel(s)}</span>
               </button>
             ))}
