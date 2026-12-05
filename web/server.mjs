@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // fleet-web — zero-dependency server for the fleet HTTP API + the bundled PWA.
 // Config: the shared fleet config ($FLEET_CONFIG or ~/.config/fleet/config.json).
-// See ARCHITECTURE.md.
+// See docs/architecture.md (overview) and plain/ (behaviour).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

@@ -2,7 +2,7 @@
 // from the CLI goes through here, so an alternative UI/TUI server can reuse it and the
 // contracts (`fleet list --json`, `fleet rename --json`, `fleet name --all --apply`, `fleet name <id> --apply`, `fleet group` (+ `--rename` / `--move`),
 // `fleet usage --json`, `fleet --local prs --json`, `fleet --local pr checkout --json`, `fleet --local tasks --json`, `fleet --local task show|status --json`, `fleet config set`, `fleet --local repos …`, `fleet --local jobs …`, `fleet --local stack … --json`, `fleet --local restore … --json`) are documented in one
-// spot (see ARCHITECTURE.md).
+// spot (see docs/architecture.md).
 //
 // Peek/send/keys are NOT done through the CLI: `fleet peek` truncates to terminal width
 // and adds a header, so lib/backends.mjs drives tmux / iTerm directly.
@@ -53,8 +53,7 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
    * dry run). Generates task-shaped titles into the name cache for every session still carrying
    * Claude's cwd+hash name that has said enough to be named from (a second prompt or a brief);
    * they are display-only, no `/rename` is typed. The one rename is `--adopt-tmux`: a session
-   * alone in a tmux session a human named takes that name — see docs/architecture.md →
-   * "Session titles".
+   * alone in a tmux session a human named takes that name — see plain/internal/core/discovery.plain.
    * Resolves { stdout, stderr } (human output, NO_COLOR); throws FleetCliError.
    */
   async function nameAll({ dryRun = false, timeoutMs: t = 300 * 1000 } = {}) {
@@ -478,7 +477,7 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
   }
 
   /**
-   * `fleet --local stack <args…> --json` (session stacks, docs/architecture.md → Session stacks).
+   * `fleet --local stack <args…> --json` (session stacks, plain/internal/core/stacks.plain).
    * Resolves the parsed JSON object. Throws FleetCliError carrying `exitCode`, `report` (a JSON
    * object the CLI printed on stdout before failing — `set` does on a conflict, exit 3),
    * `missing` (the binary has no `stack` command), `timedOut`; its message is the CLI's stderr.

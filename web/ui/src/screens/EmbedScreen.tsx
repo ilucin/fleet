@@ -20,7 +20,7 @@ import { SessionScreen } from '@/screens/SessionScreen'
 
 /**
  * `#/embed?host=…&dir=…` — the sessions working in one directory and their chat, for another app
- * to frame (docs/architecture.md → Embed view). No Fleet navigation: the list, a session
+ * to frame (docs/unspecified.md → Embed view). No Fleet navigation: the list, a session
  * (`#/s/…`, the mobile session screen without Review / stacks), back. Every move replaces the
  * history entry, so the framing page's Back button stays its own.
  */

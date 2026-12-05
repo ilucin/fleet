@@ -1,5 +1,4 @@
-//! `fleet brief`: read, edit and regenerate a session's brief (docs/architecture.md → "Session
-//! briefs"). The files are the contract; generation belongs to the web server, so
+//! `fleet brief`: read, edit and regenerate a session's brief (plain/internal/core/briefs.plain). The files are the contract; generation belongs to the web server, so
 //! `--regenerate` asks it over HTTP instead of calling a model here.
 
 use std::io::Read;

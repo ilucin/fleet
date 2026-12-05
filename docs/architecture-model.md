@@ -1,6 +1,6 @@
 # Architecture model JSON
 
-The interface between Fleet's [architecture maps](architecture.md#architecture-maps) and whatever
+The interface between Fleet's [architecture maps](../plain/internal/core/architecture-maps.plain) and whatever
 describes a system's architecture. An architecture's `map` and `diff` commands write one JSON
 object in this shape. Fleet's viewer ([`web/arch-viewer`](../web/arch-viewer/README.md)) draws it.
 Fleet doesn't care how the model is made: a compiler over spec files, a script that reads

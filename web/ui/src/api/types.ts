@@ -1,4 +1,4 @@
-// Types for the fleet web HTTP API (see web/ARCHITECTURE.md → "HTTP API").
+// Types for the fleet web HTTP API (specified in plain/internal/: core/web-api.plain and each area's module).
 // The API is a stable contract: fields are only ever added, so unknown extra
 // fields are fine and everything a UI does not strictly need is optional.
 
@@ -94,7 +94,7 @@ export interface Session {
   embed?: string | null
   /**
    * Why it started on a fallback harness (`claude → codex: session 92%`; `fleet list --json` →
-   * `fallback`, the pane's `@fleet_fallback`, docs/architecture.md → Subscription fallback).
+   * `fallback`, the pane's `@fleet_fallback`, plain/internal/core/usage.plain).
    */
   fallback?: string | null
   /**
@@ -186,7 +186,7 @@ export interface StackRef {
   lead?: string | null
 }
 
-/** `context` on a session row — see docs/architecture.md → "Context usage". */
+/** `context` on a session row — see plain/internal/core/discovery.plain. */
 export interface ContextUsage {
   /** Prompt tokens of the last main-thread request (input + cache read + cache creation). */
   used: number
@@ -2552,7 +2552,7 @@ export interface BeadDetail {
   comments: { author: string | null; text: string; createdAt: string | null }[]
 }
 
-// ---- architecture maps (docs/architecture.md → Architecture maps) ------------------------------
+// ---- architecture maps (plain/internal/core/architecture-maps.plain) ------------------------------
 
 /** What /api/fleet advertises per host: enough to match a PR's repo to an architecture. */
 export interface ArchitectureSummary {

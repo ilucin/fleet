@@ -1,4 +1,4 @@
-// Host load (docs/architecture.md → Host load): this server samples its machine's memory pressure
+// Host load (plain/internal/core/host-load.plain): this server samples its machine's memory pressure
 // and CPU load, keeps a state with hysteresis (`ok` / `hot` / `critical`) and writes it to
 // `<fleet state>/load.json`, where the CLI reads it. While the host is `hot` or `critical`, new
 // sessions wait: automatic ones (bots, schedule, Slack / GitHub spawns) are held until it

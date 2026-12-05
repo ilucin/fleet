@@ -1,4 +1,4 @@
-// Load relief (docs/architecture.md → Host load → Relief): while this host is `critical`, the web
+// Load relief (plain/internal/core/host-load.plain): while this host is `critical`, the web
 // server deactivates sessions (`fleet sleep`: the agent ends, the session stays resumable from
 // Inactive; what it left running in the background goes too) until it recovers, so a shed that
 // runs out of memory comes back by itself instead of freezing. The heaviest go first — memory
@@ -14,7 +14,7 @@
 // Never: the voice operator, a resident bot's session, a stack's lead, a session waiting on you,
 // one without a session id, one relief brought back in the last RESTORED_GRACE_MS.
 //
-// Restore (docs/architecture.md → Host load → Restore): what relief deactivated is kept in
+// Restore (plain/internal/core/host-load.plain): what relief deactivated is kept in
 // `<fleet state>/relief.json` (a restart keeps it). Once the host is `ok` again, all of it comes
 // back, one at a time — the ones with an active connection (Slack, GitHub, Productive: someone may
 // be waiting) first, then the oldest — each only once the host has stayed ok for RESTORE_EVERY_MS

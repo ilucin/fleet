@@ -2,7 +2,7 @@
 
 The mobile-first PWA (with a keyboard-first desktop layout from 1024px up) for the fleet web server, built with Vite + React 19 + TypeScript +
 Tailwind CSS v4 + [shadcn/ui](https://ui.shadcn.com) (radix, "nova" style) + lucide-react.
-It talks only to the server's HTTP API ([../ARCHITECTURE.md](../ARCHITECTURE.md) → "HTTP API").
+It talks only to the server's HTTP API, specified in [plain/](../../plain/internal/../README.md) (`core/web-api.plain` and each area's module).
 
 The server serves `dist/` (until it is built, `/` is a "not built" placeholder). `dist/` is gitignored and is
 what `fleet install --host` copies — sources and `node_modules` never leave this machine.
@@ -28,7 +28,7 @@ Checks (all must be clean): `npm run typecheck`, `npm run lint` (oxlint), `npm t
 
 ```
 src/
-  api/types.ts        API types (Session, Host, FleetResponse, Message, …) — mirror ARCHITECTURE.md
+  api/types.ts        API types (Session, Host, FleetResponse, Message, …) — mirror the plain/ specs
   api/client.ts       typed fetch client: api.fleet(), api.messages(), api.send(), … + ApiError, sessionErrorMessage
   api/spawnWatch.ts   after a spawn: poll the fleet until the new session registers
   lib/format.ts       pure display helpers: relTime, clockTime, shortCwd, sessionSubtitle (first prompt), hostColorSlot
@@ -195,7 +195,7 @@ src/
 - Pure logic goes in `lib/` with a `*.test.ts` next to it.
 - **Titles**: draw a session's name only through `sessionTitle()` / `useSessionTitle()` /
   `<EditableTitle>` — never `s.name` or `s.gen_title` directly. The CLI's `display_title` is the
-  one title (docs/architecture.md → Session titles); the tmux name is details-panel metadata only.
+  one title (plain/internal/core/discovery.plain); the tmux name is details-panel metadata only.
 
 ## Features
 
@@ -205,7 +205,7 @@ src/
   (the form with host / directory fixed, `SpawnPrefill.fixed`; the session is labelled with `app`, `SpawnPrefill.embed`) → the mobile session screen with
   `embedded` (no Review / scratchpad / stack bar) and `onBack` to the list. `theme` forces the
   mode (`ThemeProvider forced`, and index.html's pre-paint) without saving it. Moves replace
-  history entries. Contract: [docs/architecture.md → Embed view](../../docs/architecture.md#embed-view).
+  history entries. Contract: [docs/unspecified.md → Embed view](../../docs/unspecified.md#embed-view).
 - **List** (`#/`): the sessions of the selected hosts (default: own hosts), status + host filter chips, search, unreachable-host
   banners, `+` → New session. Mobile: the filters — as on desktop, `SessionFilters touch`: Sessions | Bots, then status
   and host behind one icon each; the host menu is Mine / Shared / All plus a checkbox per host — (and the Board's regroup line) sit in a drawer under the search field, closed by default — swipe down on the header (not in the
@@ -280,7 +280,7 @@ src/
   and `fleet.spawnModel` (a model id no longer offered falls back to the first option). The unsent
   first prompt is kept as a draft (`fleet.spawnDraft`, a week) across closing the form and reloads,
   and cleared once the session starts; a prefilled "Continue in new session" never touches it.
-- **Session stacks** (docs/architecture.md / ../ARCHITECTURE.md → stacks): N sibling sessions sharing one
+- **Session stacks** (plain/internal/core/stacks.plain): N sibling sessions sharing one
   context file, the **StackBrief**. Everything keys off `stack: { id, label, host } | null` on fleet rows —
   `host` is the stack's *home* (where its file is; `stackHome()`), which may differ from the session's host:
   every stack request (sheet, rename, spawn) goes to the home, and rows of one stack cluster / column by
@@ -372,7 +372,7 @@ src/
 - **Attachments**: files dropped on the session (anywhere on the desktop pane or the mobile
   screen), pasted into the composer (⌘/Ctrl+V with files on the clipboard — plain text pastes as
   usual) or picked with the paperclip (`multiple`) are uploaded one by one to the session's host
-  (`POST /api/hosts/:host/uploads`, see ../ARCHITECTURE.md) and their absolute paths are typed
+  (`POST /api/hosts/:host/uploads`, see plain/internal/core/web-chat.plain) and their absolute paths are typed
   at the caret, space-separated, double-quoted only when they contain spaces. A plain absolute
   path (not `@path`, which Claude Code resolves against the cwd) is what Claude reads — images
   included. A dashed "Drop to attach" overlay shows while dragging files; a spinner replaces the
@@ -413,7 +413,7 @@ src/
   Review (the diff reviewer; the session header has no Review or Scratchpad button), New (session from here), Link (to a
   stack), Attach (iTerm link, else copies the attach command); the **brief** (below); session
   details (stack, tmux, backend, pid, id).
-- **Brief** (top of Details; web/ARCHITECTURE.md → Session briefs): "updated 3m ago · edited",
+- **Brief** (top of Details; plain/internal/core/briefs.plain): "updated 3m ago · edited",
   Regenerate, Edit (the body markdown in a textarea; ⌘/Ctrl+Enter saves, Esc cancels — in the
   drawer Esc cancels the edit, not the drawer); Summary; **Todos** with clickable checkboxes and
   `3/7` (checked items are muted, not struck through; toggling rewrites that line of `## Todos`,
@@ -446,7 +446,7 @@ src/
   the same list to each, lists per-host results (unreachable hosts skipped with a warning) and
   patches the fleet snapshot with what each host now `offered`, so the New session form shows it
   at once. Mobile: one card per entry; from `md` up a compact grid.
-- **Diff reviewer** (`#/review/<host>/<id>`; ../ARCHITECTURE.md → `…/diffs`): GitHub's "Files
+- **Diff reviewer** (`#/review/<host>/<id>`; plain/internal/core/diff-review.plain): GitHub's "Files
   changed" over every checkout the session works in — its cwd's and the worktrees it edits from
   there (a meta repo with several PRs in flight), each since the merge-base with its default
   branch, uncommitted and untracked files included. Several checkouts: a section per checkout
@@ -468,7 +468,7 @@ src/
   across modules (`lib/plainConcepts.ts`): where it comes from (this module, `x.plain` via the
   import chain, or "not imported by this module"), Go to definition / Open; terms inside it open
   in the popover, with Back.
-  **Comments** (`useReview`, ../ARCHITECTURE.md → `…/review`): select code with the mouse → a
+  **Comments** (`useReview`, plain/internal/core/diff-review.plain): select code with the mouse → a
   "Comment on lines X–Y" button at the selection's end (`rowsToRange` over the rows' `data-*`;
   split view: the side the selection ends on), or click a line number (a "+" shows on the
   hovered row; shift-click extends on the same side) → a composer under the lines: **Add single comment** types it into
@@ -480,7 +480,7 @@ src/
   Resolve and Remove. A thread whose lines changed is *Outdated*; one whose lines left the diff
   shows at the top of its file, one whose file left the diff at the bottom. Polled every 2 s
   while an answer is due, else every 10 s.
-- **Brain** (`#/brain[/<host>[/<path>]]`, `#/notes…` its old route; ../ARCHITECTURE.md → notes): browse, search and read the
+- **Brain** (`#/brain[/<host>[/<path>]]`, `#/notes…` its old route; plain/internal/features/brain.plain): browse, search and read the
   markdown notes of any host with `web.brain.root` (hosts come from `/api/fleet` entries carrying
   `notes`; the last one used is `fleet.notesHost`). Reached from the ⋯ More menu in the mobile
   list header, the desktop top bar, ⌘K → Notes… (the palette also

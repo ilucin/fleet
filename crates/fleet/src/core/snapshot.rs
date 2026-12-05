@@ -1,4 +1,4 @@
-//! Session recovery (docs/architecture.md → "Session recovery").
+//! Session recovery (plain/internal/core/recovery.plain).
 //!
 //! A reboot kills the tmux server and every `claude` process, and with them everything fleet
 //! knows about a machine's fleet. This module keeps one small state file per machine — the

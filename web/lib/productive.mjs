@@ -28,7 +28,7 @@
 // `spawn.keep`; unset: `connections.keep`, read live) puts its session to sleep once idle that long; the next event resumes
 // it, and when that fails a new session takes the link over and reads the task first. A restore
 // the host refuses because it is under heavy load is not a failure: the link waits and tries
-// again until the host recovers (docs/architecture.md → Host load → Restore).
+// again until the host recovers (plain/internal/core/host-load.plain).
 //
 // State (`<fleet state>/productive-links.json`, 0600): the links, the newest activity each has
 // seen, the ended ones, the mentions that started a session, the tasks whose mention waits for a

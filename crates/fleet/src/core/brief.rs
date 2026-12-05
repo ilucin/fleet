@@ -1,4 +1,4 @@
-//! Session briefs: the file format and the files (docs/architecture.md → "Session briefs").
+//! Session briefs: the file format and the files (plain/internal/core/briefs.plain).
 //!
 //! A port of the web server's `web/lib/brief-format.mjs` (the reference implementation) plus the
 //! human-edit rules of its `PUT` (`web/lib/briefs.mjs`). The server owns generation — nothing in

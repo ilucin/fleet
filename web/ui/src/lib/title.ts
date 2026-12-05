@@ -1,6 +1,6 @@
 // Session titles — pure, unit-tested in title.test.ts.
 //
-// One title per session (docs/architecture.md → "Session titles"): the CLI computes it
+// One title per session (plain/internal/core/discovery.plain): the CLI computes it
 // (`display_title`); the Claude session name is the source of truth and the tmux name is
 // derived from it. The UI only draws `sessionTitle()` and renames through the API.
 import type { Session } from '@/api/types'

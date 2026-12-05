@@ -1,4 +1,4 @@
-// Subscription fallback, the web side (docs/architecture.md → Subscription fallback). The CLI
+// Subscription fallback, the web side (plain/internal/core/usage.plain). The CLI
 // decides (`fleet usage check`, crates/fleet/src/core/fallback.rs); this module holds what the
 // server needs around it: the settings (config `usage`, opt-in), their validation for Settings →
 // Usage, the hold mark, and the owner's Slack DMs when a subscription reaches its limit or

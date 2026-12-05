@@ -1,4 +1,4 @@
-//! Session stacks (docs/architecture.md → "Session stacks").
+//! Session stacks (plain/internal/core/stacks.plain).
 //!
 //! A stack is a set of Claude Code sessions sharing one context layer: a markdown file, the
 //! **StackBrief**, one per stack (`<dir>/<stack_id>.md`). The file *is* the state — there is no

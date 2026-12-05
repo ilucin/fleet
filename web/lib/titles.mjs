@@ -5,7 +5,7 @@
 // that file from the opening prompts; once a brief exists, the brief call answers a `## Title`
 // too and it is written here with source `brief`, which the CLI then leaves alone (until an
 // explicit `fleet name --refresh`). No `/rename` is ever sent for a generated title, so the Claude
-// name stays a human's choice (docs/architecture.md → "Session titles").
+// name stays a human's choice (plain/internal/core/discovery.plain).
 //
 // Writes follow the CLI's: whole-file merge, newer `generated_at` wins, temp file + rename,
 // entries older than PRUNE_AFTER_MS dropped so the file does not grow forever.

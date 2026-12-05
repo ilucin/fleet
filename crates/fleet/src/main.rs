@@ -118,7 +118,7 @@ impl From<BackendArg> for Backend {
     }
 }
 
-/// `fleet spec-map --help`: the patch shape (full rules: docs/architecture.md → Spec map).
+/// `fleet spec-map --help`: the patch shape (full rules: plain/internal/core/spec-map.plain).
 const SPEC_MAP_HELP: &str = "Read a big map in parts: --changed (what the change touched), --node <id> [--depth n]
 (one item and its neighbours); both combine. Ids: modules m:<repo>:<path>, concepts
 c:<repo>:<Name>, agent nodes a:<id>, agent edges ae:<id>, groups g:<id>.

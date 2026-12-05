@@ -36,7 +36,7 @@
 // kept dormant) once it has been idle that long; the next event resumes it (`fleet restore`),
 // and when that fails a new session takes the link over and reads the PR's history first. A
 // restore the host refuses because it is under heavy load (lib/load.mjs) is not a failure: the
-// link waits and tries again until the host recovers (docs/architecture.md → Host load → Restore).
+// link waits and tries again until the host recovers (plain/internal/core/host-load.plain).
 // A session the bridge started itself (`startedBy`) is put to sleep once its PR is merged or
 // closed and it is idle (after a short grace): nothing will ever be typed into it again.
 //

@@ -1,6 +1,7 @@
 // The HTTP JSON API (/api/*), independent of any UI. server.mjs mounts it next to the
 // static UI; tests mount it on an ephemeral port with fake dependencies.
-// Endpoint reference: ARCHITECTURE.md → "HTTP API".
+// Endpoint contracts: plain/internal/core/web-api.plain and each area's module (docs/architecture.md
+// maps areas to modules).
 import { createHash } from 'node:crypto';
 import { FEATURES, FEATURE_IDS, checkFeatureSettings, featureOn, featuresView, withSettings } from './features.mjs';
 import fs from 'node:fs';

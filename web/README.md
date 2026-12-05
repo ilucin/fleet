@@ -4,8 +4,8 @@ HTTP API + mobile-first PWA for supervising and steering Claude Code sessions ac
 hosts. The server is Node ≥ 22 with zero npm dependencies and no build step; optional token auth (`web.auth`;
 without it, keep the server on a private network such as a Tailscale tailnet). The UI is `ui/`, a React + shadcn/ui app
 (**built**: `npm --prefix ui ci && npm --prefix ui run build`, or `fleet web build`; output
-`ui/dist/`, gitignored) — see [ui/README.md](./ui/README.md). Design, config mapping and the full
-API: [ARCHITECTURE.md](./ARCHITECTURE.md).
+`ui/dist/`, gitignored) — see [ui/README.md](./ui/README.md). Design: [docs/architecture.md](../docs/architecture.md);
+config, routes, statuses and JSON shapes: the specs in [plain/](../plain/README.md).
 
 Each host runs the same `server.mjs`. It lists its own sessions with `fleet list --json` and,
 when asked for the whole fleet, merges in the other hosts' servers over HTTP — any host's URL
@@ -61,7 +61,7 @@ Forget, Resume all) and dims dormant group members on the Board. Config `restore
 resumes everything once per boot when the server starts. Sessions closed within a boot come in
 the same list as `closed` (body `closed: true` on restore / forget) and show in a collapsed
 "Recently closed" section (Resume, Forget — no Resume all, not on the Board). Details:
-ARCHITECTURE.md → HTTP API.
+`plain/internal/core/recovery.plain`.
 
 **Session stacks** (sessions sharing one StackBrief file, owned by `fleet stack`): the server
 serves `/api/hosts/:host/stacks…` (list, show, edit with conflict check, rename, delete, sync) and spawns
@@ -72,7 +72,7 @@ registers. It runs `fleet stack sync` (with the merged fleet, so members on othe
 after a kill and every `web.stacks.syncMinutes` (default 2) while a session is in a stack;
 `FLEET_WEB_STACKS=0` turns that background sync off. Each host advertises its stacks in
 `/api/fleet` so members on other hosts show up in them. Routes, statuses and limits:
-ARCHITECTURE.md → HTTP API / Session stacks.
+`plain/internal/core/stacks.plain`.
 
 `web.editor` (`"vscode"` default, `"cursor"`, or `null` to hide it) sets the "Open in editor"
 link on briefs, stacks and session rows (`editorUrl`): a local folder for sessions on this server's host,
@@ -81,7 +81,7 @@ Remote-SSH through `hosts.<host>.ssh` for the others (no ssh alias → no link).
 `web.code` (on by default, `false` to turn it off, `{ "cli": "<path>" }` to name the VS Code CLI)
 serves VS Code's web UI at `/code/<host>/` (`code serve-web`, using the CLI VS Code Remote-SSH
 already put on the host): the session's **Code** button opens its worktree in it, beside the chat.
-ARCHITECTURE.md → VS Code in Fleet.
+`plain/internal/features/code.plain`.
 
 ## Another UI
 
@@ -95,8 +95,8 @@ else is `no-cache` + ETag.
 `fleet install --host <name>` copies the web app to a remote host (the server and
 only the *built* `ui/dist` — never `ui/` sources or `node_modules`; build first) and
 `fleet web install-service` sets it up as a service (launchd, logs to
-`~/Library/Logs/fleet.web.log`, node pinned via `web.node` or a stable Homebrew install); see the CLI docs. Prefer running it from
-tmux or a user service with a normal PATH (see ARCHITECTURE.md → "Running as a service").
+`~/Library/Logs/fleet.web.log`, node pinned via `web.node` or a stable Homebrew install); see the CLI docs. Prefer that service or
+tmux over a bare launchd agent (why: docs/architecture.md → Design principles).
 
 ## Tests
 

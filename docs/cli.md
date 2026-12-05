@@ -11,8 +11,8 @@ explains the model and the semantics behind them.
 | `--local` | run on this machine, never over ssh |
 | `-n, --dry-run` | print what would run, run nothing (also `FLEET_DRY_RUN=1`) |
 | `--gh-identity <name>` | sessions this command spawns act on GitHub as that [GitHub identity](#github-identities), not as you (also `FLEET_GH_IDENTITY`) |
-| `--ignore-load` | start the session even while the machine is under heavy load (also `FLEET_IGNORE_LOAD=1`). With `resources.enabled` in the config, the web server watches the machine's memory pressure and CPU load; while it is `hot` or `critical`, `spawn`, `handoff`, `pr` / `task` / `stack spawn`, `restore` and `bots run` refuse with "`<host> is under heavy load (…) — new sessions wait until it recovers; add --ignore-load to start it anyway`", and `schedule tick` / `bots tick` hold the round (due entries fire once it recovers). See [Host load](architecture.md#host-load) |
-| `--no-fallback` | start on the asked-for harness even when its subscription is at its limit (also `FLEET_NO_FALLBACK=1`). With `usage.enabled` in the config, `spawn`, `handoff`, `pr` / `task` / `stack spawn` start on the fallback harness instead (a `usage: claude → codex: …` note on stderr); bots and scheduled sessions do the same, and wait when the fallback is at its limit too. See [Subscription fallback](architecture.md#subscription-fallback) |
+| `--ignore-load` | start the session even while the machine is under heavy load (also `FLEET_IGNORE_LOAD=1`). With `resources.enabled` in the config, the web server watches the machine's memory pressure and CPU load; while it is `hot` or `critical`, `spawn`, `handoff`, `pr` / `task` / `stack spawn`, `restore` and `bots run` refuse with "`<host> is under heavy load (…) — new sessions wait until it recovers; add --ignore-load to start it anyway`", and `schedule tick` / `bots tick` hold the round (due entries fire once it recovers). See [Host load](../plain/internal/core/host-load.plain) |
+| `--no-fallback` | start on the asked-for harness even when its subscription is at its limit (also `FLEET_NO_FALLBACK=1`). With `usage.enabled` in the config, `spawn`, `handoff`, `pr` / `task` / `stack spawn` start on the fallback harness instead (a `usage: claude → codex: …` note on stderr); bots and scheduled sessions do the same, and wait when the fallback is at its limit too. See [Subscription fallback](../plain/internal/core/usage.plain) |
 | `--json` | machine-readable output, where the command supports it |
 | `-h, --help`, `-V, --version` | |
 
@@ -63,8 +63,8 @@ the first rung with hits wins. Two hits on the same rung is an error that lists 
 | `fleet stack list\|show\|new\|ensure\|spawn\|add\|remove\|rename\|edit\|set\|sync\|rm …` | [session stacks](#stacks): sessions that share one context file (the StackBrief) |
 | `fleet stack spawn <target> [prompt] [--harness <h>] [--name <n>] [--model <id>] [--dir <path>] [--on <host>] [--no-wait]` | spawn a **sibling** of `<target>`: a new session in its cwd (`--on`: on another host), in its stack (created around it first when it has none), told where the StackBrief is — see [Stacks](#stacks) |
 | `fleet watch [--interval 5] [--stuck 300] [--quiet] [--rows 1\|2\|auto] [--no-mouse]` | live dashboard + notifications on finished/stuck sessions |
-| `fleet usage [--json] [--refresh]` | the Claude subscription's usage limits on this host's login — current session (5h), weekly all models, weekly per model (e.g. Fable), extra usage — as bars with reset times; the numbers Claude Code's `/usage` shows. Then the ChatGPT plan Codex (and pi) bill against — current session, weekly, credits — when Codex is logged in with ChatGPT, as Codex's `/status` shows it. Cached 60s (`--refresh` skips it); a failed read serves the last one marked stale and backs off 2 minutes. `--json`: see [architecture](architecture.md#subscription-usage). `-H <host>` reads another machine's login |
-| `fleet usage check [--harness claude\|codex\|pi] [--model <id>] [--ctx manual\|auto\|bot] [--json]` | where a new session would start now: each subscription's state, the fallback, and the harness it starts on or why it would wait ([Subscription fallback](architecture.md#subscription-fallback)). `--ctx bot` adds the weekly pace check |
+| `fleet usage [--json] [--refresh]` | the Claude subscription's usage limits on this host's login — current session (5h), weekly all models, weekly per model (e.g. Fable), extra usage — as bars with reset times; the numbers Claude Code's `/usage` shows. Then the ChatGPT plan Codex (and pi) bill against — current session, weekly, credits — when Codex is logged in with ChatGPT, as Codex's `/status` shows it. Cached 60s (`--refresh` skips it); a failed read serves the last one marked stale and backs off 2 minutes. `--json`: see [spec](../plain/internal/core/usage.plain). `-H <host>` reads another machine's login |
+| `fleet usage check [--harness claude\|codex\|pi] [--model <id>] [--ctx manual\|auto\|bot] [--json]` | where a new session would start now: each subscription's state, the fallback, and the harness it starts on or why it would wait ([Subscription fallback](../plain/internal/core/usage.plain)). `--ctx bot` adds the weekly pace check |
 | `fleet usage override <minutes>` | turn the subscription fallback check off on this machine for up to 1440 minutes (0 ends it) |
 | `fleet skill install [--force]\|show` | install / print the Claude Code skill (`~/.claude/skills/fleet/SKILL.md`; `--force` overwrites a different one) |
 
@@ -72,7 +72,7 @@ the first rung with hits wins. Two hits on the same rung is an error that lists 
 should confirm before running them.
 
 A machine whose config has `"spawn": false` (an always-on server that runs no agent sessions; see
-[architecture](architecture.md#config)) refuses every command that starts an agent there — `spawn`,
+[spec](../plain/internal/core/config.plain)) refuses every command that starts an agent there — `spawn`,
 `spawn --from`, `handoff`, `stack spawn` (unless `--on` names another host), `pr spawn`, `task spawn`,
 `schedule add`, `bots run` and `restore <target> | --all` — with `<host> does not run agent sessions
 (config spawn: false) — start it on another host with -H <host>`, also when reached with `-H <host>` (the remote CLI reads its own config).
@@ -85,7 +85,7 @@ fleet drives three coding agents: **Claude Code** (`claude`, the default), **Cod
 `--harness`. Codex and pi have no live registry like Claude's, so they are found with `ps`
 (interactive runs with a terminal — `codex exec`, `pi -p` and the like are not sessions) and
 matched to their transcript by cwd and start time (see
-[architecture](architecture.md#other-harnesses)). A Codex session sitting on an approval prompt is
+[spec](../plain/internal/core/discovery.plain)). A Codex session sitting on an approval prompt is
 `waiting` (`waiting_for`: `exec approval`, `patch approval`, …): Codex does not record the
 prompt, so fleet reads it off the tmux pane. Peek, send, keys, kill, rename (`/rename` in
 Codex, `/name` in pi — held while the session is busy) and restore (`codex resume <id>`,
@@ -153,7 +153,7 @@ export FLEET_GH_IDENTITY=bot GH_CONFIG_DIR=<empty dir> PATH=<shim dir>:"$PATH" &
 `fleet gh-identity launcher <name> [--launcher <cmd>]` prints the launch command a session with
 that identity starts with (writing its shim) — the web server's spawn uses it. The pane carries the option `@fleet_gh_identity`; `fleet list --json` reports it as
 `gh_identity` (`null` = yours). Claude sessions only, for now. (Likewise `@fleet_embed` → `embed`:
-the app whose embedded Fleet panel started the session — see [Embed view](architecture.md#embed-view).) `git push` is untouched — it uses
+the app whose embedded Fleet panel started the session — see [Embed view](unspecified.md#embed-view).) `git push` is untouched — it uses
 the machine's own credentials. Shim, empty config dir and note live in
 `${XDG_STATE_HOME:-~/.local/state}/fleet/gh-identities/<name>/`.
 
@@ -175,7 +175,7 @@ for how long and what it may help with — the web UI's **Connect** (session Det
 | `fleet slack file <sl-xxxxxx> <file-id> [-o <path>] [--json]` | download a file shared in the connected conversation (in a thread connection: in its thread), up to 20 MB, to `<path>` (a file or a directory; default a temp dir) and print where. The app needs the `files:read` scope |
 | `fleet slack guard` | a Claude Code `PreToolUse` hook (matcher `AskUserQuestion`; reads the hook JSON on stdin): while the session is connected, it denies the prompt — Slack cannot show it — and tells the session to ask in the thread. Fails open (no web server or bridge: the call goes through). Install it in `~/.claude/settings.json`: `"PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "fleet slack guard", "timeout": 10 }] }]`. With a `veranda` section in the config it also covers [Veranda connections](#veranda-connections) |
 
-How it works ([architecture](architecture.md#slack-connections)): one host's web server runs the bridge
+How it works ([spec](../plain/internal/core/slack-connections.plain)): one host's web server runs the bridge
 (`slack.host`) — a Slack App in Socket Mode, whose tokens only it holds. Connecting reads the thread
 (so the app must be in that conversation — `/invite` it, or add it to the DM) and types a note into
 the session: the connection, until when, your instructions, the mode, the rules (post only with `fleet
@@ -197,12 +197,12 @@ connects itself (`fleet slack connect <url> --for 2h`).
 (`fleet config set slack.spawn.host <host>`, `.dir`, `.model`, `.minutes` (default `1d`), `.from`
 (`anyone` or user ids; default you only)), mentioning the app in a channel thread no session
 follows opens a new session on that host, connected to the thread, the message as its first request
-([architecture](architecture.md#slack-connections)). The web UI's Settings → Slack turns it on and off per
+([spec](../plain/internal/core/slack-connections.plain)). The web UI's Settings → Slack turns it on and off per
 Slack app (bridge) and sets host, directory, model, duration and who may — live, no restart.
 
 ### Veranda connections
 
-Opt-in, and only with a `veranda` section in the config ([architecture](architecture.md#veranda-connections)):
+Opt-in, and only with a `veranda` section in the config ([details](unspecified.md#veranda-connections)):
 Veranda is a **separate** self-hosted group chat (not part of Fleet) for people who are not on
 the tailnet. For a while, a session talks with the guests in one Veranda room: what they write
 there is typed into it, and it answers there. Without the section, nothing runs, polls or shows.
@@ -252,7 +252,7 @@ from the web UI: Details → Connections → **Connect** with the PR, and Edit (
 | `fleet github connect <pr-url \| owner/repo#n> [--session <target>] [--task <instructions>] [--keep <12h\|1d\|never>] [--json]` | connect a session on any host (default: the one this runs in, by `$TMUX_PANE`) to an open PR. What is on the PR now counts as seen. One session per PR: another session's connection must be disconnected first; the same session again renews it (task, keep). `--keep`: put the session to sleep (`fleet sleep`) once it has been idle that long; the next event resumes it. The connection ends when the PR is merged or closed |
 | `fleet github disconnect <gl-xxxxxx>` | end a connection now |
 
-How it works ([architecture](architecture.md#github-connections)): the machines are not reachable from the
+How it works ([spec](../plain/internal/core/github-connections.plain)): the machines are not reachable from the
 internet, so there are no webhooks. One host's web server (`github.host`) polls its `gh` account's
 notifications (`participating=true`, with `If-Modified-Since`, so an unchanged list costs no rate
 limit; at most every `X-Poll-Interval`, 60 s). A notification only names a PR. For a connected PR,
@@ -294,7 +294,7 @@ UI: Details → Connections → **Connect** with the task URL, and Edit (instruc
 | `fleet productive reply <text \| -> [--file <path>] [--link <pl-xxxxxx>] [--session <target>] [--json]` | post a comment on the connected task (default: this session's connection) as the account. Text with a little Markdown: paragraphs, `- ` lists, `**bold**`, `` `code` ``, links; `@[Person:<id>:<Name>]` mentions someone. `-` or no text: read stdin |
 | `fleet productive disconnect <pl-xxxxxx>` | end a connection now |
 
-How it works ([architecture](architecture.md#productive-connections)): one host's web server
+How it works ([spec](../plain/internal/core/productive-connections.plain)): one host's web server
 (`productive.host`) polls its account's notifications every minute. A notification only names a
 task; the bridge then reads the task's activity feed (comments and changes) and compares it with
 the newest activity the connection has seen. Connected tasks are also re-read every 3 minutes. What wakes
@@ -319,7 +319,7 @@ within a few seconds; the rest needs a restart of the web server.
 A brief is a small markdown file per session — what it is doing, the resources it produced (PRs,
 files, its git branch and checkout, artifacts, links) and its todos — kept by the web server on the host the session
 lives on (`$FLEET_BRIEFS_DIR`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/briefs/<session_id>.md`;
-format and merge rules in [architecture.md](architecture.md#session-briefs)). The CLI reads and
+format and merge rules in [spec](../plain/internal/core/briefs.plain)). The CLI reads and
 edits the same files; generating one (a `claude -p` call) is the web server's job.
 
 `<target>` resolves like any other session target; a session that is gone still has its brief,
@@ -341,7 +341,7 @@ A **stack** is a set of sessions — on one host or across hosts — that share 
 a markdown file, the **StackBrief** — `$FLEET_STACKS_DIR`, else
 `${XDG_STATE_HOME:-~/.local/state}/fleet/stacks/<stack_id>.md` on the host where the stack was
 created, its **home** (dir `0700`, files `0600`, atomic writes; format in
-[architecture.md](architecture.md#session-stacks)).
+[spec](../plain/internal/core/stacks.plain)).
 The file is the state: id (`st-` + 8 hex, never changes), label, cwd, the members (each with the
 host it runs on), and the sections Summary / Resources / Sessions / Notes. It is written with one
 `claude -p --model <stacks.model>` call (default `sonnet`) when the stack is created; after that
@@ -526,7 +526,7 @@ Details:
   dormant one; two dormant matches are exit 2 with the candidates.
 - **Names** are sanitized the same way by `new` and `rename`: anything outside `A-Za-z0-9_-`
   becomes `-`, runs collapse, leading/trailing `-` are dropped.
-- One title per session (see [architecture → Session titles](architecture.md#session-titles)):
+- One title per session (see [Session titles](../plain/internal/core/discovery.plain)):
   `fleet rename` sets the Claude name and the tmux name follows. `tmux rename` of a single-Claude
   tmux session does the same (renames Claude, if it is waiting on a prompt only tmux is renamed,
   with a note); of any other tmux session it renames just the tmux session. A raw
@@ -550,7 +550,7 @@ JSON shapes:
 ## Session recovery
 
 A reboot kills the tmux server and every Claude process. Fleet keeps a per-machine
-[snapshot](architecture.md#session-recovery) of what was running — tmux sessions with their
+[snapshot](../plain/internal/core/recovery.plain) of what was running — tmux sessions with their
 windows, panes, cwds and layouts, which pane runs which Claude session and with which flags, and
 Claude sessions outside tmux — recorded by every local `fleet list` (the web server polls it, so
 it is always fresh). After a reboot (a new boot id), whatever the old boot ran is **dormant** until
@@ -652,7 +652,7 @@ fleet init --yes --self laptop \
 | `--add-host NAME[,ssh=DEST][,web=URL]` | a host (repeatable); this machine needs no `ssh` |
 | `--default-host <name>` | target for tmux-session commands |
 | `--spawn-dir LABEL=HOST:PATH[,HOST:PATH…]` or `LABEL=PATH` | a spawn directory, per host or the same everywhere (repeatable) |
-| `--web-port`, `--web-bind`, `--web-dir` | web server settings (`--web-dir` defaults to auto-detected). `--web-bind <tailnet IP>` keeps the server off the LAN (it also listens on loopback); `0.0.0.0` is every interface ([architecture](architecture.md#web-server-web)) |
+| `--web-port`, `--web-bind`, `--web-dir` | web server settings (`--web-dir` defaults to auto-detected). `--web-bind <tailnet IP>` keeps the server off the LAN (it also listens on loopback); `0.0.0.0` is every interface ([spec](../plain/internal/core/web-access.plain)) |
 | `--force` | overwrite an existing config without asking |
 | `--print` | print the config instead of writing it |
 
@@ -660,7 +660,7 @@ fleet init --yes --self laptop \
 
 The open GitHub pull requests that need you, sorted into columns, cached, and joined with your
 local checkouts. GitHub is reached only through the [`gh`](https://cli.github.com) CLI (`gh api
-graphql`, its auth — run `gh auth login` once). Config: `prs` in [the config](architecture.md#config).
+graphql`, its auth — run `gh auth login` once). Config: `prs` in [the config](../plain/internal/core/config.plain).
 
 | command | does |
 | --- | --- |
@@ -699,7 +699,7 @@ Your open [Productive](https://productive.io) tasks — assigned to you, in proj
 archived — sorted into columns, cached, with each workflow's statuses so a task can be moved
 along. Productive is reached over its REST API with `curl`; the token goes to `curl` on stdin,
 never on its command line. Token: `$FLEET_PRODUCTIVE_TOKEN`, else `tasks.token` in
-[the config](architecture.md#config), else the macOS keychain item whose service is `tasks.keychain`,
+[the config](../plain/internal/core/config.plain), else the macOS keychain item whose service is `tasks.keychain`,
 else `$PRODUCTIVE_API_TOKEN` (Productive → Settings → API
 integrations). Config: `tasks`.
 
@@ -726,7 +726,7 @@ workflow's statuses are in position order, closed ones last. `column` is `closed
 
 Keep the git checkouts under a few roots fresh, on every machine. A root that is a checkout itself (e.g. `~/work`) is that one repo; the repos inside it need their own root (`~/work/repos`). Fetch, then fast-forward only:
 nothing is ever stashed, reset, rebased or merged — a repo that can't fast-forward is reported and
-left alone. Config: `repos` in [the config](architecture.md#config), or the web UI's Settings → Git repos.
+left alone. Config: `repos` in [the config](../plain/internal/core/config.plain), or the web UI's Settings → Git repos.
 
 | command | does |
 | --- | --- |
@@ -743,7 +743,7 @@ Agent sessions started from a recipe, like Claude Code routines but on your own 
 and a cron schedule — or a [GitHub trigger](#github-triggers): a new branch matching a pattern —
 that spawn a session on the host whose config lists the bot. Everything that
 session spawns in turn (`fleet spawn`, `fleet stack spawn`, a handoff — on this host or, through
-`-H`, another) belongs to the same **run**. Config: `bots` in [the config](architecture.md#config).
+`-H`, another) belongs to the same **run**. Config: `bots` in [the config](../plain/internal/core/config.plain).
 
 Bots used to be called **jobs**: `fleet jobs` is an alias of `fleet bots`, a `jobs` config
 section is still read (a name in both: the `bots` one wins), and the names below that carry `job`
@@ -807,7 +807,7 @@ In the web UI, the **Bots** screen (`#/bots`; `#/jobs` still opens it) lists eve
 Run now and the enabled switch, `keep` / `closeDone` editable in place, and each run's sessions as a
 tree. With a shared shed configured (`hosts.<name>.shared`) it has two tabs, **My bots** and
 **Shared** (one group per shed); bot sessions wear a bot chip and
-stay out of the session list unless they need you — the **Bots** status filter (bot icon) lists only them ([Web API](architecture.md#web-api)).
+stay out of the session list unless they need you — the **Bots** status filter (bot icon) lists only them ([spec](../plain/internal/core/bots.plain)).
 
 ## GitHub triggers
 
@@ -979,7 +979,7 @@ Marks: `${XDG_STATE_HOME:-~/.local/state}/fleet/done.json` (`FLEET_DONE_STATE`),
 
 ## Spec map
 
-`fleet spec-map <session>` prints a reviewed session's [spec map](architecture.md#spec-map) — the
+`fleet spec-map <session>` prints a reviewed session's [spec map](../plain/internal/core/spec-map.plain) — the
 PlainLang specs of the checkouts and PRs its diff reviewer shows, as one graph, with the agent
 layer merged in — and `--annotate` writes that agent layer. It is what the review Map's **Enrich**
 session runs; any agent can use it from a short brief. Both go through this host's web server
@@ -996,7 +996,7 @@ unique prefix (≥ 8 chars).
 | `--root <checkout>` / `--pr <owner/repo#n>` | only that checkout / PR of the session (the reviewer's per-worktree / per-PR scope) |
 | `--annotate <file\|->` | POST the JSON patch in the file (`-`: stdin) to `…/spec-map/annotations` → prints the new `rev`, how many items changed, the layer's counts and the items that do not resolve. `author` defaults to this session (found from its tmux pane, like `fleet done`); `--author <id>` or an `author` key in the patch overrides it. Exit 1 with the server's reason on a refused patch (400 invalid, 409 another author's item, 413 over a limit) |
 
-The patch (full rules in [architecture.md](architecture.md#spec-map)):
+The patch (full rules in [spec](../plain/internal/core/spec-map.plain)):
 
 ```json
 { "upsert": {

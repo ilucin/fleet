@@ -11,7 +11,7 @@
 // Every item carries `source: 'spec'`; a later layer (agent annotations) adds items with its own
 // source, so the UI can tell them apart.
 
-/** The contract's version: bump it on a breaking change of the JSON (docs/architecture.md). */
+/** The contract's version: bump it on a breaking change of the JSON (plain/internal/core/spec-map.plain). */
 export const SPEC_MAP_VERSION = 1;
 /** Node and edge texts are cut at this many characters. */
 export const MAX_TEXT = 600;

@@ -1,7 +1,7 @@
 //! `fleet spec-map`: read a reviewed session's spec map and write its agent layer, through this
 //! machine's web server (the graph is built there: `web/lib/spec-map.mjs`, the layer is
 //! `web/lib/spec-map-annotations.mjs`). The routes are `GET …/sessions/:id/spec-map` and
-//! `POST …/sessions/:id/spec-map/annotations` (docs/architecture.md → "Spec map"). This module
+//! `POST …/sessions/:id/spec-map/annotations` (plain/internal/core/spec-map.plain). This module
 //! is pure: the request's pieces and the text rendering; the CLI runs curl.
 
 use serde_json::Value;

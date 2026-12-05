@@ -1,4 +1,4 @@
-//! Subscription fallback (docs/architecture.md → Subscription fallback). A machine has at most
+//! Subscription fallback (plain/internal/core/usage.plain). A machine has at most
 //! two subscriptions: Claude (the `claude` harness, or pi on an `anthropic/…` model) and the
 //! ChatGPT plan (Codex, and pi on its other models). Every spawn names a primary harness; when
 //! that harness's subscription is at its limit, the spawn starts on the configured fallback

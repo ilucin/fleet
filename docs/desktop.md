@@ -80,8 +80,8 @@ fleet config set desktop.url https://workstation.<tailnet>.ts.net:7443   # on th
 The server takes the browser's address from `X-Forwarded-For` when the request comes from this
 machine's proxy, so "Open in editor" links still know which machine you are on. The first
 recording asks for microphone access (`NSMicrophoneUsageDescription`); the server needs a
-transcription key (see `POST /api/transcribe` in [architecture](architecture.md)). The same
-microphone drives the [voice operator](architecture.md#voice-operator) (`#/operator`).
+transcription key (see `POST /api/transcribe` in the [dictation spec](../plain/internal/features/dictation.plain)). The same
+microphone drives the [voice operator](../plain/internal/features/operator.plain) (`#/operator`).
 
 On launch a small start page checks `GET /api/health`. If the server answers, the window loads
 it. If not and the URL is this machine's (3, 4, or a loopback 1/2), the app starts
@@ -186,7 +186,7 @@ The URL is passed at build time, not committed: it is a private tailnet address.
 `<iframe>` on another origin would open in the browser instead. `--frame-origin <origin>`
 (repeatable) bundles `"frameOrigins": […]` into the profile: those origins load in the window,
 frames included. Fin uses it for its assistant panel, which frames Fleet's
-[embed view](architecture.md#embed-view) — pass the Fleet web server's origin (same reason as
+[embed view](unspecified.md#embed-view) — pass the Fleet web server's origin (same reason as
 the URL: not committed). Brain does the same for its assistant panel. Both profiles also ask for the microphone (voice input in that panel).
 
 ```sh

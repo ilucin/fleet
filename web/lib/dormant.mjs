@@ -1,4 +1,4 @@
-// Dormant sessions, the web side (docs/architecture.md → Session recovery). After a reboot the
+// Dormant sessions, the web side (plain/internal/core/recovery.plain). After a reboot the
 // CLI's snapshot holds what the old boot ran; `fleet --local restore … --json` lists, restores
 // and forgets it (lib/fleet-cli.mjs#restore). The server never reads snapshot.json itself: it
 // passes the CLI's JSON through and maps its exit codes to HTTP statuses. The same routes carry

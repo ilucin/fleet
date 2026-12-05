@@ -25,7 +25,7 @@ Every module imports `internal/fleet`. A module that needs another module's conc
 it and uses only what that module lists in `exported_concepts`.
 
 Not specified here: Veranda connections, the Fin/Brain desktop profiles, the iOS app and the embed
-view.
+view. Until they are, Veranda and the embed view are described in `docs/unspecified.md`.
 
 ## Conventions
 
@@ -57,7 +57,8 @@ view.
 - Port docs: none.
 - Tests go in: `crates/fleet/tests/` and the `#[cfg(test)]` modules (Rust), `web/tests/` (web
   server), `web/ui/src/**/*.test.*` (web UI).
-- API source: `docs/architecture.md` (JSON contracts, web API), `web/README.md`.
+- API source: the specs themselves (each module states its routes, JSON shapes and config keys);
+  `docs/architecture.md` is only the overview, with the area → module map.
 
 ## Modules
 

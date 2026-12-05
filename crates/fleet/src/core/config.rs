@@ -216,7 +216,7 @@ impl GroupingConfig {
     }
 }
 
-/// `stacks` — session stacks (`fleet stack`, docs/architecture.md → "Session stacks").
+/// `stacks` — session stacks (`fleet stack`, plain/internal/core/stacks.plain).
 /// Opt-*out*: `enabled: false` never calls the model (a new stack gets the skeleton brief).
 #[derive(Debug, Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]

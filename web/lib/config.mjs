@@ -1,7 +1,7 @@
 // Shared fleet config (owned by the `fleet` CLI, read here).
 //
 // Path: $FLEET_CONFIG, else ${XDG_CONFIG_HOME:-~/.config}/fleet/config.json.
-// Shape (v1) — see config.example.json and ARCHITECTURE.md:
+// Shape (v1) — see config.example.json and plain/internal/core/config.plain:
 //   { version, self, defaultHost, hosts: { name: { ssh, web, editorSsh } },
 //     web: { port, bind, dir, ui, editor, editorSsh, quickReplies, models: [ { id, label } ],
 //            features: { inbox, operator, code, dictation, memos, brain, focus, beads },  (switches; absent = on)

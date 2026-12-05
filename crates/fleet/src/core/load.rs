@@ -1,4 +1,4 @@
-//! Host load, the CLI side (docs/architecture.md → Host load). The web server samples this
+//! Host load, the CLI side (plain/internal/core/host-load.plain). The web server samples this
 //! machine's memory pressure and CPU load and writes its verdict to `<state>/fleet/load.json`
 //! (`web/lib/load.mjs`); while it says `hot` or `critical`, new sessions wait:
 //!

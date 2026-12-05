@@ -1,5 +1,5 @@
 /**
- * Talking with an agent about an architecture map (docs/architecture.md → Talk to an agent): the
+ * Talking with an agent about an architecture map (plain/internal/core/architecture-maps.plain): the
  * conversation's events folded into messages, and the viewer side — what the person sees, read
  * through the viewer's `window.__map` hook, and the map commands the agent sends, run through it.
  */

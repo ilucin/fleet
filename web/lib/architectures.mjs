@@ -1,4 +1,4 @@
-// Architecture maps (docs/architecture.md → Architecture maps): the architectures configured on
+// Architecture maps (plain/internal/core/architecture-maps.plain): the architectures configured on
 // this host (`architectures` in its config), their builds, and the viewer page.
 //
 // An architecture names the repos it spans (checkouts on this host), an optional central folder,

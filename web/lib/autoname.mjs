@@ -8,7 +8,7 @@
 // stays a human's choice and a title can keep following the work. Once a session has a brief,
 // the brief call keeps its title current (lib/briefs.mjs, lib/titles.mjs) and the CLI leaves it
 // be. The one rename left is `--adopt-tmux`: a session alone in a tmux session somebody named by
-// hand takes that name (docs/architecture.md → "Session titles").
+// hand takes that name (plain/internal/core/discovery.plain).
 
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
 

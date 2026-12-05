@@ -1,4 +1,4 @@
-// Talking with an agent about an architecture map (docs/architecture.md → Talk to an agent).
+// Talking with an agent about an architecture map (plain/internal/core/architecture-maps.plain).
 //
 // The map's side of a conversation: tools that read the model (the viewer's canvas data) and drive
 // the person's map, the instructions that make the agent point while it talks, the context line

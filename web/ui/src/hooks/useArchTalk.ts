@@ -6,7 +6,7 @@ import { applyTalkEvents, mapTitle, mapVoiceHint, readMapView, runMapCommand, vi
 const WAIT_MS = 20_000
 
 /**
- * A conversation with an agent about the map in `frame` (docs/architecture.md → Talk to an agent):
+ * A conversation with an agent about the map in `frame` (plain/internal/core/architecture-maps.plain):
  * connect starts it on the map's host, a long poll streams its events, the agent's map commands run
  * in the frame (and are acknowledged with what the map then shows), and the person's view is
  * reported as it changes, so the agent always knows what is selected and on screen.

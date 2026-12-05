@@ -1,5 +1,5 @@
 //! `fleet stack`: session stacks — sessions that share one context file, the StackBrief
-//! (docs/architecture.md → "Session stacks"). The logic lives in `core::stack`; this is argument
+//! (plain/internal/core/stacks.plain). The logic lives in `core::stack`; this is argument
 //! handling, the text / JSON output, the editor round trip and the sibling spawn — on this host
 //! or, with `--on <host>`, on another one (the stack stays here; the sibling gets the shared
 //! context through `fleet -H <here> stack …`).
@@ -1370,7 +1370,7 @@ fn fetch(
     Ok((status, v))
 }
 
-/// The CLI's exit codes for the web API's statuses (ARCHITECTURE.md → Session stacks).
+/// The CLI's exit codes for the web API's statuses (plain/internal/core/stacks.plain).
 fn web_error(host: &str, status: &str, v: &Value) -> Error {
     let msg = v["error"].as_str().unwrap_or("request failed").to_string();
     let code = match status {

@@ -1,7 +1,9 @@
 # fleet — contributor & agent guide
 
 Supervise Claude Code sessions across machines: a Rust CLI (`fleet`) and a zero-dependency Node web
-app. Read [README.md](README.md) and [docs/architecture.md](docs/architecture.md) first.
+app. Read [README.md](README.md) and [docs/architecture.md](docs/architecture.md) (the overview) first.
+How Fleet behaves is specified in [plain/](plain/README.md): PlainLang specs, one module per
+subsystem. They are the source of truth for behaviour and contracts.
 
 ## Layout
 
@@ -18,7 +20,8 @@ web/                   web server (server.mjs, lib/), Node >= 22, no npm deps
   ui/                  React + shadcn/ui PWA (npm, Vite build → ui/dist, gitignored) — see web/ui/README.md
   arch-viewer/         the architecture map viewer (model JSON → page), dependency-free; docs/architecture-model.md;
                        a copy synced by scripts/sync-arch-viewer.sh (SOURCE names the commit) — don't edit it here
-docs/                  setup, architecture, CLI reference, migration
+docs/                  setup, architecture overview, CLI reference, migration
+plain/                 the behaviour specs (PlainLang): internal/core, internal/features — plain/README.md
 scripts/guide/         feature guide: demo API + headless-Chrome screenshots → one HTML page
 ```
 
@@ -72,7 +75,7 @@ never a real home directory, real config or live sessions.
   gitignored).
 - **JSON contracts are stable APIs**: `fleet list --json`, every other `--json` output, the config
   file shape and the web HTTP API. Adding fields is fine; renaming, removing or retyping one is a
-  breaking change — bump the version and document it in `docs/`.
+  breaking change — bump the version and update the matching `plain/` spec.
 - **The config file is shared**: the CLI owns it, the web server only reads it. Preserve unknown
   keys on rewrite; a missing config must keep single-host local use working.
 - **Commands that type into live agents** (`send`, `rename`, `name --apply`, `spawn`, `handoff`,
@@ -82,5 +85,10 @@ never a real home directory, real config or live sessions.
 - The web **server** (`web/server.mjs`, `web/lib/`) stays dependency-free (`node:`
   built-ins only) and build-free. npm dependencies live only in `web/ui/`, whose build output
   (`web/ui/dist`) is what gets served and installed.
-- Update `docs/cli.md` when you change a command or flag, and `docs/architecture.md` when you
-  change a contract.
+- **Specs move with the code.** A change of behaviour or of a contract updates the matching
+  `plain/` spec in the same commit (the area → module map is in docs/architecture.md); validate
+  it from `plain/` with `plain-parser check <module>.plain --template-dir .`. On a breaking
+  contract change, bump the version as above.
+- **On a conflict between a doc and a spec, the spec wins**; fix the doc.
+- Update `docs/cli.md` (the user reference) when you change a command or flag, and
+  `docs/architecture.md` only when the parts, how they talk or a design principle change.

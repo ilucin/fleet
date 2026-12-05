@@ -1,6 +1,6 @@
 // Session briefs: a small markdown doc per session — what it is doing and where, what it
 // produced, its todos — so a new session can be started from it and just continue. Format:
-// lib/brief-format.mjs; contract and budget: docs/architecture.md → "Session briefs".
+// lib/brief-format.mjs; contract and budget: plain/internal/core/briefs.plain.
 //
 // The web server owns generation: it is the always-on process on every host, it runs inside
 // tmux (where `claude -p` has a logged-in keychain) and it already reads transcripts. Hybrid:

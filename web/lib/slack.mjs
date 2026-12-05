@@ -33,7 +33,7 @@
 // Delivery: messages wait while the session is busy or waiting on you, and go in together, as
 // one prompt, once it is idle; the ones addressed to it get an 👀 reaction when typed in.
 //
-// Asleep (docs/architecture.md → Host load → Restore): a message for a link whose session is gone
+// Asleep (plain/internal/core/host-load.plain): a message for a link whose session is gone
 // (load relief or someone deactivated it, a reboot) wakes it — `fleet restore`, else from the
 // recently closed list. While its host is under heavy load the restore is refused: the thread is
 // told once, the messages get ⏳ and wait, and the restore is tried again until the host recovers.

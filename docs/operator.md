@@ -1,6 +1,6 @@
 # Voice operator: latency and harnesses
 
-Notes from measuring the [voice operator](architecture.md#voice-operator) end to end (October
+Notes from measuring the [voice operator](../plain/internal/features/operator.plain) end to end (October
 2026, a workstation on the tailnet, phone network excluded). Numbers are wall-clock medians of a
 few runs; they move with model load, but the proportions hold.
 

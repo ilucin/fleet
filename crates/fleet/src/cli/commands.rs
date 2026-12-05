@@ -186,7 +186,7 @@ pub fn list_rows() -> Vec<Session> {
     // session is *doing* and not only what it's called. Read-only: `list` never
     // generates one.
     naming::stamp_titles(&mut rows);
-    // The one title each view draws, computed once here (docs/architecture.md).
+    // The one title each view draws, computed once here (plain/internal/core/discovery.plain).
     title::stamp_display_titles(&mut rows);
     // Which session stack each row is in (read-only: no sync, no writes).
     crate::core::stack::stamp_stacks(&mut rows);

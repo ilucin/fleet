@@ -1,5 +1,5 @@
 // Session briefs — pure helpers for the brief panel (unit-tested in brief.test.ts).
-// The file format is the server's contract (docs/architecture.md → "Session briefs"); these
+// The file format is the server's contract (plain/internal/core/briefs.plain); these
 // only touch the body the way a human editor would: toggle a todo's checkbox, keep every other line.
 import type { BriefResource, BriefResourceKind, BriefTodo } from '@/api/types'
 

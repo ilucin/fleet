@@ -1,4 +1,4 @@
-// Session stacks, the web side (docs/architecture.md → Session stacks). A stack is N Claude
+// Session stacks, the web side (plain/internal/core/stacks.plain). A stack is N Claude
 // sessions sharing one markdown file, the StackBrief; the `fleet` CLI owns it entirely
 // (`fleet --local stack … --json`, lib/fleet-cli.mjs). The server never parses the markdown: it
 // passes the CLI's JSON (StackView) through, adds `editorUrl` on the serving side, spawns

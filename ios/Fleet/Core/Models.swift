@@ -1,6 +1,6 @@
 import Foundation
 
-// Codable mirrors of Fleet's web API (docs/architecture.md → HTTP API). The contract is
+// Codable mirrors of Fleet's web API (specified in plain/: core/web-api.plain and each area's module). The contract is
 // add-only, so every field the server may omit is optional and unknown fields are ignored.
 
 struct FleetResponse: Decodable {

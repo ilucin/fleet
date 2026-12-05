@@ -20,7 +20,7 @@ const STACK_ID = 'st-1a2b3c4d';
 const SRC_ID = 'aaaaaaaa-0000-0000-0000-000000000001';
 const UPDATED = '2026-09-29T12:00:00.000Z';
 
-/** The StackView fixture (docs/architecture.md → Session stacks), rooted at `absCwd`. */
+/** The StackView fixture (plain/internal/core/stacks.plain), rooted at `absCwd`. */
 function stackView({ absCwd, host = 'laptop' } = {}) {
   const file = `/home/tester/.local/state/fleet/stacks/${STACK_ID}.md`;
   return {

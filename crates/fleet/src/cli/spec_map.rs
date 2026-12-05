@@ -1,6 +1,6 @@
 //! `fleet spec-map <session>`: print a reviewed session's spec map, or (`--annotate`) write its
 //! agent layer — both through this machine's web server, which builds the graph and keeps the
-//! layer (core::spec_map; docs/architecture.md → "Spec map"). The command an enrich session runs.
+//! layer (core::spec_map; plain/internal/core/spec-map.plain). The command an enrich session runs.
 
 use std::io::Read;
 use std::time::Duration;

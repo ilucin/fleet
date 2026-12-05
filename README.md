@@ -45,7 +45,8 @@ The setup it is built for:
 - **Config** — one small JSON file per machine (`~/.config/fleet/config.json`), written by
   `fleet init`, read by both the CLI and the web server.
 
-Details: [docs/architecture.md](docs/architecture.md).
+Details: [docs/architecture.md](docs/architecture.md) (overview) and [plain/](plain/README.md) (how
+every part behaves, as specs).
 
 ## Quickstart
 
@@ -77,7 +78,7 @@ Then open `http://<workstation-tailscale-ip>:7777` on your phone and add it to t
 Mac, `crates/fleet-desktop/bundle.sh --install` builds **Fleet.app**, the same UI as a desktop app
 ([docs/desktop.md](docs/desktop.md)). Other apps can frame one directory's sessions as a chat
 panel: the embed view, `https://<fleet>/?host=…&dir=…#/embed`
-([docs/architecture.md → Embed view](docs/architecture.md#embed-view)).
+([docs/unspecified.md → Embed view](docs/unspecified.md#embed-view)).
 
 Building the whole setup from scratch (always-on Mac, Tailscale, ssh, tmux, phone):
 [docs/setup.md](docs/setup.md).
@@ -120,7 +121,8 @@ fleet tmux stale                        # idle shells nothing is using
 ## Docs
 
 - [docs/setup.md](docs/setup.md) — end-to-end guide: workstation, Tailscale, ssh, tmux, Claude Code, phone
-- [docs/architecture.md](docs/architecture.md) — components, config, discovery, JSON contracts, extension points
+- [docs/architecture.md](docs/architecture.md) — the parts, how they talk, where state lives, design principles
+- [plain/](plain/README.md) — the behaviour specs (PlainLang): config, commands, HTTP API, JSON contracts
 - [docs/cli.md](docs/cli.md) — command reference
 - [docs/desktop.md](docs/desktop.md) — Fleet.app, the web UI as a macOS app (Tauri)
 - [docs/migration.md](docs/migration.md) — coming from `tb-fleet`, `ws` or `fleet-web`
@@ -130,11 +132,11 @@ fleet tmux stale                        # idle shells nothing is using
 ## Security
 
 The web app has **no authentication by default**; on a machine other people log in to, turn on
-`web.auth` (a token on every request, loopback included; see [docs/architecture.md](docs/architecture.md)).
+`web.auth` (a token on every request, loopback included; see `plain/internal/core/web-access.plain`).
 Without it, it is meant to be reachable only over your
 tailnet: bind it to the Tailscale interface (or firewall it) and never expose it publicly. A
 Host/Origin guard refuses DNS rebinding and cross-site requests from pages open in your browser
-([docs/architecture.md](docs/architecture.md)), but it is not a login. Anyone
+(`plain/internal/core/web-access.plain`), but it is not a login. Anyone
 who can reach the port can type into your Claude sessions (and read the notes under `web.brain.root`, when set). See
 [docs/setup.md#security](docs/setup.md#security).
 

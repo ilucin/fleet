@@ -3,7 +3,7 @@
 // schedule and serves the result as GET /api/groups; every other server proxies there.
 //
 // The CLI owns the logic and the state file (stable ids, incremental classification,
-// hourly consolidation, repo fallback — docs/architecture.md → "Smart grouping"); this
+// hourly consolidation, repo fallback — plain/internal/core/grouping.plain); this
 // module only decides *when* to run it and feeds it the merged `/api/fleet` snapshot on
 // stdin, so the grouping host needs no ssh to its peers. A run with nothing new costs no
 // model call (the CLI checks), so the schedule can be frequent; on top of it a cheap
