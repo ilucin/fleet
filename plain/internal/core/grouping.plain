@@ -44,7 +44,7 @@ requires:
   - `host`: the :GroupingHost: (§group.host).
 
 > spec: §group.state-file
-- `fleet group` reads the :GroupingState: and writes it only with `--apply` or a hand edit, through a temporary file and a rename.
+- `fleet group` reads the :GroupingState: and writes it only with `--apply` or a hand edit, through a temporary file and a rename, with mode `0600`.
   - A missing or unreadable file is an empty state.
   - In :FixtureMode:, `--apply` writes only when `$FLEET_GROUPS_STATE` is set.
 

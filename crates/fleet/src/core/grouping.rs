@@ -167,14 +167,11 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// Atomic write (temp file + rename).
+    /// Atomic write (temp file + rename), mode `0600` like briefs and stacks: it holds session
+    /// titles and names drawn from first prompts.
     pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        std::fs::rename(&tmp, path)
+        crate::core::brief::write_private(path, &serde_json::to_string_pretty(self)?)
+            .map_err(|e| std::io::Error::other(e.to_string()))
     }
 
     fn group(&self, id: &str) -> Option<&Group> {
@@ -2011,6 +2008,9 @@ mod tests {
         });
         state.save_to(&p).unwrap();
         assert_eq!(State::load_from(&p), state);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         std::fs::write(&p, "{nope").unwrap();
         assert_eq!(State::load_from(&p), State::default());
     }
