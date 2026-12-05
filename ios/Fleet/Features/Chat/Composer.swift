@@ -10,6 +10,13 @@ struct Composer: View {
     var session: Session?
     var voiceMode: Bool
     @Binding var error: String?
+    /// Voice mode: replies waiting after the one being read, `Read replies aloud`, Skip.
+    var queuedMore = 0
+    var readAloud = true
+    var onReadAloud: (Bool) -> Void = { _ in }
+    var onSkip: () -> Void = {}
+    /// The mic starts a take: the reading stops and the voice queue empties.
+    var onMic: () -> Void = {}
     var onSend: () -> Void
     var onTranscript: (String) -> Void
 
@@ -115,15 +122,16 @@ struct Composer: View {
                     attachMenu
                 }
             }
-            .frame(width: 56, alignment: .leading)
+            .frame(width: 64, alignment: .leading)
 
             VStack(spacing: 6) {
                 micButton(size: 72)
                 Text(hint).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
 
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 Button { speaker.cycleRate() } label: {
                     Text(Speaker.label(speaker.rate))
                         .font(.footnote.weight(.semibold).monospacedDigit())
@@ -131,12 +139,19 @@ struct Composer: View {
                         .background(Theme.card, in: Capsule())
                 }
                 .accessibilityLabel("Reading speed \(Speaker.label(speaker.rate))")
-                if speaker.isSpeaking {
-                    Button { speaker.stop() } label: { Image(systemName: "speaker.slash.fill").font(.body) }
-                        .accessibilityLabel("Stop reading")
+                HStack(spacing: 10) {
+                    Button { onReadAloud(!readAloud) } label: {
+                        Image(systemName: readAloud ? "speaker.wave.2.fill" : "speaker.slash.fill").font(.body)
+                            .foregroundStyle(readAloud ? Color.accentColor : .secondary)
+                    }
+                    .accessibilityLabel(readAloud ? "Read replies aloud: on" : "Read replies aloud: off")
+                    if speaker.isSpeaking {
+                        Button(action: onSkip) { Image(systemName: "forward.end.fill").font(.body) }
+                            .accessibilityLabel(queuedMore > 0 ? "Skip to the next reply" : "Skip this reply")
+                    }
                 }
             }
-            .frame(width: 56, alignment: .trailing)
+            .frame(width: 64, alignment: .trailing)
         }
     }
 
@@ -144,7 +159,10 @@ struct Composer: View {
         switch recorder.phase {
         case .transcribing: "Transcribing…"
         case .recording: "Listening · " + Duration.seconds(recorder.elapsed).formatted(.time(pattern: .minuteSecond))
-        default: "Tap to talk, or hold"
+        default:
+            speaker.isSpeaking
+                ? "Speaking\(queuedMore > 0 ? " (\(queuedMore) more queued)" : "") — tap the mic to stop"
+                : "Tap to talk, or hold"
         }
     }
 
@@ -169,7 +187,7 @@ struct Composer: View {
                     pressStart = Date()
                     if recorder.phase != .recording && recorder.phase != .transcribing {
                         holdMode = true
-                        speaker.stop()
+                        onMic()
                         Task { await recorder.start() }
                     } else {
                         holdMode = false

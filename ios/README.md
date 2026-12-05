@@ -4,7 +4,8 @@ A native SwiftUI client of the Fleet web server, for the phone: the session list
 the web UI's list, unread sessions marked with a heavier title and an accent dot, `N unread` in
 the header), Paused and Closed sections under it (why each ended, Peek to read the conversation
 read-only, Resume), a session's chat (renderer + composer, attachments, AskUserQuestion answers),
-voice (record → `/api/transcribe` → send; voice mode reads replies aloud through `/api/speak`) and a
+voice (record → `/api/transcribe` → send; voice mode reads replies aloud through `/api/speak`, in order,
+see below) and a
 details sheet (connections, brief; snooze, Pause and Close). Opening an unread chat marks it read on
 its host, as the web UI does. Everything else stays in the web UI.
 
@@ -16,6 +17,41 @@ Why native: voice is the main phone use, and the mic is ready before the tap. Th
 activated and a recorder prepared when a chat opens, so a tap starts recording at once. Tap to
 start and tap to stop, or hold to talk.
 
+## Voice mode
+
+As in the web UI (spec: `plain/internal/clients/ios-input.plain` → §iosin.read-aloud and the rest):
+
+- **Queue.** Every voice-mode session has a reading queue (`Features/Voice/VoiceQueue.swift`, pure, a
+  port of `web/ui/src/lib/voiceQueue.ts` with the same tests in `FleetTests`). Each new final reply
+  is read to its end before the next one starts, so a background agent's reply waits instead of
+  cutting the answer off. A reply that grows stays one item. `Load older` reads nothing.
+- **Controls.** Tapping the mic stops the reading and empties the queue. Skip (⏭) goes to the next
+  reply, and the hint shows `Speaking (N more queued)`. Turning the speaker switch (`Read replies
+  aloud`) off, or leaving voice mode, drops the queue.
+- **Elsewhere.** Only the chat on screen speaks. When another voice-mode session replies, a banner
+  `<title> replied — tap to listen` shows at the top of every screen. Tapping it opens the session
+  and reads what came since. The banner doesn't mark the session read; opening it does.
+- **Notifications.** In the background, a voice-mode session that replies while it isn't the
+  one on screen posts a local notification. Tapping it opens the session and reads the waiting
+  replies. In the foreground the banner does this job, because a system banner would say the same
+  thing twice. Permission is asked the first time voice mode is turned on.
+
+### Voice mode in the background: the limits
+
+There is no push (APNs): notifications come only from the app's own polling, so they work only
+while iOS lets the app run.
+
+- After leaving the app, a background task keeps the list poll going for its grace time,
+  usually about 30 s. A voice-mode session that answers in that window is notified.
+- While a reply is read aloud, the `audio` background mode keeps the app running. The open chat
+  keeps polling and reading its queue in order, and other sessions are still notified. Each
+  reading holds a background task, so the step to the next queued reply isn't cut.
+- After that iOS suspends the app, and nothing is polled or notified. On return, the banner shows
+  what replied meanwhile. A longer wait would need push from the server, or audio played only to
+  stay awake, which App Review rejects. Neither is used.
+- The Simulator freezes on the first reading when the Mac never granted it microphone access
+  (CoreAudio waits on the input device). This isn't an app bug: grant access, or test on a device.
+
 ## Requirements
 
 - Xcode 27 (iOS 18+ deployment target)
@@ -25,6 +61,7 @@ start and tap to stop, or hold to talk.
 
 ```sh
 scripts/run.sh                 # generate the project, build, launch in the Simulator
+scripts/test.sh                # unit tests (FleetTests) in the Simulator
 xcodegen generate && open Fleet.xcodeproj
 ```
 
@@ -52,8 +89,10 @@ Fleet/
   App/            entry point
   Core/           API client and models, app state (list polling, grouping), Keychain
   Features/       Setup, Sessions (list, Paused / Closed, Peek), Chat (screen, messages, Markdown, composer),
-                  Voice (recorder, speaker), Details
+                  Voice (recorder, speaker, reading queue, banner, notifications), Details
+FleetTests/      unit tests of the pure logic (scripts/test.sh)
 ```
 
 Polling as the web UI: the list every 5 s, Paused / Closed every 30 s, an open chat every 3 s, all
-only while the app is in the foreground.
+only while the app is in the foreground (with a session in voice mode, a little longer: see Voice mode in
+the background).

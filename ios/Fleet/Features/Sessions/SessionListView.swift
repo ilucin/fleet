@@ -87,7 +87,9 @@ struct SessionListView: View {
                 }
             }
             .navigationDestination(for: String.self) { id in
-                ChatScreen(sessionID: id)
+                // Its own identity per session: a chat replaced by another (a banner or notification
+                // tapped in a chat) gets fresh state and its appear / disappear, not the old one's.
+                ChatScreen(sessionID: id).id(id)
             }
             .sheet(isPresented: $showServer) { SettingsView() }
             .sheet(item: $peek) { e in
@@ -104,6 +106,8 @@ struct SessionListView: View {
             .task {
                 // Debug/screenshot hook: launch with `-openSession <host>/<session_id>`.
                 if let id = UserDefaults.standard.string(forKey: "openSession"), path.isEmpty { path.append(id) }
+                // Asked before the list was there (a notification that launched the app).
+                if let id = model.openRequest { model.openRequest = nil; path = NavigationPath([id]) }
                 if UserDefaults.standard.bool(forKey: "openSettings") { showServer = true }
                 if UserDefaults.standard.bool(forKey: "openNew") { showNew = true }
                 // `-peekFirst YES`: Peek the newest Paused (else Closed) entry once the list has it.

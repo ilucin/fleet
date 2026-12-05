@@ -36,6 +36,7 @@ exported_concepts:
   - A round `+` button at the bottom right opens New session (§iosin.new-session-form).
   - A spinner shows until the first `/api/fleet` answer or error.
   - Pull-to-refresh asks `GET /api/fleet` at once.
+  - Over every screen, at the top, the banner of a voice-mode :Session: that replied elsewhere shows (§iosin.voice-elsewhere); it does not change the :IosUnread: marks.
 
 > spec: §iosui.list-filters
 - The list shows the sessions of the chosen :IosScope:, host and :IosKind: that match the search, without snoozed ones.

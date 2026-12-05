@@ -1,5 +1,5 @@
 ---
-description: "What the iOS app sends: the chat composer with attachments, voice takes and their transcription, voice mode with replies read aloud, and the New session form with Hand off and Sibling."
+description: "What the iOS app sends: the chat composer with attachments, voice takes and their transcription, voice mode with its queue of replies read aloud in order, the banner and local notification of a voice-mode session that replied elsewhere, and the New session form with Hand off and Sibling."
 key: iosin
 import:
   - internal/fleet
@@ -15,6 +15,8 @@ requires:
 - :IosTake: is one voice recording of the :IosApp:: AAC in an `.m4a` file (24 kHz, mono, 48 kbit/s), sent to `POST /api/transcribe` as `audio/mp4`.
 
 - :IosVoiceMode: is a per-:Session: switch of an :IosChat: under which the :User: talks and new replies are read aloud.
+
+- :IosVoiceQueue: is the list of an :IosVoiceMode: :Session:'s replies waiting to be read aloud, oldest first, kept for as long as the app runs, also while another screen is shown.
 
 - :IosVoiceTag: is the prefix `[voice mode] ` that marks a message sent under :IosVoiceMode:.
 
@@ -77,15 +79,17 @@ requires:
 
 > spec: §iosin.voice-mode
 - The waveform button of an :IosChat: switches :IosVoiceMode: for that :Session:, kept on the device as `voiceMode.<host>/<session id>`.
-  - Turning it on sends the voice brief (§op.voice-brief) as a message, and marks the replies already there as read.
-  - Turning it off stops any reading aloud and sends nothing.
+  - Turning it on sends the voice brief (§op.voice-brief) as a message; the replies already there are never read.
+  - Turning it off stops any reading aloud, forgets the :IosVoiceQueue: and sends nothing.
+  - The first time it is turned on on the device, the app asks for permission to post notifications (§iosin.voice-notification).
   - While it is on, the screen stays awake; leaving the :IosChat: lets it sleep again.
 
 > spec: §iosin.voice-mode-composer
 - Under :IosVoiceMode: with an empty text field, the :IosComposer: is one large mic button with a hint under it.
-  - The hint reads `Tap to talk, or hold`, `Listening · <minutes and seconds>` or `Transcribing…`.
+  - The hint reads `Tap to talk, or hold`, `Listening · <minutes and seconds>` or `Transcribing…`; while a reply is read, `Speaking — tap the mic to stop`, or `Speaking (<n> more queued) — tap the mic to stop` while <n> more wait in the :IosVoiceQueue:.
   - On its left: the attach menu, or a cancel button while a take records.
-  - On its right: the reading speed and, while reading, a stop button.
+  - On its right: the reading speed, the `Read replies aloud` switch and, while reading, a Skip button.
+  - `Read replies aloud` is kept on the device as `voiceMode.speak`, on by default.
   - Typed text brings back the normal :IosComposer:.
 
 > spec: §iosin.voice-send
@@ -98,10 +102,40 @@ requires:
   - Under voice mode, saying "check the build" shows the bar; 3 seconds later `[voice mode] check the build` is posted and `delivered` is logged with `chars: 15`.
 
 > spec: §iosin.read-aloud
-- Under :IosVoiceMode:, a new final assistant reply that is the latest turn is read aloud, unless a take is recording.
-  - Replies already there when the :IosChat: opened or the mode turned on are never read.
-  - The speaker button of any final reply reads it aloud in any mode.
-  - Each reading stops the one before; leaving the :IosChat: stops it.
+- Under :IosVoiceMode:, each new final reply of the :Session: joins its :IosVoiceQueue:, which is read aloud in order, each reply to its end: a newer reply waits and never cuts the one being read (the rules of §op.voice-mode-read-aloud).
+  - A `claude` reply joins as soon as its final message is in the answer; another harness's once the :Session: is not `busy`.
+  - Replies already there when :IosVoiceMode: came on are not read; with `Read replies aloud` off, replies do not join, and are not read later.
+  - A reply is new only after the last reply already seen, so older replies that `Load older` brings in are not read.
+  - A reply that grows is one reply: while it waits it is read whole; once its reading has begun, only the added text joins after it.
+  - Nothing is read while a take records or another reading plays; the :IosVoiceQueue: waits and then goes on.
+  - The speaker button of any final reply reads it aloud in any mode; it cuts a queued reply, which is read again from its start once that reading ends.
+
+  ***acceptance tests***
+  - Under voice mode, the :Session: replies `I started an agent.` and, 2 seconds later, while it is read, `The agent finished.`: the hint shows `Speaking (1 more queued) — tap the mic to stop`, and `POST /api/speak` for the second is sent only after the first has played to its end.
+
+> spec: §iosin.voice-queue-controls
+- The :User: stops or skips what is read from the voice mode :IosComposer:.
+  - Tapping the mic while a reply is read stops it, empties the :IosVoiceQueue: and starts a take.
+  - Skip ends the reply being read; the next one in the :IosVoiceQueue: follows.
+  - Turning `Read replies aloud` off stops the reading and empties the :IosVoiceQueue:.
+
+> spec: §iosin.voice-elsewhere
+- Only the :IosChat: on screen speaks: an :IosVoiceMode: :Session: whose :IosChat: is not open reads nothing aloud.
+  - Leaving an :IosChat: stops the reply being read; it stays first in its :IosVoiceQueue:, to be read again on return.
+  - When another :IosVoiceMode: :Session: has replied since the :User: last saw it (its `replied_at` is later), or has replies waiting in its :IosVoiceQueue:, a banner `<title> replied — tap to listen` shows at the top of every screen, at most three at once.
+  - The `replied_at` seen is kept current while its :IosChat: is open; for a :Session: not opened since the app started, it is the one it had when first listed.
+  - Tapping the banner opens its :IosChat:, whose replies since the :User: last saw it then are read in order (§iosin.read-aloud); its `x` dismisses it, and those replies are not read.
+  - The banner does not mark the :Session: read; opening it does (§iosui.read-on-open).
+
+  ***acceptance tests***
+  - Voice mode is on for `api specs` and `fleet docs`. The :User: is in `fleet docs` when `api specs` replies `Done.`: nothing is read, and `api specs replied — tap to listen` shows while `api specs` stays unread. Tapping it opens `api specs`, reads `Done.` and marks it read.
+
+> spec: §iosin.voice-notification
+- While the app is in the background, an :IosVoiceMode: :Session: that replies while its :IosChat: is not the one open posts a local notification `<title> replied` with `Tap to listen`, once per reply.
+  - A newer reply of the same :Session: replaces its notification; opening the :IosChat: removes it.
+  - Tapping it opens that :IosChat:, whose replies since the :User: last saw it are read in order, as from the banner.
+  - In the foreground no notification shows: the banner says it (§iosin.voice-elsewhere).
+  - It is posted only while the app still runs in the background (§ios.background-voice); there is no push.
 
 > spec: §iosin.speech
 - A reading drops fenced code and table lines, then splits the text into sentence chunks: the first at most 200 characters, the rest 500.

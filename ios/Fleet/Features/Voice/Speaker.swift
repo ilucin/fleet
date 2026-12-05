@@ -1,5 +1,6 @@
 import AVFoundation
 import Observation
+import UIKit
 
 /// Reads replies aloud through the server's `/api/speak` (mp3). The reply is cut into chunks,
 /// a short first one so speech starts quickly; all are requested in parallel and played in order
@@ -30,28 +31,55 @@ final class Speaker: NSObject, AVAudioPlayerDelegate {
     private var runTask: Task<Void, Never>?
     private let synth = AVSpeechSynthesizer()
     private var finished: CheckedContinuation<Void, Never>?
+    /// Bumped by every reading and every stop: a reading that is no longer current was stopped.
+    private var generation = 0
 
+    /// How a reading ended: read to its end, or stopped (`stop()`, or another reading took over).
+    enum Outcome { case done, stopped }
+
+    /// Start reading `text` (a speaker button): cuts whatever is read.
     func speak(_ text: String, client: FleetClient) {
+        Task { await read(text, client: client) }
+    }
+
+    /// Read `text` aloud and return when the reading ends, so voice mode's queue starts the next
+    /// reply only then (VoiceQueues). A new reading stops the one playing.
+    @discardableResult
+    func read(_ text: String, client: FleetClient) async -> Outcome {
         stop()
         let chunks = Self.chunks(Self.plain(text))
-        guard !chunks.isEmpty else { return }
+        guard !chunks.isEmpty else { return .done }
+        generation += 1
+        let gen = generation
         isSpeaking = true
+        // In the background the audio mode keeps the app running only while it plays: this covers
+        // the gaps (fetching a chunk, the step to the next queued reply).
+        let bg = UIApplication.shared.beginBackgroundTask(withName: "speak")
+        defer { if bg != .invalid { UIApplication.shared.endBackgroundTask(bg) } }
         queue = chunks.map { chunk in Task { try? await client.speak(chunk) } }
-        runTask = Task { [weak self] in
-            guard let self else { return }
-            for (i, job) in self.queue.enumerated() {
-                if Task.isCancelled { break }
-                if let data = await job.value {
-                    await self.play(data)
-                } else {
+        let jobs = queue
+        let run = Task { [weak self] in
+            for (i, job) in jobs.enumerated() {
+                guard let self, !Task.isCancelled, self.generation == gen else { return }
+                if let data = await job.value, !Task.isCancelled, self.generation == gen {
+                    if !(await self.play(data)) { await self.fallback(chunks[i]) }
+                } else if !Task.isCancelled, self.generation == gen {
                     await self.fallback(chunks[i])
                 }
             }
-            self.isSpeaking = false
         }
+        runTask = run
+        await run.value
+        guard generation == gen else { return .stopped }
+        runTask = nil
+        queue = []
+        player = nil
+        isSpeaking = false
+        return .done
     }
 
     func stop() {
+        generation += 1
         runTask?.cancel()
         runTask = nil
         queue.forEach { $0.cancel() }
@@ -64,16 +92,19 @@ final class Speaker: NSObject, AVAudioPlayerDelegate {
         isSpeaking = false
     }
 
-    private func play(_ data: Data) async {
-        guard let p = try? AVAudioPlayer(data: data) else { return }
+    /// False when the data cannot play (then the device's voice reads the chunk).
+    private func play(_ data: Data) async -> Bool {
+        guard let p = try? AVAudioPlayer(data: data) else { return false }
         p.enableRate = true
         p.rate = rate
         p.delegate = self
         player = p
+        var started = true
         await withCheckedContinuation { c in
             finished = c
-            if !p.play() { finished = nil; c.resume() }
+            if !p.play() { started = false; finished = nil; c.resume() }
         }
+        return started
     }
 
     private func fallback(_ text: String) async {

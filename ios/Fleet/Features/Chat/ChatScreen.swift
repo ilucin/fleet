@@ -16,6 +16,7 @@ struct ChatScreen: View {
     @State private var fileLinks = FileLinks()
     @State private var preview: FileStat?
     @State private var atBottom = true
+    @State private var readAloud = VoiceQueues.readAloud
     @AppStorage("chat.hideNotes") private var hideNotes = false
     @FocusState private var composerFocused: Bool
     @Environment(\.dismiss) private var dismissChat
@@ -35,6 +36,11 @@ struct ChatScreen: View {
             if let countdown { CountdownBar(countdown: countdown, send: { sendVoice(countdown.text) }, cancel: cancelCountdown) }
             Composer(draft: $draft, focused: $composerFocused, session: session,
                      voiceMode: chat.voiceMode, error: $sendError,
+                     queuedMore: app.voice.track(sessionID)?.more ?? 0,
+                     readAloud: readAloud,
+                     onReadAloud: setReadAloud,
+                     onSkip: { app.voice.skip(sessionID, speaker: speaker) },
+                     onMic: { app.voice.stopAll(sessionID, speaker: speaker) },
                      onSend: { Task { await sendDraft() } },
                      onTranscript: handleTranscript)
         }
@@ -91,16 +97,22 @@ struct ChatScreen: View {
                 return (c, s)
             }
             recorder.prewarm()
-            chat.start(app: app) { reply in
-                guard let c = app.client, recorder.phase != .recording else { return }
-                speaker.speak(reply.text, client: c)
+            // §iosin.voice-elsewhere: only the chat on screen speaks.
+            app.voice.open(sessionID)
+            chat.onLoaded = { [app, chat, speaker, recorder, sessionID] in
+                Self.feedVoice(app: app, chat: chat, speaker: speaker, recorder: recorder, key: sessionID)
             }
+            chat.start(app: app)
         }
         .onDisappear {
             chat.stop()
-            speaker.stop()
+            chat.onLoaded = nil
+            app.voice.close(sessionID, speaker: speaker)
             UIApplication.shared.isIdleTimerDisabled = false
         }
+        // A take ended, or another reading (a speaker button) did: the queue goes on.
+        .onChange(of: recorder.phase) { _, _ in pumpVoice() }
+        .onChange(of: speaker.isSpeaking) { _, speaking in if !speaking { pumpVoice() } }
         // §life.read-on-open: opened while unread, and again whenever a reply lands while it stays open.
         .onChange(of: readKey, initial: true) { _, _ in if let s = session { app.markReadIfUnread(s) } }
         .onChange(of: chat.voiceMode, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
@@ -269,10 +281,36 @@ struct ChatScreen: View {
         countdown = nil
     }
 
+    /// §iosin.read-aloud: each load queues the new final replies (a `claude` reply once it is in the
+    /// transcript, another harness's once the session is not busy) and reads the queue in order.
+    /// Called from the poll, not from the view, so it also runs while the app is in the background.
+    static func feedVoice(app: AppModel, chat: ChatModel, speaker: Speaker, recorder: VoiceRecorder, key: String) {
+        guard chat.voiceMode else { return }
+        let harness = app.session(id: key)?.harness ?? "claude"
+        if harness != "claude" && chat.status == .busy { return }
+        app.voice.sync(key, replies: chat.replies)
+        app.voice.pump(key, speaker: speaker, client: app.client, recording: recorder.phase == .recording)
+    }
+
+    private func pumpVoice() {
+        app.voice.pump(sessionID, speaker: speaker, client: app.client, recording: recorder.phase == .recording)
+    }
+
+    /// `Read replies aloud` off: the reading stops, what waits is dropped, and replies that come
+    /// meanwhile are not read later.
+    private func setReadAloud(_ on: Bool) {
+        if !on { app.voice.stopAll(sessionID, speaker: speaker) }
+        VoiceQueues.readAloud = on
+        readAloud = on
+        if on { pumpVoice() }
+    }
+
     private func toggleVoiceMode() {
         chat.voiceMode.toggle()
+        // Either way the next voice mode starts afresh: what is there then is not read.
+        app.voice.reset(sessionID)
         if chat.voiceMode {
-            chat.markSpokenUpToNow()
+            VoiceNotifier.shared.requestPermission()
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             if let c = app.client, let s = session {
                 Task { try? await chat.send(ChatModel.voiceBrief, client: c, session: s) }

@@ -1,8 +1,8 @@
 import Foundation
 import Observation
 
-/// One open session: polls its transcript (3 s, plus quick polls after a send), sends text,
-/// and in voice mode reads each new final reply aloud.
+/// One open session: polls its transcript (3 s, plus quick polls after a send) and sends text.
+/// In voice mode each load hands the final replies to the reading queue (`onLoaded`, VoiceQueues).
 @MainActor @Observable
 final class ChatModel {
     let sessionID: String
@@ -18,24 +18,32 @@ final class ChatModel {
     struct Pending: Identifiable, Hashable { var id = UUID(); var text: String; var at = Date() }
 
     var voiceMode: Bool {
-        didSet { UserDefaults.standard.set(voiceMode, forKey: "voiceMode.\(sessionID)") }
+        didSet { UserDefaults.standard.set(voiceMode, forKey: VoiceQueues.voiceModeKey(sessionID)) }
     }
 
+    /// After every successful load (the screen feeds the voice queue from it).
+    var onLoaded: (() -> Void)?
+
     private var pollTask: Task<Void, Never>?
-    private var lastSpokenKey: String?
 
     init(sessionID: String) {
         self.sessionID = sessionID
-        voiceMode = UserDefaults.standard.bool(forKey: "voiceMode.\(sessionID)")
+        voiceMode = VoiceQueues.inVoiceMode(sessionID)
     }
 
-    func start(app: AppModel, onReply: @escaping (Message) -> Void) {
+    /// The final replies in chat order, for the voice queue (web: lib/operator.ts conversation).
+    var replies: [VoiceReply] {
+        messages.filter { $0.isFinalAssistant && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map { VoiceReply(text: $0.text, ts: $0.ts) }
+    }
+
+    func start(app: AppModel) {
         guard pollTask == nil else { return }
         let id = sessionID
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                if let c = app.client, let s = app.session(id: id) { await self.load(c, s, onReply: onReply) }
+                if let c = app.client, let s = app.session(id: id) { await self.load(c, s) }
                 // Until the first load (the list may still be on its way), retry quickly.
                 try? await Task.sleep(for: self.loaded ? .seconds(3) : .milliseconds(300))
             }
@@ -44,10 +52,9 @@ final class ChatModel {
 
     func stop() { pollTask?.cancel(); pollTask = nil }
 
-    func load(_ client: FleetClient, _ s: Session, onReply: ((Message) -> Void)? = nil) async {
+    func load(_ client: FleetClient, _ s: Session) async {
         do {
             let r = try await client.messages(s, limit: limit)
-            let firstLoad = !loaded
             messages = r.messages
             queue = r.queue?.items ?? []
             status = SessionState(rawValue: r.status ?? "") ?? .unknown
@@ -55,7 +62,7 @@ final class ChatModel {
             error = nil
             loaded = true
             reconcilePending()
-            announceReply(firstLoad: firstLoad, onReply: onReply)
+            onLoaded?()
         } catch {
             print("messages load failed:", error)
             if (error as? URLError)?.code != .cancelled { self.error = error.localizedDescription }
@@ -69,23 +76,6 @@ final class ChatModel {
             recentUser.contains(p.text.trimmingCharacters(in: .whitespacesAndNewlines))
                 || queue.contains { $0.text == p.text }
                 || Date().timeIntervalSince(p.at) > 30
-        }
-    }
-
-    /// The last turn, when it is a final assistant reply not spoken before. Replies already
-    /// there when the chat opened (or voice mode was switched on) are never read.
-    private func announceReply(firstLoad: Bool, onReply: ((Message) -> Void)?) {
-        guard let last = messages.last(where: { $0.kind == "user" || $0.isFinalAssistant }) else { return }
-        let key = "\(last.ts ?? 0)|\(last.text.count)"
-        if firstLoad || lastSpokenKey == nil { lastSpokenKey = key; return }
-        guard key != lastSpokenKey else { return }
-        lastSpokenKey = key
-        if last.isFinalAssistant, voiceMode { onReply?(last) }
-    }
-
-    func markSpokenUpToNow() {
-        if let last = messages.last(where: { $0.kind == "user" || $0.isFinalAssistant }) {
-            lastSpokenKey = "\(last.ts ?? 0)|\(last.text.count)"
         }
     }
 

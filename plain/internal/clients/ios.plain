@@ -71,7 +71,7 @@ exported_concepts:
 
 > spec: §ios.list-polling
 - The :IosApp: asks `GET /api/fleet` at once and then every 5 seconds while it is in the foreground with an :IosServer: saved.
-  - Going to the background stops polling; coming back starts it again.
+  - Going to the background stops polling, unless a :Session: is in voice mode on the device (§ios.background-voice); coming back starts it again.
   - A failed poll keeps the last hosts and sets the list error to the :IosClient: error text; a cancelled request is not an error.
   - `GET /api/settings` is asked after a poll while no :IosSettings: are loaded.
   - The four connection bridges are read after a poll at most every 20 seconds (§iosui.kinds).
@@ -120,8 +120,15 @@ exported_concepts:
   - `-openSettings YES` opens Settings; `-openNew YES` opens New session.
   - `-peekFirst YES` opens Peek on the newest Paused entry of the list's hosts, else the newest Closed one.
 
+> spec: §ios.background-voice
+- With a :Session: in voice mode on the device (§iosin.voice-mode), going to the background keeps the list poll going for as long as iOS lets the app run: the grace time of a background task, and while a reply is read aloud.
+  - An open chat keeps polling and reading its replies in order for as long as the app runs (§iosin.read-aloud); each reading holds a background task, so the step to the next queued reply is not cut.
+  - Once iOS suspends the app nothing runs, so nothing is notified; on return the banner shows what replied (§iosin.voice-elsewhere).
+  - The app asks for no other background mode: no push, no background fetch, no audio played only to stay awake.
+
 > spec: §ios.app-capabilities
-- The app's Info.plist lets it reach plain `http://` servers (arbitrary loads), asks for the microphone and the local network with a reason each, and plays audio in the background.
+- The app's Info.plist lets it reach plain `http://` servers (arbitrary loads), asks for the microphone and the local network with a reason each, and plays audio in the background (`UIBackgroundModes: audio`, only while it reads aloud or records).
+  - It posts local notifications only (§iosin.voice-notification), after asking the first time voice mode is turned on.
   - It does not use non-exempt encryption, so a TestFlight upload asks no export question.
   - The iPhone build is portrait only; the iPad build turns with the device.
 
@@ -131,6 +138,9 @@ exported_concepts:
   - It boots that simulator, opens the Simulator app unless `FLEET_NO_SIMULATOR_APP` is set, installs and launches the app, and prints `✓ Fleet is running on <device>`.
   - It needs Xcode and XcodeGen (`brew install xcodegen`), and no signing.
   - In the Simulator, `http://localhost:7777` reaches the Mac's own :WebServer:.
+
+> spec: §ios.unit-tests
+- `ios/scripts/test.sh [simulator name]` generates the project and runs the `FleetTests` unit tests (the voice queue's rules) in the iOS Simulator, ending with `✓ Tests passed on <device>`.
 
 > spec: §ios.local-env
 - `ios/Local.env` holds the signing ids the device and TestFlight scripts read: `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_PATH` (an App Store Connect API `.p8` key, `~` allowed) and `TEAM_ID`.

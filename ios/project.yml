@@ -18,6 +18,8 @@ targets:
     platform: iOS
     sources:
       - path: Fleet
+    scheme:
+      testTargets: [FleetTests]
     info:
       path: Fleet/Info.plist
       properties:
@@ -46,3 +48,15 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         ENABLE_PREVIEWS: YES
+  # Unit tests of the pure logic (the voice queue): `scripts/test.sh`.
+  FleetTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: FleetTests
+    dependencies:
+      - target: Fleet
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.productive.fleet.tests

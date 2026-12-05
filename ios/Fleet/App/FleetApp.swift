@@ -8,6 +8,11 @@ struct FleetApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("appearance") private var appearance: Appearance = .dark
 
+    init() {
+        // Before launch ends, so a tap on a notification that launched the app is delivered.
+        VoiceNotifier.shared.install()
+    }
+
     var body: some Scene {
         WindowGroup {
             Group {
@@ -25,13 +30,27 @@ struct FleetApp: App {
                 }
             }
             .animation(.snappy, value: model.toast)
+            .overlay(alignment: .top) {
+                if model.isConfigured { VoiceBanner() }
+            }
             .tint(Theme.primary)
             .preferredColorScheme(appearance.scheme)
             .environment(model)
             .environment(recorder)
             .environment(speaker)
             .onChange(of: scenePhase, initial: true) { _, phase in
-                if phase == .active, model.isConfigured { model.startPolling() } else if phase != .active { model.stopPolling() }
+                switch phase {
+                case .active: model.becameActive()
+                case .background: model.enteredBackground()
+                default: break // inactive (app switcher, a system sheet): keep going
+                }
+            }
+            .task {
+                // A tapped voice notification: open the session, which reads what came since.
+                VoiceNotifier.shared.open = { [model] key, seen in
+                    if model.voice.seenAt(key) == nil { model.voice.setSeen(key, seen) }
+                    model.openRequest = key
+                }
             }
             .onChange(of: model.isConfigured) { _, ok in if ok { model.startPolling() } }
         }

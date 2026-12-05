@@ -15,7 +15,13 @@ final class AppModel {
     /// `host/session_id` of the sessions linked to each bridge (slack, veranda, github, productive).
     var connected: [String: Set<String>] = [:]
 
+    /// Voice mode across sessions: reading queues, the session on screen, replies seen (VoiceQueues).
+    let voice = VoiceQueues()
+    /// The app is in the foreground (scene phase `active`).
+    var isActive = true
+
     private var pollTask: Task<Void, Never>?
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var lastBridgesLoad: Date = .distantPast
     private var lastDormantLoad: Date = .distantPast
 
@@ -60,6 +66,35 @@ final class AppModel {
     func stopPolling() {
         pollTask?.cancel()
         pollTask = nil
+        endBackgroundTask()
+    }
+
+    /// The app went to the background. With a session in voice mode, the list poll goes on for as
+    /// long as iOS lets the app run (the background task's grace time, plus while a reply is read
+    /// aloud), so a voice-mode session that replies meanwhile is notified; else polling stops.
+    /// Once iOS suspends the app nothing runs: the banner says it on return (ios/README.md).
+    func enteredBackground() {
+        isActive = false
+        guard isConfigured, allSessions.contains(where: { VoiceQueues.inVoiceMode($0.id) }) else { return stopPolling() }
+        guard backgroundTask == .invalid else { return }
+        // When the grace time ends the poll is not stopped: it goes on while a reading keeps the
+        // app running, and freezes with the app when iOS suspends it.
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "voice-poll") { [weak self] in
+            MainActor.assumeIsolated { self?.endBackgroundTask() }
+        }
+        startPolling()
+    }
+
+    func becameActive() {
+        isActive = true
+        endBackgroundTask()
+        if isConfigured { startPolling() }
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
 
     func refresh() async {
@@ -69,6 +104,7 @@ final class AppModel {
             hosts = fleet.hosts
             listError = nil
             lastLoaded = Date()
+            voice.listed(allSessions, active: isActive)
         } catch {
             if (error as? URLError)?.code != .cancelled { listError = error.localizedDescription }
         }
