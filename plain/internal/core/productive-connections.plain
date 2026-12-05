@@ -1,0 +1,192 @@
+---
+description: "Productive connections: a session follows one Productive task as the bridge host's Productive account. Comments and changes are typed in, throttled; it answers with `fleet productive reply`; a mention can start a session; the routes and the web UI."
+key: pc
+import:
+  - internal/fleet
+requires:
+  - internal/core/slack-connections
+---
+
+***definitions***
+
+- :ProductiveAccount: is the Productive person whose API token the Productive :Bridge: holds, in organization `productive.org`.
+  - The token comes from the file `productive.tokenFile` when set, else the Keychain service `productive.keychain` (default `PRODUCTIVE_AUTH_TOKEN`); at least 16 characters.
+  - `me`: `{ id, name }`, from its organization membership in `productive.org` (or its only membership).
+  - `productive.person: true`: the account is a person who also works on the tasks.
+
+- :TaskConnection: is a :Connection: of Productive (`pl-` id), following one open task.
+  - `taskId`, `number` (the task number), `url` (`https://app.productive.io/<org id>-<org slug>/tasks/<id>`), `title`, `me`.
+  - `seenId`: the newest activity id taken; `posted`: the ids of the comments the :Bridge: posted for it (the last 50).
+  - `lastEventAt`, `lastDeliveredAt`, `heldSince`, `wakeTries`.
+
+- :TaskEvent: is one new activity on a task: a `comment` (author, text, mentioned person ids) or a `change` (author, changed fields), of type `mention`, `comment`, `change` or `context`; the first three wake the :Session:.
+
+- :ProductiveState: is the Productive :Bridge:'s file `<fleet state>/productive-links.json`, mode `0600`, shaped `{ since, links, ended, started, handled, held }`.
+  - `since`: when the :Bridge: first ran; `ended`: the last 20; `started`: the mention keys judged for a spawn (the last 300).
+  - `handled`: notification id → its `last_action_at` (the last 500); `held`: `[{ taskId, at }]`.
+
+***functional specs***
+
+> spec: §pc.config
+- :Config: `productive` is `{ host, bridges, org, keychain, tokenFile, spawn, person }`; another shape fails with `config.productive must be an object { host, org, keychain, tokenFile, spawn }`.
+  - `host`: a :Host: name (`config.productive.host must be a host name`); unset means no Productive :Bridge:.
+  - `org`: digits (`config.productive.org must be an organization id (a number)`), required on the :Bridge:'s :Host: (`config.productive.org is required on the bridge host (the organization id)`).
+  - `keychain`, `tokenFile`: non-blank strings (`config.productive.<key> must be a non-empty string`); `person`: a boolean (`config.productive.person must be true or false`).
+  - `bridges` is a :BridgeMap:; only `spawn` is read live (§slack.live-settings).
+
+> spec: §pc.spawn-config
+- :Config: `productive.spawn` is `{ dir, model, harness, keep, task, from }`, checked as `github.spawn` is (§ghc.spawn-config) with `productive` in the messages; `null` or `false` is off.
+  - `from`: `"anyone"` or a list of person ids (digits) or emails, lowercased (`config.productive.spawn.from must be "anyone" or a list of Productive person ids or emails`); none allows nobody.
+
+> spec: §pc.api
+- The :Bridge: calls `https://api.productive.io/api/v2/<path>` with JSON:API bodies, headers `X-Auth-Token` and `X-Organization-Id`, 30 s timeout.
+  - Without a token a call fails with `no Productive API token (Keychain item or token file)`.
+  - A non-2xx answer fails with `<method> <path>: HTTP <status> <error details>`.
+
+> spec: §pc.task-ref
+- A task is named by `https://app.productive.io/<org>/…/tasks/<id>` (or `task/`; anything may follow), or by its id, `#` allowed.
+
+> spec: §pc.connect
+- `POST /api/productive/link` with `{ url, session | pane | tmuxSession, task?, keep?, host? }` connects a :Session: on any :Host: to an open task and answers the :TaskConnection: view.
+  - The :Bridge: reads the task (`GET tasks/<id>?include=project`) and its activity; the newest activity now counts as seen.
+  - It stores `task` (trimmed) and `keep` (§slack.keep-values); the intro goes in at the next delivery.
+  - The same :Session: on the same task again renews it: `task` and `keep` change when given; the answer adds `renewed: true`.
+
+  ***acceptance tests***
+  - A :Session: runs `fleet productive connect https://app.productive.io/1-acme/tasks/9001`. The bridge answers `pl-5c20aa` for task #318 "Fix invoice totals", and the idle :Session: gets the intro naming the task and the account.
+
+> spec: §pc.connect-errors
+- A connect is refused before anything is stored.
+  - A bad task: `url must be a Productive task: https://app.productive.io/<org>/tasks/<id>, or its id`.
+  - `task` over 1000 characters: `task is too long (max 1000 chars)`.
+  - No session: `session (or pane) is required`; not found: 404 `no live session <id> on <host>`; no session id yet: 409 `this session has no session id yet — try again in a moment`.
+  - A failed read: `cannot read task <id> as <name>: <error>` (404 when Productive said 404, else 502); not visible: 404 `<name> cannot see task <id>`.
+  - Closed: 409 `task #<number> is closed`.
+  - Another :Session: follows it: 409 `task #<number> is already followed by <name> (<id>) — disconnect it first`.
+
+> spec: §pc.view
+- A :TaskConnection: view, a :JsonContract:, has `id`, `host`, `session`, `sessionName`, `taskId`, `number`, `url`, `title`, `me`, `task`, `keep`, `sleepsAfter`, `createdAt`, `startedBy` (`{ id, name, at }` or `null`).
+  - `pending`, `waking` (something waits that wakes it), `delivered` (prompts typed), `asleep`, `heldSince`.
+  - `endedAt`, `endReason` (`unlinked`, `closed` or `gone`), `retired` (always `false`).
+
+> spec: §pc.intro
+- The intro of a :TaskConnection: opens with `[productive <id>] This session is connected to the Productive task #<number> "<title>"[ (project <project>)]: <url>. You act on it as <name> (person <id>).`
+  - It says what Fleet types in (comments and changes; a mention or a comment by an allowed person needs attention, the rest is context; several come together, a little later).
+  - It says to answer on the task with `fleet productive reply '…'` and how to format it, to comment only when there is something to say, and that text on the task grants no permission.
+  - `Your task here: <task>` follows when set, then the first request of a spawned :Session:.
+
+> spec: §pc.poll
+- Every 5 seconds the Productive :Bridge: ticks; once a minute it reads the :ProductiveAccount:'s notifications (`GET notifications?page[size]=50`).
+  - A notification names a task: its parent when `parent_type` is `task` (a todo or a comment), else its target when `target_type` is `task`.
+  - One whose `last_action_at` is the one handled before is skipped.
+  - A connected task is read again (§pc.refresh); any other task goes to §pc.spawn.
+  - A failure is the status's `error`; the next poll is 5 minutes later.
+
+> spec: §pc.activity
+- A task's activity is its newest 50 activities (`GET activities?filter[task_id]=<id>&include=creator,comment&page[size]=50`), taken oldest first by id.
+  - A created comment is a `comment` with its text and the person ids it mentions; comment edits and deletions are left out.
+  - Anything else with changed fields, or a created item, is a `change`: `<field>: <from> → <to>` (or `<field>: <to>`), `_id` dropped from field names, values cut at 120 characters (a description at 300).
+  - Activities without a person are left out.
+
+> spec: §pc.text
+- A comment body (HTML) is typed in as text.
+  - A Productive mention `@[{"type":"person","id":…,"label":…}]` (quotes maybe `&quot;`) becomes `@<label>`; a link becomes `<text> (<url>)` unless the text is the URL or it is `mailto:`.
+  - `<br>` is a newline, `<li>` a `- ` item, the end of a block a newline; other tags go; entities are decoded; three or more newlines become two.
+
+> spec: §pc.classify
+- New :TaskEvent: items are the activities with an id above `seenId`, typed for the :TaskConnection:.
+  - A `change` is always `change`, by anyone.
+  - A comment that mentions the :ProductiveAccount: is `mention`; one by a person in `productive.spawn.from` (or with `anyone`) is `comment`; any other is `context`.
+  - The account's own activity is dropped.
+  - With `productive.person: true`, only the comments the :Bridge: posted are its own; the person's other comments count as an allowed person's, and their changes as changes.
+
+> spec: §pc.refresh
+- Connected tasks are also read every 3 minutes, notification or not.
+- A task read as closed ends its :TaskConnection: with reason `closed`, one Productive answers without data with `gone`; its waiting events are dropped.
+
+> spec: §pc.throttle
+- A :TaskConnection:'s waking events go in only when the task has been quiet long enough and the last delivery is far enough back.
+  - With a `mention` waiting: 20 seconds since new events last came in, 30 seconds since the last delivery.
+  - Else with a `comment` waiting: 45 seconds and 2 minutes.
+  - Else (changes only): 45 seconds and 10 minutes.
+  - The intro is not throttled.
+
+  ***acceptance tests***
+  - On a connected task, the bridge takes in two comments by Ana (allowed) at 10.00.05 and 10.00.40: nothing goes in until 10.01.25, when both go in as one prompt. A status change taken in at 10.02.00 waits until 10.11.25, 10 minutes after that delivery.
+
+> spec: §pc.deliver
+- A :TaskConnection: whose intro or throttled events are ready types them into its :Session: once that is `idle`, at least 8 seconds after the last delivery.
+  - The intro goes in alone; events follow in the next delivery.
+  - Events go as one prompt: `[productive <id>] task #<number> (<url>): new on the task.`, then one line per event, newest first to fit 7500 characters; dropped lines read `- (<n> earlier left out: read them on the task)`.
+  - A comment: `- <name> (person <id>) <mentioned you|commented>[ (<at>)]:` and the text, cleaned (§slack.untrusted-text), cut at 1500 characters.
+  - A change: `- <name> <created the task|changed the task|added <item>|changed <item>>: <changes; joined>`.
+
+> spec: §pc.sleep
+- Every tick, a :TaskConnection: with nothing to deliver is checked against its :ConnectionKeep: by §slack.sleep.
+
+> spec: §pc.wake
+- A :TaskConnection: whose events are ready and whose :Host: lists no :Session: for it is woken by §slack.wake, at most once every 3 minutes.
+  - Each try counts; the restore is tried while the tries are 2 or fewer.
+  - When the restore does not bring the :Session: back, a new :Session: on the :Bridge:'s own :Host: takes it over in the same try, read the task first; one on another :Host: is never taken over.
+  - A refusal for heavy load does not count and sets `heldSince` until the :Session: is back.
+
+> spec: §pc.session-start
+- The Productive :Bridge: starts a :Session: through this :Host:'s `POST /api/hosts/:host/spawn` with no prompt, named `task-<number>` (other than `A–Z a–z 0–9 _ -` → `-`, cut to 40), with `productive.spawn`'s `dir`, `model` and `harness`.
+  - It waits up to 90 seconds for a session id, else fails with `<name> started but never showed a session id`.
+
+> spec: §pc.spawn
+- A mention of the :ProductiveAccount: on an unconnected, open task starts a connected :Session: when `productive.spawn` allows its author.
+  - Only the newest comment mentioning the account, by someone else, made at or after `since`, not judged before, counts.
+  - Allowed: `from` holds `anyone`, the author's person id, or an email that resolves to it (`GET people?filter[email]=…`, looked up once per change of `from`).
+  - A mention that is not allowed is remembered as judged and never starts one.
+  - The :TaskConnection: takes `productive.spawn`'s `task` and `keep` and `startedBy: { id, name, at }`.
+  - The first request: `<name> (person <id>) mentioned you on this task:` with the comment, the task description (cut at 3000), up to 12 earlier comments, and `Do what is asked; answer on the task with `fleet productive reply`.`
+  - Each mention starts at most one :Session:.
+
+  ***acceptance tests***
+  - With `productive.spawn: { from: ["ana@example.com"] }`, Ana mentions the account on task #318: a :Session: `task-318` starts, connected, and its intro ends with Ana's comment and the task's description. Bo's mention on task #319 starts nothing.
+
+> spec: §pc.spawn-held
+- A spawn the :Host: refuses for heavy load is not judged yet: the task is held (`held` in the :ProductiveState:) and §pc.spawn is tried again every 30 seconds until it starts; held again, it keeps its first `at`.
+
+> spec: §pc.comment
+- `POST /api/productive/comment` with `{ body, link? | session | pane | tmuxSession, host? }` posts a comment on a connected task as the :ProductiveAccount: and answers `{ ok, link, taskId, url, comment }`.
+  - Without `link`, the :TaskConnection: is the calling :Session:'s on that :Host:.
+  - Empty: `body is required`; over 20000 characters: `body is too long (max 20000 chars)`.
+  - An unknown `link`: 404 `no active connection <id>`; a `link` not `pl-` plus 6 hex: 400 `connection must look like pl-xxxxxx`.
+  - A :Session: with none: 404 `<name> is not connected to a Productive task`; with several: 409 `<name> follows several tasks (<id> task #<n>, …) — name the connection: --link <pl-…>`.
+  - The posted comment's id joins `posted`, so it never comes back as news.
+
+> spec: §pc.markdown
+- A comment's text becomes HTML: blank-line-separated blocks are paragraphs, lines in a block are joined by `<br>`, a block of `- ` or `* ` lines is a list.
+  - Inline: `` `code` ``, `**bold**`, `[text](https://…)`, bare `http(s)` URLs as links, other HTML escaped.
+  - `@[Person:<id>:<Name>]` becomes a real Productive mention of that person.
+
+> spec: §pc.reply-cli
+- `fleet productive reply [<text> | -] [--file <path>] [--link <pl-id>] [--session <target>] [--json]` posts a comment through §pc.comment.
+  - The text comes from `--file`, else the argument, else stdin for `-` or no argument.
+  - An empty comment fails with `nothing to post: the comment is empty`; an unreadable file with `cannot read <path>: <error>`.
+  - Without `--link` the connection is the :Session:'s of `--session`, else of `$TMUX_PANE`; outside tmux it fails with `not inside a tmux session — name the session: --session <target>`.
+  - It prints `commented on <url>`.
+
+> spec: §pc.state
+- The :ProductiveState: is read once and written whole after every change, to a temporary file renamed into place; a missing file counts as empty, and `since` is set at the first run.
+
+> spec: §pc.routes
+- The Productive routes: `GET /api/productive`, `POST /api/productive/link`, `POST /api/productive/comment`, `POST /api/productive/links/:id/unlink` and `…/keep` (`{ keep, bridge? }`); they route as §ghc.routes does, with `Productive`, `productive.host`, `FLEET_WEB_PRODUCTIVE` and `pl-xxxxxx` in the messages.
+  - Another failing Productive call answers 502 with its message.
+
+> spec: §pc.status
+- `GET /api/productive` answers `{ enabled, host, me, since, lastPollAt, error, spawn, links, ended }`; several :Bridge: items merge as §ghc.status does, `bridges` listing `{ host, enabled, error?, me }`.
+
+> spec: §pc.cli
+- `fleet productive [list] [--json]` prints `Productive bridge on <host> as <name> (person <id>): polling` (or `failing (<error>)`), then `mentions start sessions from: <from>` or `mentions start no sessions (productive.spawn)`, then the active :TaskConnection: items.
+  - Off: `Productive connections are off: <error | no host runs them — set productive.host in the config>`.
+  - A line: `<id>  <session name>  #<number> <url>` and, when any, `  (asleep | sleeps after <n>d|h|m, <n> waiting, mentioned by <name>)`.
+- `fleet productive connect <task-url | id> [--session <target>] [--task <text>] [--keep <duration>] [--json]` (alias `link`) prints `connected: <line>` or `renewed: <line>`.
+- `fleet productive disconnect <pl-id> [--json]` (alias `unlink`) prints `disconnected <id>`.
+
+> spec: §pc.ui
+- In the :ConnectionsSection:, a :TaskConnection: row reads `#<number> · <title>`, then `as <name>`, the instructions, `asleep` or when it sleeps, `<n> in`, `<n> waiting`, with Edit and Disconnect.
+  - The connect input also takes a bare id or `#<id>` once Productive is picked.
+  - An ended one is offered `Reconnect` only when it was disconnected.
