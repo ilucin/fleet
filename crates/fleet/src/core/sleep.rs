@@ -60,6 +60,64 @@ fn terminate(pid: i64) -> &'static str {
     "killed"
 }
 
+/// The process start (ms) from Claude's registry entry for `pid`.
+fn started_at(pid: i64) -> Option<i64> {
+    let path = discovery::claude_home()
+        .join("sessions")
+        .join(format!("{pid}.json"));
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    v["startedAt"].as_i64()
+}
+
+fn plural(n: usize, one: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {one}s")
+    }
+}
+
+/// Why `s` should stay awake although nobody talks to it (`fleet sleep --if-idle`, what every
+/// connection's idle sleep asks): it is not idle, it runs background agents or shells, or it
+/// waits on a wake-up it scheduled itself (`CronCreate`, `ScheduleWakeup` — they die with the
+/// process, see [`crate::core::wakeups`]). `None`: nothing waits on it.
+pub fn holds(s: &Session) -> Option<String> {
+    if s.status != "idle" {
+        return Some(format!("it is {}", s.status));
+    }
+    if let Some(b) = s.background.as_ref().filter(|b| !b.is_empty()) {
+        let mut parts = Vec::new();
+        let agents = b.agents.len() + b.waiting.len();
+        if agents > 0 {
+            parts.push(plural(agents, "background agent"));
+        }
+        if b.shells > 0 {
+            parts.push(plural(b.shells as usize, "background shell"));
+        }
+        return Some(format!("it runs {}", parts.join(" and ")));
+    }
+    if s.harness != crate::core::harness::Harness::Claude {
+        return None;
+    }
+    let sid = s.session_id.as_deref()?;
+    let path =
+        crate::core::context::locate_transcript(&discovery::claude_home(), s.cwd.as_deref(), sid)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let w = crate::core::wakeups::pending(&path, started_at(s.pid), now);
+    if w.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if !w.crons.is_empty() {
+        parts.push(plural(w.crons.len(), "scheduled task"));
+    }
+    if let Some(at) = w.wakeup_at {
+        let mins = ((at - now) / 60_000).max(1);
+        parts.push(format!("a wake-up in {mins} min"));
+    }
+    Some(format!("it waits on {}", parts.join(" and ")))
+}
+
 /// Put `s` to sleep: record it, end it, take its tmux window/session down, and move it into
 /// the dormant list.
 pub fn sleep(s: &Session) -> Result<Slept> {

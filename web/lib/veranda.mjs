@@ -1226,6 +1226,13 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
       await audit('sleep', l, { keep });
       log(`[veranda] ${l.id}: ${l.sessionName ?? l.session} asleep after ${keep} min idle`);
     } catch (err) {
+      // Something waits on it (busy, background work, a wake-up of its own): it counts as active.
+      if (err?.held) {
+        l.lastActive = now();
+        log(`[veranda] ${l.id}: ${l.sessionName ?? l.session} stays awake: ${err.held}`);
+        await save();
+        return;
+      }
       log(`[veranda] ${l.id}: sleep failed: ${err?.message ?? err}`);
     }
   }

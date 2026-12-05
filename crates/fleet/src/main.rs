@@ -249,9 +249,15 @@ enum Commands {
     Sleep {
         /// sessionId prefix, derived name, or pid
         target: String,
-        /// `{ host, sessionId, title, process, terminal, dormant: DormantView, dryRun }`
+        /// `{ host, sessionId, title, process, terminal, dormant: DormantView, dryRun }`; with
+        /// --if-idle and something waiting on it, `{ host, sessionId, title, held }`
         #[arg(long)]
         json: bool,
+        /// Only when nothing waits on it: it is idle, runs no background agents or shells, and
+        /// has no wake-up of its own pending (CronCreate, ScheduleWakeup). Otherwise it keeps
+        /// running and the answer says why (`held`) — what a connection's idle sleep uses
+        #[arg(long)]
+        if_idle: bool,
     },
 
     /// Rename a session: Claude's own /rename (the title), then its tmux session follows
@@ -2055,7 +2061,11 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
             node,
             depth,
         })?,
-        Commands::Sleep { target, json } => commands::sleep(&target, json)?,
+        Commands::Sleep {
+            target,
+            json,
+            if_idle,
+        } => commands::sleep(&target, json, if_idle)?,
         Commands::Snooze {
             target,
             for_,

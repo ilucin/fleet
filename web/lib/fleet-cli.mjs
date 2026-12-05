@@ -111,10 +111,11 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
    * Put one session to sleep: `fleet --local sleep <target> --json` — its agent ends, its tmux
    * window (or session) goes, and it stays in the dormant list until restored. Resolves
    * { sessionId, title, process, terminal, dormant: DormantView, … }; throws FleetCliError
-   * (`missing` when the binary predates `sleep`).
+   * (`missing` when the binary predates `sleep`). `ifIdle`: only when nothing waits on it — else it
+   * keeps running and the answer is { sessionId, title, held: why }.
    */
-  async function sleep({ target, timeoutMs: t = 30 * 1000 } = {}) {
-    const argv = ['--local', 'sleep', String(target), '--json'];
+  async function sleep({ target, ifIdle = false, timeoutMs: t = 30 * 1000 } = {}) {
+    const argv = ['--local', 'sleep', String(target), '--json', ...(ifIdle ? ['--if-idle'] : [])];
     let stdout;
     try {
       ({ stdout } = await run(bin, argv, { timeout: t, env: { ...process.env, NO_COLOR: '1' } }));

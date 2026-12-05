@@ -856,6 +856,13 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
       await save();
       log(`[github] ${l.id}: ${l.sessionName ?? l.session} asleep after ${keep} min idle`);
     } catch (err) {
+      // Something waits on it (busy, background work, a wake-up of its own): it counts as active.
+      if (err?.held) {
+        l.lastActive = now();
+        log(`[github] ${l.id}: ${l.sessionName ?? l.session} stays awake: ${err.held}`);
+        await save();
+        return;
+      }
       log(`[github] ${l.id}: sleep failed: ${err?.message ?? err}`);
     }
   }

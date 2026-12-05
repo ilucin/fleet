@@ -568,7 +568,7 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 | POST | `/api/hosts/:host/schedule/:id/cancel` | → `{ host, id, output }`: `fleet --local schedule cancel <id>` |
 | POST | `/api/hosts/:host/repos/sync` · `/repos/service` | `{ names? }` → `fleet --local repos sync --json` (409 while one runs); `{ install }` → `fleet --local repos install-service [--uninstall]` |
 | POST | `/api/hosts/:host/sessions/:id/snooze` | `{ until }` (epoch ms, in the future; the browser resolves "tomorrow 9:00" in its own time zone) or `{ clear: true }` → `fleet --local snooze <id> (--until <ms> \| --clear) --json` → `{ host, id, name, sessionId, title, cleared, snooze: { at, until } \| null }`; 400 bad `until`, 501 when the host's CLI has no `snooze` ([Snooze](cli.md#snooze)) |
-| POST | `/api/hosts/:host/sessions/:id/sleep` | `{}` → `fleet --local sleep <id> --json` (ends it, keeps it dormant), then closes its iTerm tab if it had one |
+| POST | `/api/hosts/:host/sessions/:id/sleep` | `{ ifIdle? }` → `fleet --local sleep <id> --json [--if-idle]` (ends it, keeps it dormant), then closes its iTerm tab if it had one. `ifIdle: true` and something waits on it (busy, background agents/shells, a `CronCreate` / `ScheduleWakeup` of its own): 409 `{ error, held, host, id, name }`, and it keeps running |
 | POST | `/api/hosts/:host/sessions/:id/kill` | `{}` → SIGTERM (then SIGKILL) Claude, then kill its tmux session (or just its window when the session has others) / close its iTerm tab |
 | GET | `/api/groups` | the Board view's groups: `{ enabled, host, intervalMinutes, running, updatedAt, lastRun, groups: [{ id, label, description, source, members: [{ host, id, dormant? }] }] }` (`dormant: true` only on a member that is dormant on its host; never set from stored groups, so the UI also cross-references `GET …/dormant`); served by the grouping host, proxied by every other server (`enabled: false` when nobody runs it) |
 | GET | `/api/inbox` | the [inbox](#inbox): `{ enabled, host, error?, updatedAt, brief: { text, at, model } \| null, settings: { scanMinutes, workHours, workDays, model, briefModel, briefMinutes, comms, language, scanRules, slackMinutes, slackModel, slackRules, defaultScanRules }, usage: { today, week, month: { scan, brief, total: { runs, input, output, cacheRead, cacheWrite, costUsd } }, runs: [{ kind, at, model, ok, costUsd, turns, durationMs, input, output, cacheRead, cacheWrite }] }, sources: { github?, productive?, sessions?, slack?, comms? : { at, ok, error, count, nextAt?, running? } }, items: [{ id, source, kind, section, title, ask, url, href, from, at, firstSeen, effort, meta }] }` — served by `inbox.host`, proxied by every other server (`enabled: false` when none is set, or with `error` when that host has no token for any source) |
@@ -1333,7 +1333,10 @@ for `restore.keepClosedDays` (7): past that, a takeover.
 
 Each bridge also puts an idle session to sleep itself (`web/lib/keep.mjs`): once it has been
 `idle` (not `busy`, not `waiting` on you) for its connection's `keep` with nothing waiting for it,
-it runs `fleet sleep` on its host. `keep` is the connection's own (`--keep`, Details → Connections,
+it runs `fleet sleep --if-idle` on its host (a peer's: `POST …/sleep { ifIdle: true }`). The host
+holds it awake while it runs background agents or shells or waits on a wake-up it scheduled itself
+(`CronCreate`, `ScheduleWakeup`: session-only, they would die with it — `core::wakeups`); a held
+sleep counts as activity, so the bridge tries again after another `keep`. `keep` is the connection's own (`--keep`, Details → Connections,
 `POST …/keep`), else `connections.keep` (default 60 min; `0` = never). Activity — a delivery, a
 reply, a busy session — starts the idle time over.
 

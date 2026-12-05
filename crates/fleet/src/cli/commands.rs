@@ -361,8 +361,22 @@ pub fn snooze(
 }
 
 /// `fleet sleep`: end a session but keep it dormant (see [`crate::core::sleep`]).
-pub fn sleep(target: &str, json: bool) -> Result<()> {
+pub fn sleep(target: &str, json: bool, if_idle: bool) -> Result<()> {
     let s = discovery::resolve(target).map_err(Error::Other)?;
+    if if_idle && let Some(held) = crate::core::sleep::holds(&s) {
+        if json {
+            let v = serde_json::json!({
+                "host": host_label(),
+                "sessionId": s.session_id,
+                "title": s.headline(),
+                "held": held,
+            });
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        } else {
+            println!("{} stays awake: {held}", s.headline().bold());
+        }
+        return Ok(());
+    }
     let r = crate::core::sleep::sleep(&s)?;
     if json {
         let mut v = serde_json::to_value(&r)?;

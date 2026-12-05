@@ -1423,3 +1423,30 @@ test('keep: an idle linked session sleeps after its keep (default: defaultKeep);
   await assert.rejects(fx.bridge.setKeep(link.id, '5m'), /keep must be/);
   await assert.rejects(fx.bridge.setKeep('sl-000000', '1h'), (e) => e.status === 404);
 });
+
+test('keep: a session its host holds awake (held: background work, a wake-up of its own) counts as active', async (t) => {
+  const tries = [];
+  let held = 'it waits on 1 scheduled task';
+  const fx = fixture(t, {
+    defaultKeep: () => 30,
+    sleepSession: async (id) => {
+      tries.push(id);
+      if (held) throw Object.assign(new Error(`stays awake: ${held}`), { held });
+    },
+  });
+  await fx.bridge.link({ session: SID, url: URL_, minutes: 'forever' });
+  await fx.bridge.tick(); // the intro goes in
+  fx.advance(31 * 60_000);
+  await fx.bridge.tick();
+  assert.equal(tries.length, 1);
+  assert.equal((await fx.bridge.list()).links[0].asleep, false, 'held: still awake');
+  // Held counts as activity: no new try before another keep has passed.
+  fx.advance(29 * 60_000);
+  await fx.bridge.tick();
+  assert.equal(tries.length, 1);
+  held = null;
+  fx.advance(2 * 60_000);
+  await fx.bridge.tick();
+  assert.equal(tries.length, 2);
+  assert.equal((await fx.bridge.list()).links[0].asleep, true);
+});

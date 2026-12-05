@@ -246,17 +246,30 @@ async function saveFileOnLinked(host, name, bytes) {
   if (r.status !== 200) throw new Error(r.body?.error ?? `HTTP ${r.status} from ${host}`);
   return r.body;
 }
-// Put a linked session to sleep, or resume one, on its host (every connection's `keep`).
+/** A sleep its host held back (`ifIdle`: the session is busy, runs background work or waits on a wake-up of its own). */
+class SleepHeld extends Error {
+  constructor(held) {
+    super(`stays awake: ${held}`);
+    this.held = held;
+  }
+}
+// Put a linked session to sleep on its host (every connection's `keep`) — only when nothing waits
+// on it: otherwise it throws SleepHeld (`held`), and the bridge counts the session as active.
 async function sleepLinked(sessionId, host) {
-  if (!host || host === config.self) return cli.sleep({ target: sessionId });
+  if (!host || host === config.self) {
+    const r = await cli.sleep({ target: sessionId, ifIdle: true });
+    if (r?.held) throw new SleepHeld(r.held);
+    return r;
+  }
   const peerUrl = config.peers[host];
   if (!peerUrl) throw new Error(`${host} is not a peer with a web url`);
   const r = await proxyToPeer(peerUrl, {
     method: 'POST',
     pathname: `/api/hosts/${encodeURIComponent(host)}/sessions/${encodeURIComponent(sessionId)}/sleep`,
-    body: JSON.stringify({}),
+    body: JSON.stringify({ ifIdle: true }),
     timeoutMs: 45000,
   });
+  if (r.status === 409 && r.body?.held) throw new SleepHeld(r.body.held);
   if (r.status !== 200) throw new Error(r.body?.error ?? `HTTP ${r.status} from ${host}`);
   return r.body;
 }

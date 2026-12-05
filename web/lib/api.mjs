@@ -487,10 +487,17 @@ export function createApi({
       }
       let report;
       try {
-        report = await cli.sleep({ target: session.session_id });
+        report = await cli.sleep({ target: session.session_id, ifIdle: body?.ifIdle === true });
       } catch (err) {
         if (err?.missing) throw new HttpError("this host's fleet CLI has no `sleep` command — update fleet there", 501);
         throw new HttpError(`sleep failed: ${err?.message ?? err}`, err?.timedOut ? 504 : 502);
+      }
+      // `ifIdle` and something waits on it (busy, background work, a wake-up of its own): it keeps running.
+      if (report?.held) {
+        return {
+          status: 409,
+          body: { error: `stays awake: ${report.held}`, held: report.held, host: config.self, id: session.session_id, name: session.name ?? null },
+        };
       }
       const terminal = session.backend === 'iterm' && killer?.closeTab ? await killer.closeTab(session) : report.terminal;
       refreshFleet();
