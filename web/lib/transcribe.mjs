@@ -27,6 +27,8 @@ const HINT_MAX = 400;
 // A take of a second or more under this many bytes holds no audio: the recorder wrote only its
 // header (the mic gave nothing). Opus at 48 kbit/s writes about 6 KB a second.
 export const MIN_AUDIO_BYTES = 1024;
+/** A recording kept after a failed transcription is deleted after this many days. */
+export const KEEP_FAILED_DAYS = 30;
 // A missing key is looked up again after this long (the user may add it to the Keychain).
 const MISS_TTL_MS = 60 * 1000;
 
@@ -167,7 +169,8 @@ export function createKeySource({ name = KEY_NAME, env = process.env, platform =
  *   getKey    async () => key | null (createKeySource)
  *   model     OpenAI transcription model
  *   fetch     injectable for tests
- *   keepDir   a recording that fails to transcribe is saved here, so a long dictation is not lost
+ *   keepDir   a recording that fails to transcribe is saved here, so a long dictation is not lost;
+ *             a saved one older than KEEP_FAILED_DAYS is deleted (at start and at each save)
  *   takesDir  with keepTakes > 0, every transcribed take (audio + a .json with its text) is saved
  *             here, the newest keepTakes kept: a corpus to compare transcription models on
  * @returns {{ enabled(), transcribe(req, hint, durationMs?): Promise<{ text, model }>, transcribeAudio(audio, type, prompt, durationMs?): Promise<{ text, model }> }}
@@ -219,12 +222,35 @@ export function createTranscriber({ getKey, getElevenKey = async () => null, pro
     try {
       await fs.mkdir(keepDir, { recursive: true });
       await fs.writeFile(file, audio);
+      await pruneFailed();
       return file;
     } catch (err) {
       log(`transcribe: could not keep the failed recording: ${err.message}`);
       return null;
     }
   }
+
+  /** Delete failed recordings older than KEEP_FAILED_DAYS (by mtime). Best effort. */
+  async function pruneFailed() {
+    if (!keepDir) return;
+    const cutoff = now().getTime() - KEEP_FAILED_DAYS * 24 * 3600 * 1000;
+    let names;
+    try {
+      names = await fs.readdir(keepDir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const file = path.join(keepDir, name);
+      try {
+        const st = await fs.stat(file);
+        if (st.isFile() && st.mtimeMs < cutoff) await fs.rm(file, { force: true });
+      } catch {
+        /* gone meanwhile */
+      }
+    }
+  }
+  void pruneFailed();
 
   /** Save a transcribed take for model comparisons (keepTakes), dropping the oldest beyond it; its .json path, or null. Best effort. */
   async function keepTake(audio, type, meta) {

@@ -129,6 +129,23 @@ test('a recording that fails to transcribe is kept in keepDir', async () => {
   assert.equal(fs.readFileSync(path.join(keepDir, '2026-10-30T08-30-00-000Z.webm'), 'utf8'), 'RIFFlong');
 });
 
+test('kept failed recordings older than 30 days are deleted when another is kept', async () => {
+  const keepDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-voice-')), 'failed');
+  fs.mkdirSync(keepDir);
+  const at = new Date('2026-10-30T08:30:00Z');
+  const day = 24 * 3600 * 1000;
+  const old = path.join(keepDir, 'old.webm');
+  const recent = path.join(keepDir, 'recent.webm');
+  fs.writeFileSync(old, 'x');
+  fs.writeFileSync(recent, 'y');
+  fs.utimesSync(old, new Date(at - 31 * day), new Date(at - 31 * day));
+  fs.utimesSync(recent, new Date(at - 29 * day), new Date(at - 29 * day));
+  const fail = async () => new Response('{}', { status: 500 });
+  const tr = createTranscriber({ getKey: async () => 'sk-test', fetch: fail, keepDir, now: () => at });
+  await assert.rejects(tr.transcribe(audioReq('RIFFlong'), ''));
+  assert.deepEqual(fs.readdirSync(keepDir).sort(), ['2026-10-30T08-30-00-000Z.webm', 'recent.webm']);
+});
+
 test('transcribe refuses without a key, non-audio, empty and oversized bodies', async () => {
   const noKey = createTranscriber({ getKey: async () => null, fetch: () => assert.fail('no call') });
   assert.equal(await noKey.enabled(), false);

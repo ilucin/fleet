@@ -131,6 +131,7 @@ exported_concepts:
 - A take whose transcription fails is saved on the :WebServer: as `~/.local/share/fleet/voice-failed/<time>.<ext>` before the error is answered.
   - `<time>` is the ISO time in UTC with `:` and `.` replaced by `-`.
   - When it is saved, ` (the recording is kept on the server)` is added to the error message.
+  - A file in that folder last changed more than 30 days ago is deleted when the :WebServer: starts and each time another take is saved.
 
 > spec: §dict.voice-config
 - :VoiceSettings: default to `provider` `openai`, no `language`, `keepTakes` 0 and `takesDir` `~/.local/share/fleet/voice-takes`.
