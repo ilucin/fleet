@@ -78,7 +78,7 @@ requires:
 > spec: §op.local-route
 - `GET /api/operator?local=1` answers this :WebServer:'s own :Operator:: `{ host, dir, session }`, `session` being its row of `fleet list`, or `null` when it is not running.
   - `POST /api/operator?local=1` finds the :Operator:, from a fresh list, or starts it, and answers `{ host, dir, session, started, tmuxSession }`.
-  - A start runs `claude` with `web.operator.model` in a new :TmuxSession: named `operator` in the :OperatorWorkspace:, with no prompt, whatever the host's load.
+  - A start runs `claude` with `web.operator.model` in a new :TmuxSession: named `operator` in the :OperatorWorkspace:, with no prompt, whatever the host's load, and never falls back to another :Harness: when Claude is at its usage limit.
   - A start answers `session: null` and `started: true`; a found :Operator: answers `started: false` and its :TmuxSession:.
   - A :TmuxSession: `operator` without an :Operator: in it answers 409 `tmux session "operator" already exists`.
   - On a :Host: with `spawn: false`, `POST` answers 403 with the no-spawn refusal of the config module.

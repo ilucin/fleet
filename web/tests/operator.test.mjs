@@ -81,7 +81,7 @@ test('operator: prepare writes the workspace, ensure starts it once, then finds 
   assert.deepEqual(await op.status(), { host: 'laptop', dir, session: null });
   const r = await op.ensure();
   assert.deepEqual(r, { host: 'laptop', dir, session: null, started: true, tmuxSession: OPERATOR_NAME });
-  assert.deepEqual(spawns, [{ name: OPERATOR_NAME, dir, prompt: '', nameGiven: true, model: 'claude-sonnet-5', harness: 'claude' }]);
+  assert.deepEqual(spawns, [{ name: OPERATOR_NAME, dir, prompt: '', nameGiven: true, model: 'claude-sonnet-5', harness: 'claude', force: true, noFallback: true }], 'Claude only: no usage fallback to another harness');
   assert.match(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), /Fleet operator/);
   assert.ok(JSON.parse(fs.readFileSync(path.join(dir, '.claude', 'settings.json'), 'utf8')).permissions.allow.includes('Bash(./api:*)'));
   assert.ok(fs.statSync(path.join(dir, 'api')).mode & 0o100, 'the api helper is executable');
