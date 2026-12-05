@@ -97,4 +97,4 @@ import:
 - The :FocusToggle: appears in three places, each showing the minutes left when on with a known end (rounded up, at least `1m`).
   - The desktop top bar: a moon button, filled while on, with `42m` beside it; its tooltip says `Focus on — 42m left on <host> (click to stop)`, `Focus on on <host> (click to stop)`, or `Focus mode on <host>: runs your focus command there`.
   - The phone's ⋯ menu: `Focus mode`, or `Focus on · 42m` while on.
-  - The command palette: `Stop focus mode (42m left)` while on with a known end, else `Start focus mode`, which still stops focus that is on.
+  - The command palette: `Start focus mode` while off; while on, `Stop focus mode (42m left)` with a known end, else `Stop focus mode`; its moon is filled while on.

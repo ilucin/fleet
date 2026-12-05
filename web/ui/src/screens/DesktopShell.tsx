@@ -43,7 +43,7 @@ import { NewSessionDialog } from '@/components/NewSessionDrawer'
 import { StatusDot } from '@/components/StatusDot'
 import { Kbd } from '@/components/ui/kbd'
 import { useFleet } from '@/hooks/useFleet'
-import { focusLeft, toggleFocus, useFocus } from '@/hooks/useFocus'
+import { focusPaletteLabel, toggleFocus, useFocus } from '@/hooks/useFocus'
 import { useBoardColumns, useGroups, useViewMode } from '@/hooks/useGroups'
 import { useNotesHosts, useNotesTree } from '@/hooks/useNotes'
 import { useNow } from '@/hooks/useNow'
@@ -573,12 +573,11 @@ export function DesktopShell() {
           : []),
         ...(focus.host
           ? (() => {
-              const remaining = focusLeft(focus, now)
               return [
                 {
                   id: 'focus',
-                  label: remaining ? `Stop focus mode (${remaining} left)` : 'Start focus mode',
-                  icon: <MoonIcon className={cn(remaining && 'fill-current')} />,
+                  label: focusPaletteLabel(focus, now),
+                  icon: <MoonIcon className={cn(focus.status?.active && 'fill-current')} />,
                   keywords: ['focus', 'do not disturb', 'dnd', 'distraction', 'quiet', 'deep work'],
                   run: () => void toggleFocus(focus),
                 },

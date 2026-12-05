@@ -61,6 +61,13 @@ export function focusLeft(focus: FocusState, now: number): string | null {
   return `${Math.max(1, Math.ceil((s.endsAt - now) / 60000))}m`
 }
 
+/** The command palette's label: what its action does (`status.active`, as the toggle flips it), the minutes left when known. */
+export function focusPaletteLabel(focus: FocusState, now: number): string {
+  if (!focus.status?.active) return 'Start focus mode'
+  const remaining = focusLeft(focus, now)
+  return remaining ? `Stop focus mode (${remaining} left)` : 'Stop focus mode'
+}
+
 /** Start or stop focus mode, with a toast either way. */
 export async function toggleFocus(focus: FocusState) {
   const on = !focus.status?.active
