@@ -20,7 +20,7 @@ import:
 
 - :SnoozeState: is the file that holds every :Snooze: of a :Host:: `$FLEET_SNOOZE_STATE`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/snooze.json`, shaped `{ "snoozes": [Snooze…] }`.
 
-- :LastPrompt: is the time of the :User:'s last prompt to a `claude` :Session:, read from its :Transcript:; a `codex` or `pi` :Session: has none. A mark set before it no longer stands.
+- :LastPrompt: is the time of the :User:'s last prompt to a :Session: (`claude`, `codex` or `pi`), read from its :Transcript: as its `prompted_at` (§disc.prompted-at). A mark set before it no longer stands.
 
 ***functional specs***
 
@@ -37,7 +37,7 @@ import:
   - The :DoneState: is written whole to a temporary file and renamed into place.
 
 > spec: §life.done-stands
-- A :DoneMark: stands while its :Session: is live and its :LastPrompt: is not after the mark's `at`.
+- A :DoneMark: stands while its :Session: is live and its :LastPrompt: is not after the mark's `at`, for every harness.
   - `fleet list --json`, and so every :Session: row of `GET /api/fleet`, carries `done: { at, note }` for a :Session: whose :DoneMark: stands, and `done: null` otherwise.
   - `fleet bots tick` removes every :DoneMark: that no longer stands.
 
@@ -80,7 +80,7 @@ import:
   - Clearing: `cleared` is whether there was one, and `snooze: null`.
 
 > spec: §life.snooze-stands
-- A :Snooze: stands while its :Session: is live and its :LastPrompt: is not after the snooze's `at`, also after `until` has passed.
+- A :Snooze: stands while its :Session: is live and its :LastPrompt: is not after the snooze's `at`, also after `until` has passed, for every harness.
   - `fleet list --json`, and so every :Session: row of `GET /api/fleet`, carries `snooze: { at, until }` while it stands, and `snooze: null` otherwise.
   - `fleet bots tick` removes every :Snooze: that no longer stands.
 

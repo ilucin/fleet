@@ -959,6 +959,10 @@ pub struct State {
     /// approval prompt on screen (Codex records none in the transcript). Only a hint: a
     /// command approved earlier for the session runs without one. See [`codex_screen_waits_for`].
     pub escalation_pending: bool,
+    /// When the session was last prompted (ms): the newest genuine user prompt in the transcript
+    /// (as [`prompts`] counts them), its `prompted_at` in `fleet list --json`. A new one ends a
+    /// done mark or a snooze.
+    pub prompted_at: Option<i64>,
 }
 
 /// The last `max` bytes of a file, starting at a line boundary.
@@ -986,11 +990,67 @@ pub fn state(h: Harness, path: &Path) -> State {
             ..Default::default()
         };
     };
-    match h {
+    let mut st = match h {
         Harness::Codex => codex_state(&text),
         Harness::Pi => pi_state(&text),
-        Harness::Claude => State::default(),
-    }
+        Harness::Claude => return State::default(),
+    };
+    st.prompted_at = last_prompt_at(h, &text).or_else(|| {
+        // A long turn can push its prompt out of the tail: look further back once.
+        let big = std::fs::metadata(path).is_ok_and(|m| m.len() > 512 * 1024);
+        big.then(|| tail(path, 8 * 1024 * 1024))
+            .flatten()
+            .and_then(|t| last_prompt_at(h, &t))
+    });
+    st
+}
+
+/// The timestamp (ms) of the newest genuine user prompt in `text` (transcript lines).
+fn last_prompt_at(h: Harness, text: &str) -> Option<i64> {
+    text.lines().rev().find_map(|line| {
+        if !line.contains("\"user\"") {
+            return None;
+        }
+        let v = serde_json::from_str::<Value>(line).ok()?;
+        prompt_text(h, &v)?;
+        match v.get("timestamp") {
+            Some(Value::String(t)) => chrono::DateTime::parse_from_rfc3339(t)
+                .ok()
+                .map(|t| t.timestamp_millis()),
+            _ => v
+                .get("message")
+                .and_then(|m| m.get("timestamp"))
+                .and_then(Value::as_i64),
+        }
+    })
+}
+
+/// A transcript line's text when it is a genuine user prompt (Codex wraps its own context in
+/// user messages too).
+fn prompt_text(h: Harness, v: &Value) -> Option<String> {
+    let msg = match h {
+        Harness::Codex => {
+            let p = v.get("payload")?;
+            if v.get("type").and_then(Value::as_str) != Some("response_item")
+                || p.get("type").and_then(Value::as_str) != Some("message")
+                || p.get("role").and_then(Value::as_str) != Some("user")
+            {
+                return None;
+            }
+            p
+        }
+        Harness::Pi => {
+            let m = v.get("message")?;
+            if m.get("role").and_then(Value::as_str) != Some("user") {
+                return None;
+            }
+            m
+        }
+        Harness::Claude => return None,
+    };
+    let text = content_text(msg.get("content"));
+    let t = text.trim();
+    (!t.is_empty() && !is_codex_context(t)).then(|| t.to_string())
 }
 
 fn codex_state(text: &str) -> State {
@@ -1353,39 +1413,16 @@ pub fn prompts(h: Harness, path: &Path, n: usize) -> Vec<String> {
         if !line.contains("\"user\"") {
             continue;
         }
+        if h == Harness::Claude {
+            return out;
+        }
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        let msg = match h {
-            Harness::Codex => {
-                let Some(p) = v.get("payload") else {
-                    continue;
-                };
-                if v.get("type").and_then(Value::as_str) != Some("response_item")
-                    || p.get("type").and_then(Value::as_str) != Some("message")
-                    || p.get("role").and_then(Value::as_str) != Some("user")
-                {
-                    continue;
-                }
-                p
-            }
-            Harness::Pi => {
-                let Some(m) = v.get("message") else {
-                    continue;
-                };
-                if m.get("role").and_then(Value::as_str) != Some("user") {
-                    continue;
-                }
-                m
-            }
-            Harness::Claude => return out,
-        };
-        let text = content_text(msg.get("content"));
-        let t = text.trim();
-        if t.is_empty() || is_codex_context(t) {
+        let Some(t) = prompt_text(h, &v) else {
             continue;
-        }
-        out.push(t.to_string());
+        };
+        out.push(t);
         if out.len() >= n {
             break;
         }
@@ -1828,6 +1865,45 @@ mod tests {
             first_prompt(Harness::Codex, &cf).as_deref(),
             Some("reply pong")
         );
+    }
+
+    #[test]
+    fn prompted_at_is_the_newest_genuine_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let cf = dir.path().join("c.jsonl");
+        std::fs::write(
+            &cf,
+            concat!(
+                r#"{"timestamp":"2026-10-11T19:50:54.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"first"}]}}"#,
+                "\n",
+                r#"{"timestamp":"2026-10-11T19:51:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"second"}]}}"#,
+                "\n",
+                r#"{"timestamp":"2026-10-11T19:52:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}"#,
+                "\n",
+                r#"{"timestamp":"2026-10-11T19:53:00.000Z","type":"event_msg","payload":{"type":"task_complete"}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            state(Harness::Codex, &cf).prompted_at,
+            Some(1_791_748_260_000)
+        );
+        let pf = dir.path().join("p.jsonl");
+        std::fs::write(
+            &pf,
+            concat!(
+                r#"{"type":"message","timestamp":"2026-10-11T19:50:44.044Z","message":{"role":"user","content":[{"type":"text","text":"fix it"}]}}"#,
+                "\n",
+                r#"{"type":"message","timestamp":"2026-10-11T19:51:44.044Z","message":{"role":"assistant","content":[],"stopReason":"stop"}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(state(Harness::Pi, &pf).prompted_at, Some(1_791_748_244_044));
+        let none = dir.path().join("n.jsonl");
+        std::fs::write(&none, "{\"type\":\"session\"}\n").unwrap();
+        assert_eq!(state(Harness::Pi, &none).prompted_at, None);
     }
 
     #[test]

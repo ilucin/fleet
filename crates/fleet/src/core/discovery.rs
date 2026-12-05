@@ -491,7 +491,7 @@ fn harness_session(
         status: state.status,
         waiting_for: state.waiting_for,
         updated_at: Some(t.map(|t| t.mtime_ms).unwrap_or(p.start_ms)),
-        prompted_at: None,
+        prompted_at: state.prompted_at,
         tty: Some(p.tty.clone()),
         backend,
         handle,

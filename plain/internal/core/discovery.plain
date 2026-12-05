@@ -112,11 +112,12 @@ exported_concepts:
   - `shells`: the number of running background shells.
 
 > spec: §disc.prompted-at
-- `prompted_at` of a Claude :Session: is the `timestamp` of the last main-thread `user` entry in its :Transcript: that a human typed, in ms.
+- `prompted_at` of a :Session: is, for Claude, the `timestamp` of the last main-thread `user` entry in its :Transcript: that a human typed, in ms.
   - An entry with `origin.kind` counts only when it is `human`.
   - An entry without `origin` counts unless it is a compact summary.
   - Meta entries, sidechain entries and tool results never count.
-  - `prompted_at` is `null` when there is no such entry, and always for Codex and pi.
+  - Codex and pi: the top-level `timestamp` of the last user message whose text does not start with `<` or `# AGENTS.md` (as §disc.first-prompt counts them), looked for in the last 512 KiB of the :Transcript:, then the last 8 MiB.
+  - `prompted_at` is `null` when there is no such entry.
 
 > spec: §disc.transcript-location
 - A Claude :Session:'s :Transcript: is `~/.claude/projects/<cwd with / and . as ->/<session id>.jsonl`.
@@ -153,7 +154,7 @@ exported_concepts:
   - `model` is the last model the transcript records, else the `--model` (Codex also `-m`) argument.
   - A Codex name is the `thread_name` for its id in `session_index.jsonl`, with `name_source` `codex`.
   - A pi name is the last `session_info` entry's `name`, with `name_source` `user`.
-  - `prompted_at` is `null`; `harness` is `codex` or `pi`.
+  - `prompted_at` is as §disc.prompted-at says; `harness` is `codex` or `pi`.
 
   ***acceptance tests***
   - A `codex` process in `~/Code/project` has no transcript yet.
