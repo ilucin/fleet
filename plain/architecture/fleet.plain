@@ -1,6 +1,6 @@
 ---
 description: Fleet's architecture fragment - the CLI, the web server and UI, their background loops, stores and the systems they call.
-boundaries: [crates/*, crates/fleet/src/*, web/*, "!web/tests", "!web/bin", scripts]
+boundaries: [crates/*, crates/fleet/src/*, web/*, "!web/tests", "!web/bin", "!web/node_modules", scripts, ios]
 ---
 
 > The repo's container (:Fleet:, a service with repo: fleet) is declared in the central landscape.
@@ -84,6 +84,11 @@ boundaries: [crates/*, crates/fleet/src/*, web/*, "!web/tests", "!web/bin", scri
   - code: crates/fleet-desktop
   - tech: Tauri 2
   - A macOS shell around the web UI that opens this machine's server or a fallback one.
+
+- :IosApp: is a component "iOS app".
+  - code: ios
+  - tech: SwiftUI
+  - A native iPhone client of one host's web server: session list, chat, voice and New session.
 
 - :WebServer: is a component "Web server".
   - code: web/server.mjs, web/lib
@@ -212,6 +217,12 @@ boundaries: [crates/*, crates/fleet/src/*, web/*, "!web/tests", "!web/bin", scri
   - via: HTTP, /api
   - contract: none
   - evidence: web/ui/src/api (the HTTP API, plain/internal/core)
+  - tags: nocontract
+
+- :IosApp: calls :WebApi: — the session list, chat, sends, spawns and voice, with the server's token
+  - via: HTTP, /api
+  - contract: none
+  - evidence: ios/Fleet (the HTTP API, plain/internal/clients/ios)
   - tags: nocontract
 
 - :Desktop: uses :WebUi: — the UI in a native window

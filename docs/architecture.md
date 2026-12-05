@@ -212,5 +212,10 @@ table with spec counts is in [plain/README.md](../plain/README.md).
 | Focus mode | `features/focus` |
 | VS Code in Fleet | `features/code` |
 | Desktop app (Fleet.app, Fin.app, Brain.app), `bundle.sh` | `clients/desktop` |
-
-Not specified yet: the iOS app ([ios/README.md](../ios/README.md)).
+| iOS app: setup, connection, routes it calls, build scripts | `clients/ios` |
+| iOS app: session list, chat, details sheet | `clients/ios-ui` |
+| iOS app: composer, voice, New session | `clients/ios-input` |
+| Web UI shell: routes, layouts, session list, top bar, palette, shortcuts, Settings | `core/web-shell` |
+| Web UI session screen | `core/web-session` |
+| `fleet watch` (TUI) | `core/tui` |
+| `fleet skill`, `scripts/deploy.sh`, dev script, feature guide, arch-viewer sync | `core/install` |

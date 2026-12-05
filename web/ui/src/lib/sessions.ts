@@ -147,7 +147,7 @@ export function isJobSession(s: Pick<Session, 'origin'>): boolean {
   return Boolean(s.origin?.job)
 }
 
-/** A session an app's embedded Fleet panel started (`embed`, docs/unspecified.md → Embed view). */
+/** A session an app's embedded Fleet panel started (`embed`, plain/internal/core/embed.plain). */
 export function isEmbedSession(s: Pick<Session, 'embed'>): boolean {
   return Boolean(s.embed)
 }
