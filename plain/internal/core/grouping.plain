@@ -1,0 +1,251 @@
+---
+description: "Smart grouping: `fleet group` sorts the live sessions into stable work-stream groups with a model, or by repository; the one host that runs it for the fleet, `/api/groups`, hand edits from the board, and the Board view of the web UI."
+key: group
+import:
+  - internal/fleet
+requires:
+  - internal/core/discovery
+---
+
+***definitions***
+
+- :WorkGroup: is one column of work on the Board: a group of :Session: items doing one stream of work.
+  - `id`: `g-` plus 8 hex characters for a model or board group, `repo-<slug>` for a repository group; it never changes.
+  - `label`, `description` (one line, or `null`), `createdAt`.
+  - `source`: `llm` (made by the model), `fallback` (made by repository) or `manual` (made on the Board).
+  - `locked`: named by the :User:.
+
+- :GroupMemberKey: identifies a :Session: in grouping: `<host>/<session id>`, else `<host>/<pid>`.
+
+- :GroupAssignment: is which :WorkGroup: a :Session: is in: its :GroupMemberKey:, `group`, `fingerprint`, `source` (`llm`, `fallback` or `manual`), `assignedAt` and the `name` it had then.
+
+- :GroupingState: is the file that keeps every :WorkGroup: and :GroupAssignment: of the fleet: `$FLEET_GROUPS_STATE`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/groups.json`, on the machine that runs grouping.
+  - `version` (1), `updatedAt`, `lastConsolidatedAt`, `dirty`, `groups`, `assignments` (keyed by :GroupMemberKey:), `lastRun`.
+
+- :GroupingFingerprint: is a hash of what a :Session: looks like to grouping: its `name`, its generated title, its cwd and the first 160 characters of its first prompt.
+
+- :GroupingPass: is one run of `fleet group` over the observed :Session: items, which updates the :GroupingState:.
+
+- :GroupingHost: is the one :Host: whose :WebServer: runs a :GroupingPass: on a schedule for the whole fleet and serves `/api/groups`.
+
+- :RepoGroup: is the :WorkGroup: a :Session: falls back to without the model: one per repository of its cwd.
+
+- :GroupReport: is the JSON `fleet group --json` prints, a :JsonContract:.
+
+- :Board: is the :WebUi: view that shows :Session: items as columns of :WorkGroup: items; it is chosen over the session list with the List / Board toggle.
+
+***functional specs***
+
+> spec: §group.config
+- `grouping.*` in the :Config: of the machine that runs `fleet group`.
+  - `enabled` (default `true`): `false` places every :Session: in its :RepoGroup: and calls no model.
+  - `model` (default `haiku`).
+  - `consolidateMinutes` (default 60; values below 1 mean 60): the least time between two consolidations.
+  - `host`: the :GroupingHost: (§group.host).
+
+> spec: §group.state-file
+- `fleet group` reads the :GroupingState: and writes it only with `--apply` or a hand edit, through a temporary file and a rename.
+  - A missing or unreadable file is an empty state.
+  - In :FixtureMode:, `--apply` writes only when `$FLEET_GROUPS_STATE` is set.
+
+> spec: §group.input
+- `fleet group` observes this machine's :Session: items by default.
+  - `-a` observes every configured :Host: over ssh, in parallel; no :Host: answering exits 4 with `no host answered`.
+  - `--input <file>` or `-` (stdin) reads a `fleet list --json` array or a `GET /api/fleet` body; `-a` cannot be combined with it.
+  - In a `GET /api/fleet` body, a :Host: with `ok: false` is not observed.
+  - `hosts` of the :GroupReport: says `ok` per observed :Host:, else why it did not answer.
+
+> spec: §group.dormant
+- A :Session: dormant on its :Host: after a reboot (session-recovery module) counts as present: it keeps its :GroupAssignment: and is never sent to the model.
+  - This machine's dormant ids come from its snapshot; another observed :Host:'s from `fleet -H <host> restore --json` (`dormant[].sessions[].sessionId`), in parallel with the session fetch.
+  - A :Host: whose dormant list cannot be read is treated as not observed; one whose `fleet` has no `restore` has none.
+  - Its member entry carries `dormant: true` in a pass's :GroupReport:; the field is absent otherwise and in `--cached`.
+
+> spec: §group.prune
+- A :GroupingPass: drops the :GroupAssignment: of a :Session: that is gone from an observed :Host:, or whose :WorkGroup: no longer exists.
+  - Assignments of a :Host: that was not observed are kept.
+
+> spec: §group.who-is-placed
+- A :GroupingPass: sends to the model only the :Session: items it has not placed yet.
+  - A `manual` :GroupAssignment: is kept, whatever changes.
+  - An assignment whose :GroupingFingerprint: is unchanged is kept.
+  - With the model allowed, a `fallback` assignment is placed again, unless its :WorkGroup: is `locked`.
+  - Everything else (new, renamed, retitled, moved, or a first prompt that arrived) is placed.
+  - With nothing to place and no consolidation due, no model is called.
+
+  ***acceptance tests***
+  - Thirty :Session: items are assigned, unchanged; one new :Session: starts. The next pass makes one model call for that :Session: and keeps the thirty.
+
+> spec: §group.classify
+- Placing sessions asks the model, through `claude -p --model <grouping.model>` as a title request does (discovery module), with a 90 s limit, to put each into an existing :WorkGroup: or a new one.
+  - The prompt lists the existing groups as `G<n>: "<label>" — <description> | e.g. <up to 4 member names>`, or `(none yet)`.
+  - It asks never to rename existing groups, and for new labels of 2 to 4 words in Title Case.
+  - Each :Session: is one line `S<n>: <display name> (name: <name>) | dir: <last two cwd segments> | host: <host> | asked: <first 160 characters of the first prompt>`.
+  - Sessions are sent in :GroupMemberKey: order; a prompt holds at most 12000 characters, and the rest go to the next call.
+  - One pass makes at most 4 model calls, consolidation included; what is left goes to its :RepoGroup:.
+
+> spec: §group.classify-answer
+- The answer is JSON `{ "assign": { "S1": "G1", "S2": "N1" }, "new": { "N1": { "label", "description" } } }`; prose and code fences around it are ignored.
+  - `assign` may also be an array of `{ s | session, g | group }`.
+  - A group reference is `G<n>`, or an existing label (case-insensitive); `N…` names a new group of `new`.
+  - A label is cut to 4 words and 32 characters, quotes and `*`, `#`, `` ` `` removed; more than 6 words is rejected.
+  - A description is one line of at most 120 characters.
+  - A new group with the label of an existing group is that group; a new group that nobody was put in is not made.
+  - A :Session: the answer leaves out goes to its :RepoGroup:.
+
+> spec: §group.model-failure
+- An unusable answer is tried once more; a failed call is not.
+  - When both fail, every :Session: of that batch goes to its :RepoGroup:, `lastRun.ok` is `false` and `lastRun.error` says why.
+  - Without the model (`grouping.enabled: false` or :FixtureMode:), unplaced sessions go to their :RepoGroup: with the note `model off (grouping.enabled = false or fixture) — grouped by repository`.
+  - A :Session: already in a :RepoGroup: with an unchanged :GroupingFingerprint: stays there.
+
+> spec: §group.repo-fallback
+- A :RepoGroup: is keyed by the repository of the cwd: its last path segment before a `.worktrees` or `worktrees` segment, or before `.claude/worktrees`, else the last segment.
+  - Its id is `repo-<slug of the repository, at most 40>`, its label the repository name, its description `Grouped by repository (model unavailable)`.
+  - A :Session: without a cwd goes to `repo-other`, labelled `Other`.
+
+  ***acceptance tests***
+  - Sessions in `~/Code/app`, `~/Code/app/.worktrees/fix-x` and `~/Code/app/.claude/worktrees/y` all go to `repo-app`, labelled `app`.
+
+> spec: §group.consolidate
+- A consolidation call may merge groups that are clearly one stream and rename a clearly wrong label.
+  - It runs when forced with `--consolidate`, or when assignments changed and `consolidateMinutes` have passed since the last one.
+  - It needs the model, no failed classification in the pass, a call left under the cap, and at least 2 `llm` groups.
+  - A new :GroupingState: is first due one interval after it was made.
+  - Its answer is `{ "merge": [{ "into", "from": [] }], "rename": { "G<n>": { "label", "description" } } }`.
+  - At most 2 merges and 2 renames apply; a merge keeps the id of `into`.
+  - A `locked` group, or one holding a `manual` assignment, is never merged away; a `locked` group is never renamed.
+  - A rename onto another group's label (case-insensitive) is skipped.
+
+> spec: §group.empty-groups
+- A :WorkGroup: with no :GroupAssignment: is dropped, unless its source is `manual`.
+
+> spec: §group.run-summary
+- Every pass records `lastRun`: `{ at, ms, mode, ok, modelCalls, classified, kept, pruned, created, merged, renamed, note?, error? }`.
+  - `mode`: `dry-run` under `-n`; `full` for `--refresh` with model calls; `consolidate` when a consolidation applied.
+  - Else `incremental` when the model placed sessions, `fallback` when only :RepoGroup: items placed them, `noop` otherwise.
+
+> spec: §group.flags
+- `fleet group` runs a :GroupingPass: and prints the result; nothing is saved without `--apply`.
+  - `--refresh` forgets every group and assignment first.
+  - `-n` builds the prompts and calls no model, noting `dry run: <n> session(s) to classify, would make <m> model call(s) (<c> prompt chars)`; it never saves.
+  - `--cached` prints the stored groups without discovery or a model call; it cannot be combined with `--apply`, `--refresh`, `--consolidate`, `-a` or `--input`.
+
+> spec: §group.output
+- `fleet group` without `--json` prints each :WorkGroup: as `<label> (<n>)`, with ` (by repository)` for a `fallback` group, its description, and one line per member: host and name.
+  - Then `Ungrouped (<n>)` and its members, when there are any; `no groups` when there is nothing.
+  - Then `<mode>: <c> classified, <k> kept, <m> model call(s), <ms>ms`, plus `, <x> merged, <y> renamed` when any, and the note.
+  - Then `saved to <path>`, `not saved — --apply writes <path>`, or for `--cached` and edits `state: <path>`.
+  - A :Host: that did not answer is named on stderr as `fleet: <host>: <why>`.
+
+> spec: §group.json
+- `fleet group --json` prints the :GroupReport: `{ version, applied, updatedAt, lastRun, groups, ungrouped, hosts }`.
+  - `version`: 1; `applied`: whether the state was saved; `updatedAt`: ms since the epoch or `null`.
+  - `groups`: `[{ id, label, description, source, members: [{ host, id, name?, dormant? }] }]`.
+  - Groups are ordered by member count, largest first, then by label; members by name, then id.
+  - A member's `name` is its current display name, else the name stored with its assignment.
+  - `ungrouped`: live :Session: items with no assignment, as `{ host, id, name }`.
+  - `hosts`: `{ <host>: "ok" | <why> }`; empty for `--cached` and edits.
+
+> spec: §group.edit-rename
+- `fleet group --rename <group id> --label <l>` sets the label and locks the :WorkGroup:: no consolidation renames it or merges it away.
+  - A label is one line with whitespace collapsed, cut to 48 characters; a blank one fails with `the label is empty`.
+  - A label another group has (case-insensitive) fails with `another group is already called "<label>"`.
+  - An unknown id fails with `no group <id>`.
+  - A renamed `fallback` group becomes `manual` and loses its description.
+
+> spec: §group.edit-move
+- `fleet group --move <host/id> --to <group id>` puts the :Session: in that :WorkGroup: as a `manual` :GroupAssignment: that passes never change.
+  - `--label <l>` instead of `--to` moves it to the :WorkGroup: with that label (case-insensitive), else to a new `manual`, `locked` one.
+  - A key without `/` fails with `--move wants host/sessionId, got "<key>"`.
+  - The group it left is dropped when empty, unless `manual`.
+
+> spec: §group.edit-create-delete
+- `fleet group --create --label <l>` makes an empty `manual`, `locked` :WorkGroup:; a taken label fails with `a group is already called "<label>"`.
+  - `fleet group --delete <group id>` removes an empty :WorkGroup:.
+  - One with sessions fails with `the group still has <n> session(s) — move them out first`.
+
+> spec: §group.edit-common
+- A hand edit changes only the :GroupingState:: no discovery and no model call; it then prints like `--cached`.
+  - With `-n` it prints `dry run: nothing saved` on stderr and saves nothing.
+  - A hand edit cannot be combined with `--apply`, `--refresh`, `--consolidate`, `-a`, `--input` or `--cached`.
+
+> spec: §group.host
+- The :GroupingHost: is the :WebServer: with `web.grouping.enabled` `true` whose name is `grouping.host`, or any such server when `grouping.host` is unset.
+  - `web.grouping.enabled` defaults to `false`; `$FLEET_WEB_GROUPING` `0`, `false`, `off` or `no` turns it off, any other non-empty value on.
+  - `web.grouping.intervalMinutes`: default 10, at least 1.
+
+> spec: §group.schedule
+- The :GroupingHost: runs `fleet group --input - --apply --json` with its merged `GET /api/fleet` body on stdin.
+  - First 20 s after start, then every `web.grouping.intervalMinutes`.
+  - Every 60 s it checks the warm fleet snapshot; when a live :Session: is in no group and the last run was at least 2 minutes ago, it runs at once.
+  - One pass runs at a time; a hand edit waits for a running pass, and a pass waits for a running edit.
+  - At start it serves the stored groups (`fleet group --cached --json`) until the first pass.
+
+> spec: §group.api-get
+- `GET /api/groups` answers `{ enabled, host, intervalMinutes, running, updatedAt, lastRun, groups }`.
+  - On the :GroupingHost:, `enabled: true`, `host` its name, `groups` as in the :GroupReport: (members `{ host, id, dormant? }`).
+  - `lastRun` adds `reason`: `scheduled`, `changes`, `manual` or `stored`.
+  - Elsewhere the request is proxied to the :GroupingHost:; with `?local=1` it never is.
+  - With no :GroupingHost: found, it answers 200 `{ enabled: false, host: null, intervalMinutes: null, running: false, updatedAt: null, lastRun: null, groups: [] }`.
+  - A `grouping.host` that is not a :Peer: with a web URL adds `error: grouping.host "<host>" is not a peer with a web URL`.
+  - A :GroupingHost: that fails to answer gives the disabled body with its `host` and `error`.
+
+> spec: §group.find-host
+- Without `grouping.host`, a :WebServer: finds the :GroupingHost: by asking each :Peer:'s `GET /api/groups` (3 s each) for `enabled: true`, and keeps the answer 5 minutes.
+  - A failed proxy forgets it.
+
+> spec: §group.api-run
+- `POST /api/groups/run` runs a pass now on the :GroupingHost: and answers its `GET /api/groups` body, with 502 when `lastRun.ok` is `false`.
+  - A proxied run waits up to 6 minutes.
+  - With no :GroupingHost: it answers 501 `smart grouping is not enabled on this fleet (web.grouping.enabled)`.
+
+> spec: §group.api-edit
+- `POST /api/groups/edit` runs a hand edit on the :GroupingHost: and answers its `GET /api/groups` body.
+  - Bodies: `{ op: "rename", id, label }`, `{ op: "move", host, session, to }`, `{ op: "move", host, session, label }`, `{ op: "create", label }`, `{ op: "delete", id }`.
+  - A label must be 1 to 200 characters after trimming: `label must be 1-200 characters`.
+  - A group id must match `^[A-Za-z0-9._:-]{1,120}$` (`invalid group id`, `invalid target group id`); `host` and `session` must be valid (`invalid host`, `invalid session`).
+  - Another `op` answers 400 `op must be "rename", "move", "create" or "delete"`.
+  - A refused edit answers 409 `group edit failed: <why>`; another failure 502, a timeout 504.
+  - With no :GroupingHost: it answers 501 as `POST /api/groups/run` does.
+
+> spec: §group.health
+- `GET /api/health` carries `grouping: { enabled, host, lastRun }`: `host` is this server's name when it is the :GroupingHost:, else `grouping.host` or `null`.
+
+> spec: §group.board-columns
+- The :Board: puts every shown :Session: in exactly one column: the first :WorkGroup: whose members include its :GroupMemberKey:.
+  - :Session: items no group claims go to an `Ungrouped` column (`Not grouped yet`), always last.
+  - Group members that are not live are left out, except dormant ones, shown as dimmed cards with Resume after the live cards.
+  - A column with nothing to show is dropped, except a `manual` group with no members.
+  - Inside a column, `waiting` :Session: items come first, then the most recently active.
+  - The search, status and host filters of the session list apply to the cards.
+  - Session stacks become their own columns first (stacks module).
+
+> spec: §group.board-fallback
+- When `/api/groups` is not enabled, fails, or answers 404 or 501, the :Board: groups the shown :Session: items by repository in the browser, with the same worktree rule as §group.repo-fallback.
+  - Group edits are then not offered.
+
+> spec: §group.board-order
+- New columns are placed with waiting sessions first, then busy ones, then larger, then by label; after that a column keeps its place, remembered per browser in `fleet.boardOrder`.
+  - Dragging a column's header moves it in that order.
+  - The order remembers at most 100 column ids, dropping absent ones first.
+  - `Ungrouped` stays last.
+
+> spec: §group.board-edits
+- On the :Board:, hand edits go to `POST /api/groups/edit` and show at once; a failure shows a toast and reloads the groups.
+  - Dragging a card onto another column moves that :Session: there.
+  - Dragging a card onto `New group` asks for a name and moves it into a new group of that name.
+  - Clicking a column's name renames it (Enter or clicking away saves, Esc cancels); a stack column renames the stack.
+  - `+ New group` makes an empty column; an empty column offers `Delete group`.
+  - `Ungrouped` takes no drops.
+
+  ***acceptance tests***
+  - The :User: drags card `fix-login` from `Fleet Board` to `Login Work`. The card moves at once; `/api/groups` then lists it under `Login Work` as a `manual` member, and later passes keep it there.
+
+> spec: §group.board-status
+- The :Board: shows the last run: `grouped <age> ago · <n> model call(s)`, `· fallback` for a fallback run, `grouping failed <age> ago`, `grouping…`, `not grouped yet`, or `fallback: by repo` without grouping.
+  - `Regroup now` runs `POST /api/groups/run` and toasts `No changes · <n> groups`, `Grouped <c> sessions into <n> groups · <m> model calls`, or `Grouping failed: <error>`.
+  - The :Board: reads `/api/groups` every 30 s while shown, every 4 s while a pass runs.
+
+> spec: §group.board-mobile
+- On a phone the :Board: is a list of collapsible sections, one per column; the collapsed ones are remembered in `fleet.groupsCollapsed`.
