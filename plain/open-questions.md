@@ -8,9 +8,7 @@ Written 2026-12-05, against `main` at the time the specs were written.
 
 - §config.cli-reads-leniently — "a present but invalid file is an error" (docs/architecture.md, Config → Rules) vs the CLI: it never refuses; an invalid file degrades to defaults and the reason is shown only by `config show` / `doctor` (crates/fleet/src/core/config.rs:562-596). Also: one wrongly typed key in a typed section (e.g. `"web": { "port": "x" }`) makes the CLI drop the *whole* typed view (every host, self, defaultHost), not just that key (config.rs:590-593). Intended? The web server, by contrast, refuses to start (web/server.mjs:78-83, exit 2).
 - §config.show-resolved — `fleet config show --resolved` reports `web.bind` `"0.0.0.0"` when the config has none (crates/fleet/src/cli/config_cmd.rs:52), but the web server binds `127.0.0.1` when there is no config file at all (web/lib/config.mjs:657-660). With no file, `--resolved` reports a bind the server does not use. Spec states the code.
-- §config.doctor — docs/cli.md (Hosts table) says `fleet doctor` reports "dispatch mode and why"; the code prints `self`, default host and the mux state (crates/fleet/src/cli/hosts.rs:283-295). Docs stale?
 - §config.doctor — a missing `claude` prints a ✘ line but is not counted as a problem (hosts.rs:216-222), so `doctor` can exit 0 with a ✘. Intended?
-- §config.set-restart-note — the note lists the top-level key `peers` (crates/fleet/src/cli/config_cmd.rs:139), which neither the CLI nor the web server reads any more (peers come from `hosts.<name>.web`). Leftover?
 - §config.spawn-off — the CLI refusal ends with `— start it on another host with -H <host>` (config.rs:433), the web 403 has no such hint (web/lib/config.mjs:305). Two wordings of one refusal: intended?
 
 ## `internal/core/hosts` (hosts)
@@ -25,14 +23,12 @@ Written 2026-12-05, against `main` at the time the specs were written.
 - §access.sandbox — docs/architecture.md (Web server, and the `web.files.roots` row: "the sandbox stays `$HOME` + cwd") say files are served only from `$HOME` and the session's cwd. The code also allows Claude Code's per-user temp dir `/tmp/claude-<uid>` when it is owned by the user and not group/other-writable (web/lib/files.mjs:6-8, 99-114, 198-206; test web/tests/files.test.mjs:119). Spec states the code; docs need the third root?
 - §access.fail-closed — the 503 text is always "the token is not readable from the Keychain (missing, or the Keychain is locked)" (web/lib/auth.mjs:186), also when the token comes from `web.auth.tokenFile` (a missing or too-open file). Should the message name the file when one is configured?
 - §access.secrets — a token, once read, is cached for the life of the process (web/lib/auth.mjs:39-41, 74-75), so replacing it in the Keychain or the file takes effect only after a restart. docs/architecture.md says "a new token signs every browser out" without mentioning the restart. Intended?
-- §access.guard-host — web/lib/guard.mjs's header comment still says "The server has no auth of its own" (guard.mjs:1-2), which `web.auth` has since changed. Comment only; no behaviour question.
 
 ## `internal/core/discovery` (disc)
 
 - `§disc.harness-transcripts` (Codex time window): code reads Codex transcripts written since **60 s before** the oldest Codex process started, plus files named with an id from a `codex resume <id>` command line (`crates/fleet/src/core/harness.rs` `transcripts`, `since = … - 60_000`). `docs/architecture.md` §Other harnesses says "only files written to since the oldest process started". Spec states the code.
 - `§disc.codex-status` (`request_user_input`): code makes a Codex session `waiting` on `request_user_input` with `waiting_for` `request user input` (`harness.rs` `codex_state`, `t.ends_with("approval_request") || t == "request_user_input"`). Not in docs (architecture.md lists only `*_approval_request`). Spec states the code; is this a documented value of `waiting_for`?
 - `§disc.list-json` (undocumented fields): `fleet list --json` rows also carry `gh_identity`, `done`, `snooze` and `fallback` (the last only when set: `skip_serializing_if`) — `crates/fleet/src/core/discovery.rs` `struct Session`. The `fleet list --json` table in `docs/architecture.md` lists none of them, and `background.waiting` is only in the prose. Spec lists them; should the docs table grow, and is `fallback` being absent (not `null`) intended for a JSON contract?
-- `§disc.autoname-pass` (log/comment vs behaviour): the periodic pass runs `fleet name --all --settled --adopt-tmux` (`web/lib/fleet-cli.mjs` `nameAll`), but the server's start log says `autoname every Nm (fleet name --all --apply)` (`web/server.mjs:736`) and `web/lib/config.mjs:755,765` comments say it "types /rename into sessions". Spec states the command actually run.
 - `§disc.autoname-route` (manual run while disabled): `POST /api/hosts/<host>/autoname` runs a pass even when `web.autoName.enabled` is false, because `autoNamer` is always created (`web/server.mjs:108`); only the timer is gated. Intended?
 
 ## `internal/core/session-control` (ctl)
@@ -43,12 +39,10 @@ Written 2026-12-05, against `main` at the time the specs were written.
 
 ## `internal/core/tmux` (tmux)
 
-- `§tmux.matching`: code tiers are exact (case-sensitive) > exact ignoring case > prefix > substring (`crates/fleet/src/core/tmux.rs` `match_tier`); `docs/cli.md` says "exact > prefix > substring (case-insensitive)". Same outcome except a case-sensitive exact match beats a case-folded one; spec states the code.
 
 ## `internal/core/spawn` (spawn)
 
 - §spawn.web-models / §spawn.harness-list — three different Claude model lists. Code: the web default `DEFAULT_MODELS` is Default, Fable 5.1, Opus 5.5, Sonnet 5 (`claude-sonnet-5`), no Haiku (web/lib/config.mjs:140); the CLI's `claude_models()` is Default, Fable 5.1, Opus 5.5, Sonnet 5.5 (`claude-sonnet-5-5`), Haiku 5.5 (`claude-haiku-5-5`) (crates/fleet/src/core/harness.rs:227). Docs: `web.models` default "Default, Fable 5.1, Opus 5.5, Sonnet 5, Haiku 4.5" (docs/architecture.md, Config table). Which list is intended, and should the two code lists agree?
-- §spawn.refuse-no-spawn — the CLI's refusal is `<host> does not run agent sessions (config spawn: false) — start it on another host with -H <host>` (crates/fleet/src/core/config.rs:433); docs/cli.md ("Claude sessions", last paragraph) and the web give the message without the ` — start it …` tail. Spec states "starts with"; confirm the tail is intended.
 - §spawn.web-request — the web caps a first prompt at 8000 characters (web/lib/spawn.mjs `validateSpawnRequest`); the CLI has no cap and the docs mention none (only `--slack`'s 4000). Intended difference?
 - §spawn.web-default-name / §spawn.cli-tmux-placement — an unnamed web spawn's tmux session is `fw-<HHMMSS>` (web/lib/spawn.mjs `defaultName`), while an unnamed CLI spawn takes the directory's basename, uniquified (crates/fleet/src/core/backend.rs `plan_tmux_target`). docs/architecture.md (`POST …/spawn`) does not say which name a web spawn gets. Keep the difference?
 - §spawn.web-tmux-session — the web refuses an existing tmux session name with 409, also for its own generated `fw-<HHMMSS>` (two spawns in the same second collide); the CLI uniquifies a derived name. Intended?
@@ -61,18 +55,15 @@ Written 2026-12-05, against `main` at the time the specs were written.
 ## `internal/core/recovery` (recov)
 
 - §recov.list-json — docs/architecture.md (JSON contracts → `fleet restore --json`) gives the list shape as `{ host, bootId, dormant: [DormantView…] }`; the code always adds `closed: [ClosedView…]` (crates/fleet/src/cli/restore.rs `list_json`), as docs/cli.md says. Docs section looks stale; confirm `closed` is part of the contract.
-- §recov.closed-list — docs say a closed tmux session is kept "only when it had a Claude pane"; the code keeps one with any agent pane, Codex and pi included (`TmuxSnap::claudes` covers every harness, crates/fleet/src/core/snapshot.rs `add_tmux`). Spec says "agent pane"; confirm.
 - §recov.on-boot — `restore.onBoot` runs `restore --all` when the dormant list is non-empty, counting slept entries too (web/lib/dormant.mjs `restoreOnBoot`); with only slept entries it runs a `--all` that restores nothing and logs "restoring N dormant sessions". Harmless, but intended?
 
 ## `internal/core/briefs` (brief)
 
-- §brief.cli-regenerate: the code reaches this host's web server at `web.bind` first when it names one address (not `0.0.0.0` / `::`), then `hosts.<self>.web`, then `http://127.0.0.1:<web.port>` (crates/fleet/src/cli/brief.rs `local_web_base` / `web_base`, ~L455-490). docs/cli.md (Briefs table, `--regenerate`) says only "`hosts.<self>.web`, else `http://127.0.0.1:<web.port>`". Spec follows the code; docs need the `web.bind` rung?
 - §brief.title: docs/architecture.md (Session titles) says the name cache "merges on write (newer `generated_at` wins)". The web server's writer (web/lib/titles.mjs `createTitleStore().write`, ~L75-95) re-reads the file and overwrites the session's entry unconditionally (no `generated_at` comparison); only the CLI's NameCache merges by `generated_at`. Spec states what titles.mjs does (keeps other entries, prunes > 30 days). Intended?
 - §brief.model-call: the brief call drops `--no-session-persistence` once and for the rest of the process when `claude` rejects it (web/lib/briefs.mjs `createClaudeAsk`, ~L85-100); the docs mention the flag but not the retry. Spec states the retry; confirm it is part of the contract a port must keep.
 
 ## `internal/core/stacks` (stack)
 
-- §stack.implicit-sync: docs/cli.md (`fleet stack sync` row) says the sync "also runs implicitly (without input) in `list`, `show` and after `spawn` / `add` / `remove`". The code runs it first in `list`, `show`, `new`, `ensure`, `add`, `remove`, `lead`, `rename`, `edit` (local) and `spawn`, and not in `set` or `rm` (crates/fleet/src/cli/stack.rs: each `Ctx::new()?; c.sync()?;`). Spec follows the code.
 - §stack.generation: docs/architecture.md says the creation call is "`core::naming::ask_claude` (`-p --model <m> --strict-mcp-config`, tools disallowed …)". Unlike the brief call, it has no `--no-session-persistence` (crates/fleet/src/core/naming.rs `ask_claude` ~L455-468), so every stack creation leaves a transcript of the generation call. Intended?
 - §stack.spawn-on: docs/cli.md says the remote sibling is started with "`fleet --local spawn` there over ssh"; the code builds `spawn --dir <dir> [--name …] [--model …] [--harness …] [--backend …] [--tmux-session …] [--window] -- <text>` through `hosts::remote_fleet_command` (crates/fleet/src/cli/stack.rs `spawn_on` ~L1600-1640), which adds the remote prefix. Spec says "`fleet spawn --dir <dir> … -- <text>` there"; fine as long as the prefix is the hosts module's.
 - §stack.route-put: the web PUT caps `markdown` at 65536 bytes with 400 `markdown too long (max 65536 bytes)` (web/lib/stacks.mjs `validateStackEdit`), while the CLI refuses over 64 kB with `StackBrief too long (max 64 kB)` (core/stack.rs `human_edit`), exit 1 → HTTP 400 via `stackHttpError`. Same limit, two messages; docs say "At most 64 kB". No action unless one message should win.
@@ -98,7 +89,6 @@ Written 2026-12-05, against `main` at the time the specs were written.
 - §bots.web-actions: `POST …/jobs/:name/retention` accepts `^(never|\d+(\.\d+)?[mhd]?)$` (web/lib/jobs.mjs:105), so `1.5h` passes the web check, but the CLI's span parser rejects decimals (crates/fleet/src/core/tmux.rs:419 `parse_span`), so the request ends as a 502 with the CLI's error instead of a 400. Should the web regex drop decimals? Spec states the code.
 - §bots.run: the busy check runs before the GitHub refusal (crates/fleet/src/cli/jobs.rs:767-795), so `fleet bots run <github-bot>` while one of its sessions works says `still working … pass --force`, and the web answers 409 `busy: true`; with `--force` it then refuses anyway. Should a GitHub bot be refused first? Spec lists both messages without ordering.
 - §bots.config: docs/architecture.md:212 (config row `bots`) lists `{ schedule | on, dir, prompt | promptFile, command, harness, model, ghIdentity, enabled, keep, sessionName }` and omits `pull` and `closeDone`, which the code reads (crates/fleet/src/core/jobs.rs `job_from_value`) and docs/cli.md documents. Doc gap.
-- §bots.resident: crates/fleet/src/core/jobs.rs (module comment) and cli/jobs.rs name the Slack side `fleet slack link` / "link", while docs/cli.md → Resident bots and the CLI users see `fleet slack connect` / "connection". The spec uses "connect"; check which name the slack-connections module uses.
 - §bots.retention: on a tick where a scheduled slot is `skipped` (a session still busy), the loop `continue`s before `cleanup`, so that bot's due sessions are not closed on that tick (crates/fleet/src/cli/jobs.rs:938-940). Harmless (next tick closes them) but asymmetric; spec does not mention it.
 
 ## `internal/core/repos` (repos)
@@ -123,15 +113,12 @@ Written 2026-12-05, against `main` at the time the specs were written.
 
 ## `internal/core/web-api` (api)
 
-- §api.route-ownership / access — web/README.md (first paragraph) says the server has "no auth (keep it on a private network …)", while the code has optional token auth (`web.auth`, web/lib/auth.mjs; docs/architecture.md config table). README outdated?
 - §api.static — a path outside `/api/` that is not a file answers 404 JSON `not found` (web/lib/app.mjs `serveStatic`); there is no SPA fallback to `index.html`. Fine today because the UI routes by hash (`#/usage`), but a port that adds history routing would need it. Confirm hash routing is the contract.
 
 ## `internal/core/prs` (prs)
 
-- §prs.checkout-new (fork branch): docs/cli.md (`fleet pr checkout`) says "Existing branches are never reset or moved", but a fork PR's fetch is `git fetch --quiet origin +pull/<n>/head:refs/heads/pr-<n>` (forced), which moves an existing local `pr-<n>` that no worktree has checked out (crates/fleet/src/core/prs.rs:1612-1619). The spec states the forced fetch. Is moving `pr-<n>` intended (the comment says "it is ours")?
 - §prs.dismissed-hidden: docs say a dismissed PR is hidden "until it gets new commits (its head moves)". A PR dismissed while not in the cache gets `head: null` and stays hidden until the 180-day mark expires, whatever its head does (prs.rs:1226-1233, 1236-1249). Spec states the code.
 - §prs.web-spawn: `POST …/prs/spawn` starts in the deepest spawn dir holding the worktree, else in the worktree itself, with no allow-list check (web/lib/api.mjs:2789, prSessionDir 2817-2824), while `/spawn` and `tasks/spawn` require a dir inside the spawn dirs. A `prs.worktrees` outside every spawn dir therefore spawns outside the allow-list. Intended? Spec states the code.
-- §prs.column-flag: `fleet prs --help` lists "waiting-on-me, review-mine, ready-to-merge-mine, draft-mine, waiting-on-author" (crates/fleet/src/main.rs:637) and omits `unseen-mentions`, which the code accepts (prs.rs Column::parse). Doc-only gap.
 - §prs.web-actions: the web route accepts only `owner/repo#n` (web/lib/api.mjs:157 PR_REF_RE), while the CLI also takes `repo#n` and URLs. Spec states each surface as it is.
 
 ## `internal/core/github-identities` (ghid)
@@ -150,14 +137,11 @@ Written 2026-12-05, against `main` at the time the specs were written.
 - §slack.ui-connect: docs/architecture.md → Connections in the web UI says GitHub and Productive are offered "only for sessions on their bridge's host"; web/ui/src/components/ConnectionsSection.tsx (`available`) offers them whenever the bridge is enabled, and the bridges reach sessions on any host. Doc stale? Spec states the code.
 - §slack.spawn-cli: `fleet spawn --slack` (and resident bots) require this host to be `slack.host` (crates/fleet/src/cli/slack.rs `check_linkable`), while the web `POST /api/hosts/:host/spawn` with `slack` accepts any host whose bridge (`slack.bridges[host]` or `slack.host`) is reachable (web/lib/api.mjs `spawnSlackRequest`). The CLI refuses spawns the web allows. Intended?
 - §slack.deliver: docs/architecture.md → Slack connections says messages go "as one prompt under 8000 chars"; the code caps prompts at 7500 (web/lib/slack.mjs `MAX_PROMPT`, the send cap being 8000). Spec says 7500.
-- §slack.cli-transport: the unreachable-server message says "Slack and GitHub connections run in it" and the curl error names only `fleet slack` and `fleet github`, though `fleet productive` uses the same transport (crates/fleet/src/cli/slack.rs `request_within`). Cosmetic.
 
 ## `internal/core/github-connections` (ghc)
 
 - §ghc.wake: docs/architecture.md (GitHub connections; Connections: sleep and wake) say a new session takes over "after two failed tries". web/lib/github.mjs `wake()` has no early return after a failed restore: when neither `fleet restore <id>` nor `--closed <id>` brings it back, it falls through to `startSession({ takeOver })` in the same try, so the takeover comes after the first failed try. Slack waits for 2 counted failures (web/lib/slack.mjs `wake`). Spec states the code.
 - §ghc.wake / §ghc.takeover: a connection whose session runs on another host gets restore tries only while `wakeTries <= 2`; after that `wake()` neither restores nor takes over (`if (!spawn || (l.host && l.host !== self)) return`), so it stays asleep for good while events pile up (web/lib/github.mjs `wake`). Intended?
-- §ghc.spawn-config: docs/cli.md → GitHub connections says `github.spawn.keep` defaults to `1d`; web/lib/config.mjs `githubSpawn` leaves it `null`, i.e. `connections.keep` (60 min), as docs/architecture.md's config row says. `DEFAULT_KEEP_MINUTES = 24 * 60` is exported by web/lib/github.mjs:61 and web/lib/productive.mjs:49 but used nowhere. Spec states the code.
-- §ghc.cli: the `--keep` help of `fleet github connect` and `fleet productive connect` (crates/fleet/src/main.rs `GithubCmd::Link`, `ProductiveCmd::Link`) says "(default: never)"; the server's default is `connections.keep` (web/lib/keep.mjs `effectiveKeep`). Help text stale.
 - §ghc.sweep: docs/architecture.md says an app account (`github.notifications: false`) gets "no spawn"; web/lib/github.mjs `tick` runs the sweep whenever `github.spawn` is set, regardless of `notifications`, so an app account with `github.spawn` would start sessions from `user-review-requested:<app login>` hits. Spec states the code.
 - §ghc.cli: `fleet github disconnect` (and `fleet productive disconnect`) send no `bridge` (crates/fleet/src/cli/github.rs `unlink`), so a connection held by a bridge from `github.bridges` goes to `github.host` and answers 404 `no active connection`; Slack's unlink tries every bridge (web/lib/api.mjs `handleSlack`). The web UI passes `bridge`. Intended?
 
@@ -210,7 +194,6 @@ Written 2026-12-05, against `main` at the time the specs were written.
 ## `internal/features/brain` (brain)
 
 - §brain.complete vs §brain.hidden: the composer's `brain:` list walks the brain folder on its own rules (web/lib/complete.mjs:229-246, 301-307): it skips `.`-names and `node_modules`/`__pycache__`/`target`/`dist`/`build`/`vendor`, but not `web.brain.exclude` nor the root `.gitignore`, which the explorer hides (web/lib/notes.mjs:314-323). So excluded notes' names and titles show in autocomplete. docs/architecture.md:190 says both "read `root`" and that excluded/.gitignored paths are "never served". Should the autocomplete apply `exclude` and `.gitignore` too?
-- §brain.routes: the 501 message still names the old key, `notes are not configured on this host (web.notes.root)` (web/lib/api.mjs:2499), and docs/architecture.md:659 says "501 when the host has no `web.notes.root`", while web/ARCHITECTURE.md:229 says `web.brain.root`. Rename the message to `web.brain.root`?
 
 ## `internal/features/focus` (focus)
 
