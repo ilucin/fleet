@@ -1,0 +1,95 @@
+---
+description: "GitHub identities: a spawned Claude session that acts on GitHub as a GitHub App instead of as the user. The `ghIdentities` config, `fleet gh-identity`, `--gh-identity` and `FLEET_GH_IDENTITY`, how such a session is launched, and how the identity passes through spawns, bots, schedules and web spawns."
+key: ghid
+import:
+  - internal/fleet
+requires:
+  - internal/core/spawn
+---
+
+***definitions***
+
+- :GhIdentityName: is a name a GitHub identity goes by in a path, an environment variable and a shell line: 1–64 characters of `A–Z a–z 0–9 - _`.
+
+- :IdentityNote: is the system-prompt text a :Session: with a GitHub identity gets: who it acts as on GitHub and which command to use.
+
+- :GhIdentity: is one entry of :Config: `ghIdentities.<name>` of one :Host:: a GitHub App a spawned :Session: on that :Host: can act as. Read leniently.
+  - `command` (required): a `gh` wrapper that acts as the App.
+  - `login`: the App's GitHub login, default the name.
+  - `prompt`: text that replaces the default :IdentityNote:.
+
+- :IdentityFiles: is the per-identity directory `${XDG_STATE_HOME:-~/.local/state}/fleet/gh-identities/<name>/` that a launch prepares.
+  - `bin/gh`: a shim (mode 755) that removes its own directory from `PATH` and runs `exec <command> "$@"`.
+  - `gh-config/`: an empty directory used as `GH_CONFIG_DIR`.
+  - `note.md`: the :IdentityNote:.
+
+- :CurrentIdentity: is the GitHub identity the running :FleetCli: process acts under: `FLEET_GH_IDENTITY`, trimmed, when not empty.
+
+***functional specs***
+
+> spec: §ghid.config
+- The :FleetCli: and the :WebServer: read `ghIdentities` leniently: an entry is skipped when its name is not a :GhIdentityName:, it is not an object, or its `command` is missing or blank.
+  - `command`, `login` and `prompt` are trimmed; a blank `login` means the name.
+  - A `ghIdentities` that is not an object means none.
+
+> spec: §ghid.list
+- `fleet gh-identity list [--json]` lists the configured :GhIdentity: entries in file order.
+  - Text: one line per entry, `<name>` (padded to 16), `<login>` (padded to 28), `<command>`; with none, `no GitHub identities (config ghIdentities)`.
+  - `--json` prints `[{ name, login, command }]`.
+
+> spec: §ghid.note
+- The default :IdentityNote: says the :Session: acts on GitHub as `<login>`, a GitHub App, not as the person who runs the machine.
+  - It tells it to use `<command>` for every GitHub operation, that plain `gh` is an alias for it, and to say that what it did was done as `<login>`.
+  - It forbids other tokens, `gh auth` and unsetting `GH_CONFIG_DIR`, and says `git push` still uses the machine's own credentials.
+  - A `prompt` replaces the whole note.
+
+> spec: §ghid.launcher
+- A :Session: with a :GhIdentity: is launched with `export FLEET_GH_IDENTITY=<name> GH_CONFIG_DIR=<gh-config> PATH=<bin>:"$PATH" && <launcher> --append-system-prompt "$(cat <note.md>)"`, the paths those of its :IdentityFiles:, shell-quoted.
+  - `<launcher>` is the :HarnessLauncher: the spawn would use otherwise.
+  - The :IdentityFiles: are written (again) before each launch; under the global `-n` nothing is written.
+  - Without an identity the launcher is unchanged.
+
+  ***acceptance tests***
+  - `ghIdentities.bot` is `{ "command": "gh-bot", "login": "my-app[bot]" }`: `fleet --gh-identity bot spawn "triage" --dir ~/Code/project` types a launch line starting `export FLEET_GH_IDENTITY=bot GH_CONFIG_DIR=…/gh-identities/bot/gh-config PATH=…/gh-identities/bot/bin:"$PATH" && claude --append-system-prompt`, and in that :Session: `gh pr list` runs `gh-bot pr list`.
+
+> spec: §ghid.launcher-cmd
+- `fleet gh-identity launcher <name> [--launcher <cmd>]` prints the launch command of §ghid.launcher for that identity, writing its :IdentityFiles:.
+  - Without `--launcher` it wraps the Claude launcher (`FLEET_CMD`, else :Config: `claude`).
+
+> spec: §ghid.claude-only
+- Only a `claude` :Session: takes a GitHub identity.
+  - The :FleetCli: fails with `GitHub identity '<name>': only Claude sessions take one for now, not <harness label>`.
+  - An identity not configured on the :Host: fails with `no GitHub identity '<name>' in this machine's fleet config (ghIdentities: <names, comma-separated, or none>)`.
+
+> spec: §ghid.adopt
+- The global `--gh-identity <name>` makes every :Session: the command starts, here or on another :Host:, act as that identity, by setting :CurrentIdentity: for the process.
+  - A name that is not a :GhIdentityName: fails with `invalid GitHub identity name '<name>' (letters, digits, - and _)`.
+  - A process already under another identity fails with `this session acts on GitHub as '<current>'; what it spawns inherits that identity — it cannot spawn as '<name>'`; the same name is accepted.
+
+> spec: §ghid.inherit
+- Every :Session: that the :FleetCli: starts under a :CurrentIdentity: gets that identity: `fleet spawn`, `fleet spawn --from`, `fleet handoff`, `fleet stack spawn`, `fleet pr spawn` and `fleet task spawn`.
+  - So a :Session: with an identity passes it on to everything it spawns; `-H` forwards `FLEET_GH_IDENTITY` as the hosts module says.
+  - `fleet schedule add` stores it on the entry, as the schedule module says; a restore resumes under it, as the recovery module says.
+
+  ***acceptance tests***
+  - A :Session: launched with `bot` runs `fleet -H workstation spawn "fix it"`: the new :Session: on `workstation` acts as `bot`, provided `workstation`'s :Config: has `ghIdentities.bot`; running `fleet --gh-identity other spawn` there fails.
+
+> spec: §ghid.pane-tag
+- A tmux pane started with a GitHub identity gets the pane option `@fleet_gh_identity` set to its name, which `fleet list --json` reports as `gh_identity` (`null` for the :User:'s own).
+
+> spec: §ghid.bots
+- A bot with `ghIdentity` launches its :Session: under that identity, and polls its GitHub trigger with that identity's `command`, as the bots module says.
+
+> spec: §ghid.web-spawn
+- `POST /api/hosts/:host/spawn` takes `ghIdentity`; `""` or absent means none.
+  - A value that is not a :GhIdentityName: answers 400 `ghIdentity must be 1-64 chars of letters, digits, - or _`; with a :Harness: other than `claude`, 400 `only Claude sessions take a GitHub identity`.
+  - An identity the :Host:'s :Config: does not list answers 400 `no GitHub identity "<name>" in this host's fleet config`.
+  - The launcher comes from `fleet --local gh-identity launcher <name> --launcher <launcher>` (10 s), and the new pane gets `@fleet_gh_identity`.
+  - The spawn's answer carries `ghIdentity`; `prs/spawn`, `tasks/spawn`, the stack spawns, `POST …/schedule` and a Slack `slack.spawn.ghIdentity` pass it the same way.
+
+> spec: §ghid.web-list
+- `GET /api/hosts/:host/harnesses` lists the :Host:'s identities as `ghIdentities: [{ name, login }]`.
+  - The :WebUi: offers no identity in the New session form.
+
+> spec: §ghid.web-chip
+- A :Session: with a `gh_identity` shows a chip with the identity's name in its session row and its board card, with the tooltip `Acts on GitHub as <name>, not as you`.
