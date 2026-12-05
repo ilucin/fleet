@@ -1,0 +1,233 @@
+---
+description: "Session recovery: the per-machine snapshot of what runs, dormant sessions after a reboot, slept sessions (Deactivate), recently closed sessions, `fleet restore` and `fleet sleep`, `restore.onBoot`, and the web's dormant routes and their status codes."
+key: recov
+import:
+  - internal/fleet
+requires:
+  - internal/core/spawn
+---
+
+***definitions***
+
+- :BootId: is the identity of the machine's current boot: `$FLEET_BOOT_ID` when set, else Linux `/proc/sys/kernel/random/boot_id`, else macOS `kern.boottime` seconds. A new :BootId: means a reboot happened.
+
+- :ClaudeSnap: is one agent :Session: as much as resuming it needs.
+  - `sessionId`, `name`, `cwd`, `title` (its display title when recorded), `flags` (its :ReplayFlags:).
+  - `harness`: present only for `codex` and `pi`; absent means `claude`.
+  - `ghIdentity` and `jobRun` when it had them; a resume keeps both.
+  - `since`, `goneAt`, `closedAt`, `tmuxSession`, `slept`: set by the rules below.
+
+- :TmuxSnap: is one :TmuxSession: with its layout: `name`, `windows: [{ index, name, layout, active, autoName, panes: [{ index, cwd, active, claude: ClaudeSnap | null }] }]`, plus `since`, `goneAt`, `closedAt`, `slept`.
+  - `layout` is tmux's `#{window_layout}`; `autoName` means tmux named the window itself.
+
+- :ReplayFlags: are the parts of a `claude` command line a resume repeats: `--dangerously-skip-permissions`, `--chrome`, `--model <v>`, `--permission-mode <v>`, `--add-dir <v>` (repeatable), `--agent <v>`, `--fallback-model <v>`.
+
+- :RecoverySnapshot: is the file that records what a :Host: runs and ran, for recovery: `$FLEET_SNAPSHOT`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/snapshot.json`.
+  - `{ version: 1, host, bootId, updatedAt, tmux: [TmuxSnap], iterm: [ClaudeSnap], dormant: { tmux, iterm }, closed: { tmux, claude } }`.
+  - `tmux` and `iterm` are the live state of the current boot (`iterm`: agent sessions not in a tmux pane).
+  - Keys it does not know are kept at every level on rewrite.
+
+- :DormantEntry: is a :TmuxSnap: or a lone :ClaudeSnap: under `dormant`: what an earlier boot ran, or what was put to sleep. It stays until it is restored or forgotten.
+
+- :SleptEntry: is a :DormantEntry: with `slept: true`: put to sleep with `fleet sleep`, not left by a reboot.
+
+- :ClosedEntry: is a :TmuxSnap: or a lone :ClaudeSnap: that ended within a boot, kept so it can be brought back by hand.
+
+- :DormantView: is how the :FleetCli: and the :HttpApi: show a :DormantEntry:: `{ kind: "tmux" | "claude", target, name, since, windows, panes, sessions: [{ sessionId, name, title, cwd }], slept }`.
+  - `target`: what `fleet restore <target>` takes, the tmux name or the full session id.
+  - `name`: the tmux name, or the :ClaudeSnap:'s title (else its name, else the first 8 characters of its id).
+  - A lone :ClaudeSnap: counts as 1 window and 1 pane.
+
+- :ClosedView: is a :DormantView: of a :ClosedEntry: (`slept: false`, `since` = its `closedAt`) plus `closedAt` and, for a lone :ClaudeSnap: whose :TmuxSession: outlived it, `tmuxSession`.
+
+***functional specs***
+
+> spec: §recov.snapshot-file
+- The :RecoverySnapshot: is written atomically, file mode `0600` in a directory of mode `0700`, while an exclusive lock on `snapshot.json.lock` is held.
+  - A missing file reads as an empty snapshot.
+  - A file that does not parse is renamed to `snapshot.json.corrupt` on the next record, and recording starts over.
+
+> spec: §recov.record-when
+- Every local `fleet list` with a successful discovery records the :RecoverySnapshot:.
+  - It never records with `FLEET_FIXTURE` set, nor when discovery fails, nor when tmux fails for a reason other than "no server running".
+  - It writes only when the content changed, or when `updatedAt` is 10 minutes old or more.
+  - `fleet restore`, `fleet sleep` and `fleet enter`'s dormant lookup record first.
+
+> spec: §recov.record-live
+- A record stores the live :TmuxSession: items with their windows, panes, cwds and layouts, which pane runs which agent :Session: with its :ReplayFlags:, and the agent :Session: items outside tmux.
+  - :ReplayFlags: are taken from the process's command line; `--k=v` is stored as `--k v`; a repeated flag other than `--add-dir` keeps its last value.
+  - Prompts, `-n`, `--resume`, `--continue`, `-p` and `--session-id` are never stored.
+  - A `codex` or `pi` :ClaudeSnap: keeps only `--model <v>`.
+
+> spec: §recov.reboot
+- A record that finds a stored `bootId` other than the current :BootId: moves the stored live `tmux` and `iterm` lists into `dormant`, then stores the current :BootId:.
+  - Each moved entry gets `since` = the stored `updatedAt`, and its `goneAt` is cleared.
+  - It replaces a :DormantEntry: of the same tmux name or session id.
+  - A lone :ClaudeSnap: whose session also sits in a dormant :TmuxSnap: is dropped: it comes back with that :TmuxSnap:.
+  - With no readable :BootId:, nothing ever becomes dormant.
+  - A reader that does not record (`fleet list`'s text footer, `fleet tmux list`, the `watch` header) applies a pending reboot in memory.
+
+> spec: §recov.linger
+- An entry that vanishes within a boot lingers in the live lists with `goneAt` for 5 minutes, then moves to `closed` with `closedAt` = its `goneAt`.
+  - A vanished :TmuxSession: lingers whole.
+  - An agent :Session: gone from a pane that still exists lingers in that pane; one whose pane is gone lingers in `iterm`, with its `tmuxSession`.
+  - A reboot within those 5 minutes makes it a :DormantEntry: instead.
+
+  ***acceptance tests***
+  - The :User: closes :TmuxSession: `api` at `12:00`. At `12:01` `fleet restore --closed` lists it. The machine reboots at `12:03`: `api` is now dormant and not closed. Had it rebooted at `12:10`, `api` would stay closed and not be dormant.
+
+> spec: §recov.resumed-by-hand
+- An agent :Session: that is live again leaves `dormant` and `closed`.
+  - Inside a dormant or closed :TmuxSnap:, its pane becomes a plain shell.
+  - A dormant :TmuxSnap: left with no agent pane whose name is live again is dropped; a closed :TmuxSnap: left with no agent pane is dropped.
+  - A session id is never both dormant and closed.
+
+> spec: §recov.closed-list
+- The recently closed list holds what ended within the last `restore.keepClosedDays` days (:Config:, default 7, a number ≥ 0), at most the newest 50.
+  - `0` turns it off: `closed` is emptied and the list shows nothing.
+  - Only a :TmuxSnap: that had an agent pane is kept.
+  - What still lingers with `goneAt` shows as closed at once.
+  - A newer closed :TmuxSnap: of the same name replaces the older, whose agent :Session: items stay as lone entries with that `tmuxSession`.
+  - Closed entries stay closed across a reboot; expiry still applies.
+  - A :ClosedEntry: is never part of `fleet restore --all`, `restore.onBoot`, `fleet enter`'s restore or the dormant session ids other views use.
+
+> spec: §recov.dormant-ids
+- For other views (groups, stacks, the web Board), a :DormantEntry:'s agent :Session: counts as present, not gone; another :Host:'s dormant ids are the `sessionId`s under `dormant[].sessions` of `fleet -H <host> restore --json`.
+
+> spec: §recov.list
+- `fleet restore [--list]` lists this machine's :DormantEntry: items: tmux entries first, then lone ones, each most recent first.
+  - Each line shows the name, `<w>w <p>p` (or `claude`), how many agent sessions, and `since <ago>` (`asleep <ago>` for a :SleptEntry:), with the agent :Session: titles and cwds below.
+  - With none it prints `nothing dormant on <host>`.
+  - It ends with `<n> recently closed (fleet restore --closed)` when there are any.
+  - `fleet list` (text) ends with `<n> dormant (fleet restore)` and the `watch` header shows `· <n> dormant` while there are any.
+
+> spec: §recov.list-json
+- `fleet restore [--list] [--closed] --json` prints `{ host, bootId, dormant: [DormantView], closed: [ClosedView] }`, the same with or without `--closed`; `closed` is newest first.
+
+> spec: §recov.list-closed
+- `fleet restore --closed` lists the :ClosedEntry: items newest first: name, cwd, the shape (`tmux <w>w <p>p`, `in tmux <s>` or `claude`) and `closed <ago>`; with none, `nothing recently closed on <host>`.
+
+> spec: §recov.target
+- `fleet restore <target>` resolves `<target>` to one :DormantEntry: (with `--closed`, one :ClosedEntry:); the first step with any hit decides.
+  - A tmux name: exact, then case-folded, then prefix, then substring.
+  - A session id, whole or a prefix of at least 4 characters (case-insensitive); a session inside a :TmuxSnap: resolves to that :TmuxSnap:.
+  - A title or name, case-insensitive: exact, then prefix, then substring.
+  - Several hits naming different entries exit 2 with `"<q>" matches <n> dormant sessions: <a>, <b> — be more specific` (`recently closed` with `--closed`).
+  - No hit exits 3 with `no dormant session matches "<q>"` (`no recently closed session matches "<q>"`).
+
+> spec: §recov.restore-tmux
+- Restoring a :TmuxSnap: recreates the :TmuxSession: under its recorded name, or `<name>-restored` (then `-restored-2`, …) when a live :TmuxSession: has that name.
+  - Windows are recreated in order, each named as recorded unless tmux had named it itself.
+  - Panes are split in each pane's recorded cwd; a cwd that no longer exists becomes `$HOME` with the warning `<cwd> no longer exists — using <home>`.
+  - The recorded layout is applied with `select-layout`, and the active pane and active window are selected again.
+  - The new shell's environment has `DISABLE_AUTO_UPDATE=true`.
+  - A pane without an agent gets a plain shell; its old command is not run again.
+
+> spec: §recov.resume-line
+- Each agent pane of a restore gets `cd <cwd> && <launcher> <flags> --resume <sessionId>` typed into its shell, then `Enter`.
+  - `<launcher>` is the `claude` :HarnessLauncher:, and `<flags>` are the :ReplayFlags: the launcher does not already pass.
+  - `codex` resumes with `<codex launcher> [--model <v>] resume <sessionId>`, `pi` with `<pi launcher> [--model <v>] --session <sessionId>`.
+  - A session that had a GitHub identity resumes under it; an identity no longer configured on the :Host: is an error.
+  - An agent :Session: already live again is not started twice; the warning is `<title> is already running elsewhere — not started again`.
+
+> spec: §recov.restore-lone
+- Restoring a lone :ClaudeSnap: starts a new :TmuxSession: named after its title: sanitised as for a spawn, cut to 40 characters, `claude` when empty, `-2`, `-3`, … when taken.
+  - With `--closed`, a lone :ClaudeSnap: whose `tmuxSession` is still live comes back in a new window of that :TmuxSession: instead.
+
+> spec: §recov.restore-result
+- A successful restore removes the entry from `dormant` (or `closed`); a failed one puts it back.
+  - Without `--json` it prints its warnings, then `restored <from>[ as <session>] (<w> windows, <p> panes, <n> Claude sessions resumed)` and `attach: fleet enter <session>`.
+  - Without `--json`, a single target that fails exits with its own code (2, 3, 127 when tmux is missing, else 1).
+
+> spec: §recov.restore-all
+- `fleet restore --all` restores every :DormantEntry: except the :SleptEntry: items; a failure is reported and the rest still go, and any failure exits 1.
+  - With nothing to restore it prints `nothing dormant on <host>`, or `{ host, restored: [], failed: [] }` with `--json`.
+  - `--closed --all` is refused: closed sessions come back one at a time.
+
+> spec: §recov.restore-json
+- `fleet restore <target>|--all --json` prints `{ host, restored: [Restored], failed: [{ target, error }] }` and exits 1 when `failed` is not empty.
+  - Restored is `{ kind, from, session, renamed, windows, panes, launched: [{ sessionId, title, line }], warnings, commands, dryRun }`.
+  - `session`: the :TmuxSession: it now lives in; `renamed`: `session` differs from the recorded name, always `true` for a lone :ClaudeSnap: brought back in a new :TmuxSession:.
+  - `commands`: every tmux command and launch line, in order.
+
+> spec: §recov.restore-dry-run
+- `fleet -n restore <target>|--all` prints every tmux command and launch line and `dry-run: would restore <from> as tmux session <session> (<shape>)`, and changes nothing.
+
+> spec: §recov.restore-refusal
+- On a :Host: with :Config: `spawn: false`, `fleet restore <target>` and `fleet restore --all` refuse before anything opens with the message that starts `<host> does not run agent sessions (config spawn: false)`; listing and forgetting still work.
+
+> spec: §recov.forget
+- `fleet restore [--closed] --forget <target>` drops one entry and `--forget-all` drops every one, without restoring.
+  - `--forget` resolves `<target>` as §recov.target does.
+  - It prints `forgot: <name>` per entry, or `nothing dormant on <host>` (`nothing recently closed on <host>`); `-n` prints `dry-run: would forget: <name>` and changes nothing.
+  - `--json` prints `{ host, forgotten: [name] }`.
+  - `--forget-all` also covers a pending reboot's entries.
+
+> spec: §recov.enter
+- `fleet enter <q>` that matches no live :TmuxSession: but exactly one dormant :TmuxSnap: (by `enter`'s name tiers) restores it, then attaches to it; several matches exit 2 with the candidates.
+
+> spec: §recov.sleep
+- `fleet sleep <target>` (alias `deactivate`) ends a :Session: and keeps it as a :SleptEntry:.
+  - It records the :RecoverySnapshot:, sends `SIGTERM` to the agent, and `SIGKILL` if it still runs after 4 s.
+  - It kills the :Session:'s tmux window, or its :TmuxSession: when that was the only window; an iTerm tab is left open.
+  - It records again and moves the ended entry into `dormant` with `since` = now and `slept: true`: the whole :TmuxSnap: when it went with it, else the lone :ClaudeSnap:.
+  - It prints `<title> is dormant (<terminal>) — bring it back: fleet restore <target>`.
+  - A :Session: with no session id (or a `pid-` one) fails with `<title> has no session id yet — nothing to resume it from`; one still running afterwards fails with `<title> is still running`.
+
+  ***acceptance tests***
+  - The :User: runs `fleet sleep fix-login` on a :Session: alone in :TmuxSession: `fix-login`. The :TmuxSession: is killed, and `fleet restore` lists `fix-login` as `asleep 0s`. `fleet restore --all` leaves it. `fleet restore fix-login` brings it back with `--resume`, under the same session id.
+
+> spec: §recov.sleep-json
+- `fleet sleep <target> --json` prints `{ host, sessionId, title, process, terminal, dormant: DormantView, dryRun }`.
+  - `process`: `terminated`, `killed` or `gone` (`skipped` on a dry run).
+  - `terminal`: `tmux-session-killed`, `tmux-window-killed`, `tmux-pane-gone` or `left`.
+  - `dormant` is `null` on a dry run.
+
+> spec: §recov.sleep-route
+- `POST /api/hosts/:host/sessions/:id/sleep` runs `fleet --local sleep <session id> --json` on that :Host:, closes the :Session:'s iTerm tab when it had one, and answers 200 with the CLI's object plus `ok: true`, `id`, `name` and `terminal`.
+  - 409 `this session has no session id yet — nothing to resume it from` for a :Session: whose id is missing or starts with `pid-`.
+  - 501 when that :Host:'s :FleetCli: has no `sleep`; 502 when it fails; 504 when it times out.
+
+> spec: §recov.dormant-get
+- `GET /api/hosts/:host/dormant` answers that :Host:'s `fleet --local restore --json`: `{ host, bootId, dormant: [DormantView], closed: [ClosedView] }`.
+
+> spec: §recov.dormant-request
+- `POST /api/hosts/:host/dormant/restore` and `POST /api/hosts/:host/dormant/forget` take `{ target }` or `{ all: true }`, plus `closed: true` for the recently closed list; restore also takes `dryRun: true`.
+  - `target`: one non-empty line of at most 200 characters, else 400 `target must be one non-empty line of at most 200 characters`; not a string and no `all`: 400 `target must be a string (or all: true)`.
+  - Both `target` and `all`: 400 `give either target or all, not both`.
+  - `closed` not a boolean: 400 `closed must be true or false`.
+  - A restore with `all` and `closed`: 400 `recently closed sessions are resumed one at a time (no all)`; a forget allows it.
+
+> spec: §recov.dormant-restore-route
+- `POST …/dormant/restore` runs `fleet --local restore [--dry-run] [--closed] (-- <target> | --all) --json` and answers its report `{ host, restored, failed }`.
+  - On a `spawn: false` :Host: it answers 403 `{ error, noSpawn: true }`, except for a dry run.
+  - Nothing restored and something failed: 502 `{ error: <the first failure>, host, restored: [], failed }`.
+  - A partial `--all` is 200 with `failed` filled.
+  - The CLI gets 60 s for one target and 5 minutes for `--all`; a proxied restore gets 6 minutes.
+  - After a restore that brought something back, the fleet list refreshes at once, after 3 s and after 10 s, and the stacks sync after the last one.
+
+> spec: §recov.dormant-forget-route
+- `POST …/dormant/forget` runs `fleet --local restore [--closed] (--forget=<target> | --forget-all) --json` and answers `{ host, forgotten }`.
+
+> spec: §recov.exit-to-http
+- The dormant routes map the :FleetCli:'s outcome to HTTP statuses.
+  - Exit 2: 409 `{ error, candidates }`, the candidates parsed from the message's list.
+  - Exit 3: 404.
+  - A timeout: 504 `fleet restore timed out: <message>`.
+  - A :FleetCli: without `restore` or `restore --closed`: 501 ``this host's fleet CLI has no `restore` command (or no `restore --closed`) — update fleet there``.
+  - Exit 1 with a printed report: the report is passed on; any other failure: 502 `fleet restore failed: <message>`.
+
+  ***acceptance tests***
+  - Dormant entries `web-a` and `web-b`: `POST …/dormant/restore { target: "web" }` answers 409 with `candidates: ["web-a", "web-b"]`; `{ target: "zzz" }` answers 404; `{ target: "web-a" }` answers 200 with `restored[0].session` `web-a`.
+
+> spec: §recov.on-boot
+- With :Config: `restore.onBoot: true` (default `false`; a non-boolean value is a :Config: error), the :WebServer: runs `fleet --local restore --all` once at start when there are :DormantEntry: items.
+  - It runs at most once per :BootId:: the :BootId: it ran for is kept in `${XDG_STATE_HOME:-~/.local/state}/fleet/web-restored-boot`, written before the restore.
+  - An unknown :BootId: skips it; a :Host: with `spawn: false` skips it.
+  - :SleptEntry: and :ClosedEntry: items are never part of it; a failure is logged and never stops the :WebServer:.
+
+> spec: §recov.inactive-ui
+- The :WebUi: lists every :Host:'s :DormantEntry: items under Inactive and its :ClosedEntry: items under Closed, each collapsed until opened; a search opens them and shows only matches.
+  - An Inactive row offers Resume and Forget (two clicks); a :Host: with more than one non-slept entry also offers Resume all (two clicks).
+  - A Closed row offers Resume and Forget; Closed has no Resume all.
+  - Close in the session details arms for 5 s and offers Deactivate beside it, which calls the sleep route; the :Session: then shows under Inactive.
