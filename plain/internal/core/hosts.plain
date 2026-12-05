@@ -120,12 +120,14 @@ exported_concepts:
 > spec: §hosts.exec
 - `fleet exec [-C <dir>] [-t] -- <cmd…>` runs a command on the :TargetHost:, outside tmux, in `<dir>` (default `~`), and exits with the command's own exit code.
   - On :ThisHost: it runs `$SHELL -l -c` (default `/bin/sh`), so `PATH` matches an interactive shell.
-  - On a remote :Host: it runs `cd <dir> && exec <cmd…>` over ssh directly, not through the remote `fleet`; an ssh failure's 255 is passed through, not turned into 4.
+  - On a remote :Host: it runs `cd <dir> && exec <cmd…>` over ssh directly, not through the remote `fleet`.
+  - An exit code 255 there is checked with one more ssh hop (`true`): when the :Host: does not answer it is an ssh failure, reported and turned into 4 as for any :RemoteHop:; when it answers, 255 is the command's own and passes through.
   - For a remote :Host: `<dir>` under `$HOME` becomes `~/…`; any other relative value fails with `--dir must be absolute or ~/… when targeting <name>`.
   - `-t` gives the remote command a terminal when stdin and stdout are terminals.
 
   ***acceptance tests***
   - `fleet exec -- sh -c 'exit 7'` exits 7; `fleet -n -H workstation exec -C ~/x -- echo hi` prints an ssh command containing `cd "$HOME"/x && exec echo hi` and no `--local`.
+  - With `workstation` at an ssh destination that does not resolve, `fleet -H workstation exec -- true` prints `fleet: cannot reach 'workstation'` and exits 4.
 
 > spec: §hosts.ssh
 - `fleet ssh [cmd…]` opens a login shell on the :TargetHost:, or runs one command there, with no tmux.

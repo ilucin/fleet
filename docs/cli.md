@@ -1101,4 +1101,4 @@ Cancel. Web API: `GET /api/hosts/:host/schedule`, `POST /api/hosts/:host/schedul
 | 4 | host unreachable |
 | 127 | a required tool (tmux, node) was not found |
 
-`exec` and `ssh` return the remote command's own exit code.
+`exec` and `ssh` return the remote command's own exit code; an unreachable host is still 4 (for `exec`, a 255 counts as the command's own when the host answers a second ssh hop).

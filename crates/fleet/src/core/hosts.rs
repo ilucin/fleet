@@ -340,8 +340,8 @@ pub const EXIT_UNREACHABLE: i32 = 4;
 
 /// Run `fleet <args>` on a remote host with inherited stdio. Returns the exit
 /// code to exit with; an ssh failure (255) becomes a message and
-/// [`EXIT_UNREACHABLE`] unless `passthrough` (for `exec`, whose code is the
-/// user's own).
+/// [`EXIT_UNREACHABLE`]. With `passthrough` (for `exec`, whose code is the user's
+/// own) a 255 is first checked: it is the command's own when the host answers.
 pub fn run_remote(r: &Remote, args: &[String], passthrough: bool) -> Result<i32> {
     run_remote_shell(r, &remote_fleet_command(r, args), Tty::Auto, passthrough)
 }
@@ -361,12 +361,25 @@ pub fn run_remote_shell(r: &Remote, script: &str, tty: Tty, passthrough: bool) -
 }
 
 fn exit_code(r: &Remote, status: ExitStatus, passthrough: bool) -> i32 {
-    let code = status.code().unwrap_or(1);
-    if code == 255 && !passthrough {
+    let reachable = || {
+        capture_shell(r, "true", Duration::from_secs(connect_timeout() + 5)).is_ok_and(|c| c.ok())
+    };
+    let code = remote_code(status.code().unwrap_or(1), passthrough, reachable);
+    if status.code() == Some(255) && code == EXIT_UNREACHABLE {
         eprintln!("fleet: {}", unreachable_message(r));
-        return EXIT_UNREACHABLE;
     }
     code
+}
+
+/// The exit code for a remote hop that ended with `code`: ssh's 255 is
+/// [`EXIT_UNREACHABLE`]. With `passthrough` a 255 can be the command's own: it stays
+/// 255 when the host still answers (`reachable`, asked only then).
+fn remote_code(code: i32, passthrough: bool, reachable: impl FnOnce() -> bool) -> i32 {
+    match code {
+        255 if passthrough && reachable() => 255,
+        255 => EXIT_UNREACHABLE,
+        c => c,
+    }
 }
 
 /// Captured result of a remote hop.
@@ -593,6 +606,18 @@ pub fn remap_dir_args(args: &[String]) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_255_is_unreachable_unless_the_host_answers_for_exec() {
+        assert_eq!(
+            remote_code(255, false, || panic!("not asked")),
+            EXIT_UNREACHABLE
+        );
+        assert_eq!(remote_code(255, true, || false), EXIT_UNREACHABLE);
+        assert_eq!(remote_code(255, true, || true), 255);
+        assert_eq!(remote_code(7, true, || panic!("not asked")), 7);
+        assert_eq!(remote_code(0, false, || panic!("not asked")), 0);
+    }
     use serde_json::json;
 
     fn cfg() -> Config {

@@ -73,7 +73,7 @@ pub fn exec(target: &Target, dir: Option<&str>, tty: bool, argv: &[String]) -> R
                 s.push(' ');
                 s.push_str(&shq_min(a));
             }
-            // No 255 remapping: the code is the command's own.
+            // The code is the command's own; ssh's 255 on an unreachable host is still 4.
             hosts::run_remote_shell(r, &s, if tty { Tty::Auto } else { Tty::Never }, true)
         }
     }

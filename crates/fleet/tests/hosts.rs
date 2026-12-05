@@ -152,6 +152,26 @@ fn an_unreachable_host_is_a_clear_error() {
 }
 
 #[test]
+fn remote_exec_on_an_unreachable_host_exits_4() {
+    let env = Env::new();
+    let mut cfg = two_hosts();
+    cfg["hosts"]["workstation"]["ssh"] = serde_json::json!("fleet-test-host.invalid");
+    env.write_config(&cfg);
+    let out = env
+        .cmd()
+        .args(["-H", "workstation", "exec", "-C", "~", "--", "true"])
+        .timeout(std::time::Duration::from_secs(30))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("cannot reach 'workstation'"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn list_all_hosts_keeps_going_past_a_dead_host() {
     let env = Env::new();
     let mut cfg = two_hosts();
