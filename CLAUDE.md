@@ -85,10 +85,13 @@ never a real home directory, real config or live sessions.
 - The web **server** (`web/server.mjs`, `web/lib/`) stays dependency-free (`node:`
   built-ins only) and build-free. npm dependencies live only in `web/ui/`, whose build output
   (`web/ui/dist`) is what gets served and installed.
-- **Specs move with the code.** A change of behaviour or of a contract updates the matching
-  `plain/` spec in the same commit (the area → module map is in docs/architecture.md); validate
-  it from `plain/` with `plain-parser check <module>.plain --template-dir .`. On a breaking
-  contract change, bump the version as above.
+- **Specs move with the code.** The specs cover all of Fleet: CLI, TUI, web server, web UI, desktop
+  app, iOS app and tooling. A change of behaviour or of a contract updates the matching `plain/`
+  spec in the same commit (the area → module map is in docs/architecture.md); a new feature or
+  surface extends the module it belongs to or adds a new one (unique `key:`, a row in the
+  plain/README.md table); removing a feature removes its specs. Validate from `plain/` with
+  `plain-parser check <module>.plain --template-dir .`. On a breaking contract change, bump the
+  version as above.
 - **On a conflict between a doc and a spec, the spec wins**; fix the doc.
 - Update `docs/cli.md` (the user reference) when you change a command or flag, and
   `docs/architecture.md` only when the parts, how they talk or a design principle change.
