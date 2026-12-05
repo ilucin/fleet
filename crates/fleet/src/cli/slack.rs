@@ -626,6 +626,31 @@ pub struct SpawnLink {
     pub duration: String,
     pub task: Option<String>,
     pub proactive: bool,
+    /// The connection's `keep` (`never` for a resident bot); `None`: the bridge's default.
+    pub keep: Option<String>,
+}
+
+impl SpawnLink {
+    /// The `POST /api/slack/link` body for this link; `target` names the session.
+    fn body(&self, target: Value, first: &str) -> Value {
+        let mut body = json!({
+            "url": self.url,
+            "minutes": self.duration,
+            "mode": if self.proactive { "proactive" } else { "mention" },
+            "first": first,
+            "host": crate::core::config::get().self_name(),
+        });
+        if let (Value::Object(b), Value::Object(t)) = (&mut body, target) {
+            b.extend(t);
+        }
+        if let Some(t) = &self.task {
+            body["task"] = json!(t);
+        }
+        if let Some(k) = &self.keep {
+            body["keep"] = json!(k);
+        }
+        body
+    }
 }
 
 /// Before a linked spawn opens anything: this machine runs the bridge (only its own sessions
@@ -651,22 +676,7 @@ pub fn check_linkable() -> Result<()> {
 /// Link the session just started in tmux session `tmux`, retrying until it has registered with a
 /// session id; `first` (its prompt) goes in with the link's intro.
 pub fn link_spawned(tmux: &str, link: &SpawnLink, first: &str) -> Result<()> {
-    let mode = if link.proactive {
-        "proactive"
-    } else {
-        "mention"
-    };
-    let mut body = json!({
-        "url": link.url,
-        "minutes": link.duration,
-        "mode": mode,
-        "tmuxSession": tmux,
-        "first": first,
-        "host": crate::core::config::get().self_name(),
-    });
-    if let Some(t) = &link.task {
-        body["task"] = json!(t);
-    }
+    let body = link.body(json!({ "tmuxSession": tmux }), first);
     let deadline = std::time::Instant::now() + Duration::from_secs(45);
     loop {
         let (status, v) = request("POST", "/api/slack/link", Some(&body))?;
@@ -699,17 +709,7 @@ pub fn active_links() -> Option<Vec<Value>> {
 /// Link an already running session (`session_id`) to `link.url` again, `first` going in with the
 /// link's intro — a resident bot's session that lost its link.
 pub fn relink_session(session_id: &str, link: &SpawnLink, first: &str) -> Result<Value> {
-    let mut body = json!({
-        "url": link.url,
-        "minutes": link.duration,
-        "mode": if link.proactive { "proactive" } else { "mention" },
-        "session": session_id,
-        "first": first,
-        "host": crate::core::config::get().self_name(),
-    });
-    if let Some(t) = &link.task {
-        body["task"] = json!(t);
-    }
+    let body = link.body(json!({ "session": session_id }), first);
     let (status, v) = request("POST", "/api/slack/link", Some(&body))?;
     ok_or_err(&status, &v)?;
     Ok(v)
@@ -745,6 +745,27 @@ mod tests {
         assert!(guard_decision(&bash, links, 1000).is_none());
         // No bridge to ask: the call goes through.
         assert!(guard_decision(&ask("s-linked"), || None, 1000).is_none());
+    }
+
+    #[test]
+    fn a_spawn_link_body_carries_keep_only_when_set() {
+        let mut l = SpawnLink {
+            url: "https://x.slack.com/archives/C1".into(),
+            duration: "forever".into(),
+            task: Some("t".into()),
+            proactive: true,
+            keep: None,
+        };
+        let b = l.body(json!({ "session": "s-1" }), "hi");
+        assert_eq!(b["session"], "s-1");
+        assert_eq!(b["mode"], "proactive");
+        assert_eq!(b["first"], "hi");
+        assert_eq!(b["task"], "t");
+        assert!(b.get("keep").is_none());
+        l.keep = Some("never".into());
+        let b = l.body(json!({ "tmuxSession": "bot-x" }), "hi");
+        assert_eq!(b["tmuxSession"], "bot-x");
+        assert_eq!(b["keep"], "never");
     }
 
     #[test]

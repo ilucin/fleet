@@ -925,7 +925,8 @@ channel) gets one standing session that follows it, while the work itself runs i
 | `prompt` / `promptFile` | goes in with the connection's intro (as `fleet spawn --slack`), so the session never starts on it before it knows it is in Slack |
 
 Everything else (`dir`, `pull`, `command`, `harness`, `model`, `ghIdentity`, `enabled`) is as for
-any bot. `keep` and `closeDone` are refused: nothing closes a resident's session. The host must
+any bot. `keep` and `closeDone` are refused: nothing closes a resident's session, and its connection is
+made with `keep: never`, so the bridge never puts it to sleep for idling. The host must
 run the Slack bridge (`slack.host`).
 
 **One session, kept.** Each tick (`fleet bots tick`, every minute) looks at the bot's live

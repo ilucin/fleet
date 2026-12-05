@@ -628,6 +628,8 @@ fn resident_link(j: &Job, on: &jobs::SlackOn) -> crate::cli::slack::SpawnLink {
             )
         })),
         proactive: on.mode == "proactive",
+        // Nothing closes a resident's session: its connection never puts it to sleep.
+        keep: Some("never".into()),
     }
 }
 
@@ -1837,6 +1839,18 @@ mod tests {
             resident_words(&on, &[&me, &me], &Some(vec![])),
             "2 sessions (one expected)"
         );
+    }
+
+    #[test]
+    fn a_residents_connection_never_sleeps() {
+        let s = jobs::Settings::from_value(
+            &json!({ "ci": { "on": { "slack": { "channel": "https://t.slack.com/archives/C0123ABCDEF" } }, "dir": "/tmp" } }),
+            "bots",
+        );
+        let j = s.get("ci").unwrap();
+        let l = resident_link(j, j.slack.as_ref().unwrap());
+        assert_eq!(l.keep.as_deref(), Some("never"));
+        assert_eq!(l.duration, "forever");
     }
 
     #[test]

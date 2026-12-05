@@ -421,7 +421,7 @@ exported_concepts:
 > spec: §slack.resident
 - A resident bot's Slack side (bots module, §bots.resident) is a whole-channel :SlackConnection: with no end (`forever`), made as `fleet spawn --slack` does.
   - The tick reads the active links from `GET /api/slack`; reconnecting a live :Session: posts `/api/slack/link` with its session id and the prompt as `first`.
-  - No `keep` is sent, so the :ConnectionKeep: is the default.
+  - Both the start and the reconnect send `keep: never`, so the :ConnectionKeep: never puts the resident's :Session: to sleep.
 
 > spec: §slack.state
 - The :SlackState: is read once and written whole after every change, to a temporary file renamed into place, in a directory of mode `0700`; a missing file counts as empty.

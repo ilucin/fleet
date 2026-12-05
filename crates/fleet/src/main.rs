@@ -2234,6 +2234,7 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                     duration: slack_for,
                     task: slack_task,
                     proactive: slack_proactive,
+                    keep: None,
                 }),
             },
         )?,
