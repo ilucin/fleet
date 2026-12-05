@@ -177,7 +177,7 @@ requires:
 > spec: §ghc.routes
 - The GitHub routes: `GET /api/github`, `POST /api/github/link`, `POST /api/github/links/:id/unlink` and `POST /api/github/links/:id/keep` (`{ keep, bridge? }`); other methods answer 405 `method not allowed`.
   - `link` goes to the :Bridge: of the body's `host` (default :ThisHost:); a `host` that is not :ThisHost: or a :Peer: answers 400 `<host> is not a peer with a web URL`; none: 409 `no GitHub bridge connects sessions on <host>`.
-  - `unlink` and `keep` go to `bridge`, default `github.host` (unknown: 404 `unknown GitHub bridge: <bridge>`); an id not `gl-` plus 6 hex answers 400 `connection must look like gl-xxxxxx`; an unknown one 404 `no active connection <id>`.
+  - `unlink` and `keep` go to `bridge` (unknown: 404 `unknown GitHub bridge: <bridge>`); with no `bridge` they try each :Bridge: in turn, `github.host` first, until one does not answer 404; an id not `gl-` plus 6 hex answers 400 `connection must look like gl-xxxxxx`; an unknown one 404 `no active connection <id>`.
   - No GitHub :Bridge: at all: 409 `no server runs GitHub connections (github.host)`; turned off here: 409 `GitHub connections are off on this server (FLEET_WEB_GITHUB)`.
   - A forwarded request at a :WebServer: that is not that :Bridge:: 409 `this server is not the GitHub bridge <bridge>`; a :Bridge: :Host: without a web URL: 409 `GitHub bridge "<bridge>" is not a peer with a web URL`.
 
@@ -196,7 +196,7 @@ requires:
 - `fleet github connect <pr> [--session <target>] [--task <text>] [--keep <duration>] [--json]` (alias `link`) connects as §slack.cli-connect does and prints `connected: <line>` or `renewed: <line>`.
 
 > spec: §ghc.cli-disconnect
-- `fleet github disconnect <gl-id> [--json]` (alias `unlink`) asks `github.host`'s :Bridge: and prints `disconnected <id>`.
+- `fleet github disconnect <gl-id> [--json]` (alias `unlink`) sends no `bridge`, so each :Bridge: is tried in turn (§ghc.routes), and prints `disconnected <id>`.
 
 > spec: §ghc.ui
 - In the :ConnectionsSection:, a :PrConnection: row reads `<repo>#<n> · <title>`, then `as @<login>`, the instructions (`the work of this session`), `asleep` or when it sleeps, `<n> in`, `<n> waiting`.

@@ -190,7 +190,7 @@ requires:
 - `fleet productive connect <task-url | id> [--session <target>] [--task <text>] [--keep <duration>] [--json]` (alias `link`) prints `connected: <line>` or `renewed: <line>`.
 
 > spec: §pc.cli-disconnect
-- `fleet productive disconnect <pl-id> [--json]` (alias `unlink`) prints `disconnected <id>`.
+- `fleet productive disconnect <pl-id> [--json]` (alias `unlink`) sends no `bridge`, so each :Bridge: is tried in turn (§ghc.routes), and prints `disconnected <id>`.
 
 > spec: §pc.ui
 - In the :ConnectionsSection:, a :TaskConnection: row reads `#<number> · <title>`, then `as <name>`, the instructions, `asleep` or when it sleeps, `<n> in`, `<n> waiting`, with Edit and Disconnect.

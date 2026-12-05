@@ -250,7 +250,7 @@ from the web UI: Details → Connections → **Connect** with the PR, and Edit (
 |---|---|
 | `fleet github [list] [--json]` | the bridge (its account, polling or failing, who may start sessions) and the active connections |
 | `fleet github connect <pr-url \| owner/repo#n> [--session <target>] [--task <instructions>] [--keep <12h\|1d\|never>] [--json]` | connect a session on any host (default: the one this runs in, by `$TMUX_PANE`) to an open PR. What is on the PR now counts as seen. One session per PR: another session's connection must be disconnected first; the same session again renews it (task, keep). `--keep`: put the session to sleep (`fleet sleep`) once it has been idle that long; the next event resumes it. The connection ends when the PR is merged or closed |
-| `fleet github disconnect <gl-xxxxxx>` | end a connection now |
+| `fleet github disconnect <gl-xxxxxx>` | end a connection now, on whichever bridge holds it |
 
 How it works ([spec](../plain/internal/core/github-connections.plain)): the machines are not reachable from the
 internet, so there are no webhooks. One host's web server (`github.host`) polls its `gh` account's
@@ -292,7 +292,7 @@ UI: Details → Connections → **Connect** with the task URL, and Edit (instruc
 | `fleet productive [list] [--json]` | the bridge (its account, polling or failing, who may start sessions) and the active connections |
 | `fleet productive connect <task-url \| id> [--session <target>] [--task <instructions>] [--keep <12h\|1d\|never>] [--json]` | connect a session on any host (default: the one this runs in, by `$TMUX_PANE`) to an open task. What is on the task now counts as seen. One session per task; the same session again renews it (task, keep). `--keep`: sleep after that long idle; the next event resumes it. The connection ends when the task is closed |
 | `fleet productive reply <text \| -> [--file <path>] [--link <pl-xxxxxx>] [--session <target>] [--json]` | post a comment on the connected task (default: this session's connection) as the account. Text with a little Markdown: paragraphs, `- ` lists, `**bold**`, `` `code` ``, links; `@[Person:<id>:<Name>]` mentions someone. `-` or no text: read stdin |
-| `fleet productive disconnect <pl-xxxxxx>` | end a connection now |
+| `fleet productive disconnect <pl-xxxxxx>` | end a connection now, on whichever bridge holds it |
 
 How it works ([spec](../plain/internal/core/productive-connections.plain)): one host's web server
 (`productive.host`) polls its account's notifications every minute. A notification only names a

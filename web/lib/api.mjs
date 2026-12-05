@@ -1107,7 +1107,8 @@ export function createApi({
    * GitHub / Productive links, on their bridges: `host` links every session but those of a host in
    * `bridges` (`{ "<session host>": "<bridge host>" }`, a host with its own account). GET status
    * merges every bridge's links (each with its `bridge`), so they show wherever you look; link and
-   * comment go to the bridge of the session's host, unlink to `body.bridge` (default `host`). A
+   * comment go to the bridge of the session's host, unlink and keep to `body.bridge` (none: each
+   * bridge in turn, until one does not answer 404). A
    * bridge elsewhere is asked once (`?local=1`, never chained).
    */
   async function handleFollow(req, url, action, id, { label, cfg, here }) {
@@ -1154,9 +1155,20 @@ export function createApi({
       };
     }
     if (action === 'unlink' || action === 'keep') {
-      const bridge = typeof body.bridge === 'string' && body.bridge ? body.bridge : cfg.host ?? all[0];
-      if (!all.includes(bridge)) throw new HttpError(`unknown ${label} bridge: ${bridge}`, 404);
-      return at(bridge);
+      const given = typeof body.bridge === 'string' && body.bridge ? body.bridge : null;
+      if (given) {
+        if (!all.includes(given)) throw new HttpError(`unknown ${label} bridge: ${given}`, 404);
+        return at(given);
+      }
+      // No bridge named (the CLI): a link lives on one bridge, the first that knows it answers.
+      const names = local ? all.filter((b) => b === config.self) : all;
+      if (!names.length) return at(cfg.host ?? all[0]);
+      let r = null;
+      for (const b of names) {
+        r = await at(b).catch((err) => ({ status: err?.status ?? 502, body: { error: err?.message ?? String(err) } }));
+        if (r.status !== 404) break;
+      }
+      return r;
     }
     // link / comment: the session's host decides; stamp it so the bridge does not take its own.
     const host = linkHost(body.host);

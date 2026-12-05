@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { normalizeConfig } from '../lib/config.mjs';
 import { createApi } from '../lib/api.mjs';
 import { createHttpServer } from '../lib/app.mjs';
+import { GithubError } from '../lib/github.mjs';
+import { ProductiveError } from '../lib/productive.mjs';
 
 // A stand-in bridge: remembers what it was asked, holds its links in memory.
-function fakeBridge(prefix, host, account) {
+function fakeBridge(prefix, host, account, Err) {
   const links = [];
   const calls = [];
   return {
@@ -21,7 +23,7 @@ function fakeBridge(prefix, host, account) {
     unlink: async (id) => {
       calls.push(['unlink', id]);
       const l = links.find((x) => x.id === id);
-      if (!l) throw Object.assign(new Error('no such link'), { status: 404 });
+      if (!l) throw new Err('no active connection', 404);
       l.ended = true;
       l.endedAt = 1;
       return l;
@@ -46,10 +48,10 @@ test('two bridges: github.bridges / productive.bridges send a host\'s sessions t
     return { status: res.status, body: await res.json() };
   };
 
-  const ghHub = fakeBridge('gl', 'hub', { login: 'bot-one' });
-  const ghStudio = fakeBridge('gl', 'studio', { login: 'bot-two' });
-  const prHub = fakeBridge('pl', 'hub', { me: { id: '1', name: 'Alex' } });
-  const prStudio = fakeBridge('pl', 'studio', { me: { id: '2', name: 'Sam' } });
+  const ghHub = fakeBridge('gl', 'hub', { login: 'bot-one' }, GithubError);
+  const ghStudio = fakeBridge('gl', 'studio', { login: 'bot-two' }, GithubError);
+  const prHub = fakeBridge('pl', 'hub', { me: { id: '1', name: 'Alex' } }, ProductiveError);
+  const prStudio = fakeBridge('pl', 'studio', { me: { id: '2', name: 'Sam' } }, ProductiveError);
   const studioUrl = await start({ self: 'studio', github: { host: 'studio' }, productive: { host: 'studio', org: '1' } }, { github: ghStudio, productive: prStudio });
   const hubUrl = await start({ self: 'hub', hosts: { studio: { web: studioUrl }, laptop: { web: 'http://127.0.0.1:9' } }, github: { host: 'hub' }, productive: { host: 'hub', org: '1' } }, { github: ghHub, productive: prHub });
   const routes = { host: 'hub', bridges: { studio: 'studio' } };
@@ -83,6 +85,13 @@ test('two bridges: github.bridges / productive.bridges send a host\'s sessions t
     assert.equal((await call(`${laptop}/api/${kind}/links/${l.body.id}/unlink`, 'POST', { bridge: 'elsewhere' })).status, 404);
     assert.equal((await call(`${laptop}/api/${kind}/links/${l.body.id}/unlink`, 'POST', {})).status, 200);
     assert.deepEqual(hub.calls.at(-1), ['unlink', l.body.id]);
+    // No bridge named (the CLI's disconnect): each bridge in turn until one knows the link.
+    const s3 = await call(`${laptop}/api/${kind}/link`, 'POST', { host: 'studio', session: 's3', url: 'https://example.test/3' });
+    const r3 = await call(`${laptop}/api/${kind}/links/${s3.body.id}/unlink`, 'POST', {});
+    assert.equal(r3.status, 200, JSON.stringify(r3.body));
+    assert.deepEqual(hub.calls.at(-1), ['unlink', s3.body.id]);
+    assert.deepEqual(studio.calls.at(-1), ['unlink', s3.body.id]);
+    assert.equal((await call(`${laptop}/api/${kind}/links/${kind === 'github' ? 'gl' : 'pl'}-ffffff/unlink`, 'POST', {})).status, 404);
   }
 
   // A studio session's comment, sent through the laptop, reaches the studio bridge.
