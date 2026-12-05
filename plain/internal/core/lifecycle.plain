@@ -1,0 +1,111 @@
+---
+description: "How a live session is marked done or set aside: `fleet done`, `fleet ask-done`, `fleet snooze`, the marks `fleet list --json` and `GET /api/fleet` carry, and how the web UI shows them."
+key: life
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :DoneMark: is a :Session:'s report that its work is finished and nothing waits on the :User:. It drives the Done state the views show; nothing is closed by it.
+  - `sessionId`, `pane` (the tmux pane id it ran in), `tmuxSession`, `at` (ms since the epoch), `note` (one line, or `null`).
+
+- :DoneState: is the file that holds every :DoneMark: of a :Host:: `$FLEET_DONE_STATE`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/done.json`, shaped `{ "marks": [DoneMark…] }`.
+
+- :DoneInstruction: is the text that tells an agent to report itself done. Word for word:
+  - When your work here is finished and nothing waits on the user (no question, review or decision for them), run `fleet done --note "<one line: what you did>"`, then end with a short final message: what you did, and what the user may want to check. Fleet then shows the session as done, and the user closes it. If anything needs the user, do not run it: say what you need and stop.
+
+- :Snooze: is a :Session: set aside until a time; the :Session: keeps running.
+  - `sessionId`, `tmuxSession`, `at` (when it was set, ms since the epoch), `until` (when it comes back, ms since the epoch).
+
+- :SnoozeState: is the file that holds every :Snooze: of a :Host:: `$FLEET_SNOOZE_STATE`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/snooze.json`, shaped `{ "snoozes": [Snooze…] }`.
+
+- :LastPrompt: is the time of the :User:'s last prompt to a `claude` :Session:, read from its :Transcript:; a `codex` or `pi` :Session: has none. A mark set before it no longer stands.
+
+***functional specs***
+
+> spec: §life.done-own-session
+- `fleet done [--note <text>] [--cancel]` marks the :Session: it runs inside; it always runs on the local machine, never over ssh.
+  - With `$CODEX_THREAD_ID` set, its :Session: is the `codex` :Session: in tmux whose session id is that value; none fails with `fleet done: no Codex session in tmux has this $CODEX_THREAD_ID`.
+  - Otherwise its :Session: is the one in tmux pane `$TMUX_PANE`; an unset `$TMUX_PANE` fails with `fleet done runs inside the session's own tmux pane ($TMUX_PANE is not set)`.
+  - A pane with no agent :Session: fails with `no agent session found in tmux pane <pane>`; a :Session: with no session id fails with `this session has no session id yet`.
+
+> spec: §life.done-mark
+- `fleet done` stores a :DoneMark: in the :DoneState:, replacing that :Session:'s earlier one, and prints `<tmux session>: marked done — Fleet shows it, the user closes it (fleet done --cancel to undo)`.
+  - A blank `--note` is stored as `null`.
+  - `--cancel` removes the :Session:'s :DoneMark: and prints `<tmux session>: no longer marked done`.
+  - The :DoneState: is written whole to a temporary file and renamed into place.
+
+> spec: §life.done-stands
+- A :DoneMark: stands while its :Session: is live and its :LastPrompt: is not after the mark's `at`.
+  - `fleet list --json`, and so every :Session: row of `GET /api/fleet`, carries `done: { at, note }` for a :Session: whose :DoneMark: stands, and `done: null` otherwise.
+  - `fleet bots tick` removes every :DoneMark: that no longer stands.
+
+  ***acceptance tests***
+  - An agent runs `fleet done --note "fixed the login test"` at `10:00`. `fleet list --json` shows `done: { at: <10:00 in ms>, note: "fixed the login test" }`. The :User: prompts it at `10:05`, and its row shows `done: null`. The next `fleet bots tick` removes the mark.
+
+> spec: §life.done-shown
+- A :Session: shows as done only while its status is `idle` and its `done` is set.
+  - `fleet list` (text) shows `done` with a `✓` in its status column and puts `[done: <note>]` before its title line.
+  - The :WebUi: session list and board show a Done chip and the note in place of the first prompt.
+
+> spec: §life.done-card
+- The :WebUi: conversation of a done :Session: ends with a Done card: `Done · <time>`, the note, and `Nothing waits on you here. Close it when you have read it, or write to pick it up again.`
+  - Its Close button takes two taps: the first turns it into `Tap again` for 5 s, the second closes the :Session: as Close in the session details does.
+
+> spec: §life.done-instruction
+- The :DoneInstruction: goes once below a prompt, after a blank line; for an empty prompt it is the whole prompt; a prompt already holding it is left as is.
+  - It goes below the prompt of `fleet spawn --ask-done`, whose :Session: runs in tmux.
+
+> spec: §life.ask-done
+- `fleet ask-done <target>` types the :DoneInstruction: into a running :Session: as `fleet send` does, and prints `asked <title> to report itself done when finished`.
+  - A :Session: not in tmux fails with `<title> is not in tmux — only a tmux session can report itself done`.
+  - A `waiting` :Session: fails with `<title> is waiting on you — answer it first (the keys would land in its prompt)`.
+
+> spec: §life.snooze-set
+- `fleet snooze <target> (--for <span> | --until <time>) [--json]` stores a :Snooze: in the :SnoozeState: from now until that time, replacing that :Session:'s earlier one.
+  - `--for`: a whole number with `m`, `h` or `d`, or a bare number of hours; at most 3650 days; otherwise `bad duration '<v>' (use 30m, 12h, 7d, or a number of hours)`.
+  - `--until`: epoch ms, an RFC 3339 time, or a local `YYYY-MM-DD HH:MM` (also with `T`, also with seconds); otherwise `bad time '<v>' (use 2026-11-13 09:00, an RFC 3339 time, or epoch ms)`.
+  - Neither given fails with `say how long: --for 4h, or --until "2026-11-13 09:00" (or --clear)`.
+  - A time not after now fails with `that time has already passed`.
+  - A :Session: whose session id is missing or starts with `pid-` fails with `this session has no session id yet`.
+  - It prints `<title> snoozed until <Day YYYY-MM-DD HH:MM> — it keeps running (fleet snooze <id> --clear to undo)`.
+
+> spec: §life.snooze-clear
+- `fleet snooze <target> --clear` removes the :Session:'s :Snooze:, whether it is still snoozed or back, and prints `<title>: no longer snoozed`, or `<title>: was not snoozed` when it had none.
+
+> spec: §life.snooze-json
+- `fleet snooze … --json` prints `{ host, sessionId, title, cleared, snooze: { at, until } | null }`.
+  - Setting: `cleared: false` and the new `snooze`.
+  - Clearing: `cleared` is whether there was one, and `snooze: null`.
+
+> spec: §life.snooze-stands
+- A :Snooze: stands while its :Session: is live and its :LastPrompt: is not after the snooze's `at`, also after `until` has passed.
+  - `fleet list --json`, and so every :Session: row of `GET /api/fleet`, carries `snooze: { at, until }` while it stands, and `snooze: null` otherwise.
+  - `fleet bots tick` removes every :Snooze: that no longer stands.
+
+> spec: §life.snooze-route
+- `POST /api/hosts/:host/sessions/:id/snooze` with `{ until }` or `{ clear: true }` runs `fleet --local snooze <session id> (--until <ms> | --clear) --json` on that :Host:.
+  - It answers 200 with the CLI's object plus `ok: true`, `id` and `name`, after the fleet list has been refreshed.
+  - 400 `until: a future time in epoch ms (or clear: true)` when `until` is not a whole number of ms in the future and `clear` is not `true`.
+  - 409 `this session has no session id yet` for a :Session: whose id is missing or starts with `pid-`.
+  - 501 when that :Host:'s :FleetCli: has no `snooze`; 502 when it fails, 504 when it times out.
+
+> spec: §life.snoozed-views
+- The :WebUi: leaves a :Session: whose `snooze.until` is ahead out of the session list, the board and the header's status counters, and lists it under Snoozed instead.
+  - Snoozed lists every :Host:'s snoozed sessions that match the search and host filter, soonest back first, each with the time it comes back.
+  - The views re-check snooze times every minute.
+
+> spec: §life.snooze-back
+- A :Session: whose `snooze.until` has passed is back: it is in the session list again, on top, with a Back chip.
+  - Opening a back :Session: in the :WebUi: clears its :Snooze: after 1.5 s (`{ clear: true }`).
+  - A prompt to it also ends the mark (§life.snooze-stands).
+
+  ***acceptance tests***
+  - The :User: snoozes a :Session: at `14:00` until `15:00`. It leaves the list and shows under Snoozed with `15:00`. At `15:00` it is back on top with a Back chip. The :User: opens it, and 1.5 s later the chip is gone and its row shows `snooze: null`.
+
+> spec: §life.snooze-picker
+- Snooze in the :WebUi: session details offers presets, each with the time it lands on, and a custom local date and time that must be in the future.
+  - Presets: `1 hour`, `4 hours`, `This evening` (18:00 today, offered only before 17:00), `Tomorrow morning` (9:00), `1 day`, `Next week` (next Monday 9:00).
+  - The browser turns the choice into epoch ms in its own time zone and sends `{ until }`.
+  - A snoozed :Session:'s details show `Snoozed until <time>` and offer to end it (`{ clear: true }`).
