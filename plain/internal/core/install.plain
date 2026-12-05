@@ -14,6 +14,8 @@ import:
 
 - :DeployScript: is `scripts/deploy.sh`: it deploys the `main` branch on the machine it runs on, from that machine's own checkout of the repo.
 
+- :DeployAll: is `scripts/deploy-all.sh`: it runs the :DeployScript: on every :Host: of the :Config: at once.
+
 - :FeatureGuide: is one HTML page that tours what Fleet does, with a screenshot of each screen, built by `scripts/guide/build.sh` into `scripts/guide/out/` (not committed).
 
 - :DemoApi: is `scripts/guide/mock.mjs`: a stand-in :WebServer: with invented data that the :FeatureGuide:'s screenshots are taken against.
@@ -69,6 +71,19 @@ import:
 
   ***acceptance tests***
   - On a host whose clean `main` checkout is one commit behind and runs the `fleet.web` agent, `ssh workstation '~/Code/project/scripts/deploy.sh'` pulls, builds, installs, restarts the agent and ends with `deploy: web server up on :7777`.
+
+> spec: §install.deploy-all
+- The :DeployAll: reads the :Host: list from `$FLEET_CONFIG`, else `~/.config/fleet/config.json`, and deploys all of them in parallel.
+  - Without that file it refuses with `deploy-all: no fleet config at <path> — run scripts/deploy.sh on this machine`, exit 1.
+  - :ThisHost: (the config's `self`) runs its own :DeployScript:.
+  - Every other :Host: runs, over ssh to its `ssh` alias, the :DeployScript: of the first checkout among `$FLEET_CHECKOUT`, `~/Code/fleet` and `~/.local/src/fleet`.
+  - A :Host: with none of them prints `deploy-all: no fleet checkout with scripts/deploy.sh on this host`.
+- It prints one line per :Host:, `<host>: <the last line of its deploy>`.
+- It exits 0 only when every :Host:'s last line is the one of §install.deploy-ready; else it prints `deploy-all: not live on: <hosts>` and exits 1.
+
+  ***acceptance tests***
+  - With hosts `laptop` (self) and `workstation` (ssh `workstation`, checkout `~/Code/fleet`) both reachable, `scripts/deploy-all.sh` prints `laptop: deploy: web server up on :7777` and `workstation: deploy: web server up on :7777`, exit 0.
+  - With `workstation` unreachable, its line shows the ssh error, then `deploy-all: not live on: workstation`, exit 1.
 
 > spec: §install.dev-server
 - `web/bin/dev.sh [port]` (also `npm run dev` in `web/`) runs the :WebServer: in the foreground on `[port]`, else `$FLEET_WEB_PORT`, else 7799, bound to `$FLEET_WEB_BIND`, else `127.0.0.1`.

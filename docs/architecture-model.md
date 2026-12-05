@@ -6,7 +6,7 @@ object in this shape. Fleet's viewer ([`web/arch-viewer`](../web/arch-viewer/REA
 Fleet doesn't care how the model is made: a compiler over spec files, a script that reads
 manifests, or a hand-written file all work.
 
-This is a stable contract (see CLAUDE.md → JSON contracts). Adding optional fields is fine.
+This is a stable contract (see AGENTS.md → JSON contracts). Adding optional fields is fine.
 Renaming, removing or retyping a field is a breaking change.
 
 ## Shape
