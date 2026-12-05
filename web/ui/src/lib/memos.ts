@@ -1,5 +1,13 @@
 // Voice memos: pure helpers for the Memos screen (lib/memoRecorder.ts records, the server saves).
 
+/**
+ * Why memos are off on this server, from its Settings → Features entry: `switch` when
+ * `web.features.memos` is false, else `key` (no OpenAI or ElevenLabs transcription key).
+ */
+export function memosOffCause(features: { id: string; enabled: boolean }[] | undefined): 'switch' | 'key' {
+  return features?.find((f) => f.id === 'memos')?.enabled === false ? 'switch' : 'key'
+}
+
 /** `#/memos` → { id: null }, `#/memos/<id>` → { id }, anything else → null. */
 export function parseMemosLocation(location: string): { id: string | null } | null {
   const m = /^\/memos(?:\/([^/?#]+))?\/?$/.exec(location)

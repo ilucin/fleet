@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatDuration, memoSessionPrompt, memoWhen, parseMemosLocation } from './memos'
+import { formatDuration, memoSessionPrompt, memoWhen, memosOffCause, parseMemosLocation } from './memos'
 
 describe('memos helpers', () => {
+  it('says why memos are off: the switch, else a missing key', () => {
+    expect(memosOffCause([{ id: 'memos', enabled: false }])).toBe('switch')
+    expect(memosOffCause([{ id: 'memos', enabled: true }])).toBe('key')
+    expect(memosOffCause(undefined)).toBe('key')
+  })
   it('parses the memos routes', () => {
     expect(parseMemosLocation('/memos')).toEqual({ id: null })
     expect(parseMemosLocation('/memos/2026-10-15-plan')).toEqual({ id: '2026-10-15-plan' })

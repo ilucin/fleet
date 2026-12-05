@@ -20,7 +20,7 @@ import { useSwipeBack } from '@/hooks/useSwipeBack'
 import { copyWithToast } from '@/lib/clipboard'
 import { discardPending, drain, inputLevel, startRecording, stopRecording } from '@/lib/memoRecorder'
 import type { PendingRecording } from '@/lib/memoStore'
-import { formatDuration, memoHref, memoSessionPrompt, memoWhen, parseMemosLocation } from '@/lib/memos'
+import { formatDuration, memoHref, memoSessionPrompt, memoWhen, memosOffCause, parseMemosLocation } from '@/lib/memos'
 import { cn } from '@/lib/utils'
 
 /**
@@ -92,7 +92,16 @@ function MemosHome() {
     <div className={cn(wrap, 'space-y-4')}>
       {settings.loaded && !settings.memos ? (
         <p className="rounded-xl border border-status-waiting/40 p-3 text-sm text-muted-foreground">
-          This server has no transcription key, so memos are off. Set <span className="font-mono">OPENAI_SPEECH_TO_TEXT_API_KEY</span> there (env or Keychain).
+          {memosOffCause(settings.features) === 'switch' ? (
+            <>
+              Voice memos are switched off on this server (<span className="font-mono">web.features.memos</span>). Turn them on in Settings → Features.
+            </>
+          ) : (
+            <>
+              This server has no transcription key, so memos are off. Set <span className="font-mono">OPENAI_SPEECH_TO_TEXT_API_KEY</span>, or{' '}
+              <span className="font-mono">ELEVENLABS_API_KEY</span> with <span className="font-mono">web.voice.provider: "elevenlabs"</span>, there (env or Keychain).
+            </>
+          )}
         </p>
       ) : (
         <RecorderCard />
