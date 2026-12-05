@@ -1,0 +1,127 @@
+---
+description: "VS Code in Fleet: `/code/<host>/…` serves VS Code's own web UI (`code serve-web`) for a :Host:'s files, through any :WebServer: of the fleet, and the :WebUi: shows it beside a session's chat."
+key: code
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :CodeSettings: is the :Config: key `web.code` of one :Host:, read by its :WebServer: at start: whether that server runs VS Code and which VS Code CLI it runs.
+
+- :CodeCli: is the VS Code command-line program a :WebServer: starts VS Code's web server with.
+
+- :CodeSocketDir: is the directory that holds the unix socket of VS Code's web server and the file with its process group id: `fleet-code-<uid>` under `$TMPDIR` when that is set and shorter than 60 characters, else under `/tmp`.
+
+- :CodeServer: is the `serve-web` process of the :CodeCli: that one :WebServer: runs for :ThisHost:'s files, reached only through a unix socket in the :CodeSocketDir:.
+
+- :CodePath: is a path `/code/<host>/<rest>` of a :WebServer:, outside the :HttpApi:; `<host>` is 1 to 64 of `A–Z a–z 0–9 . _ -`.
+
+- :CodeUrl: is the relative link `/code/<host>/?folder=<path, URL-encoded>` that opens VS Code on one absolute folder of a :Host:.
+
+- :CodeScreen: is the :WebUi: screen at `#/code/<host>/<session id>[/root/<checkout>]`: VS Code on one checkout of a :Session:, with the :Session:'s chat beside it. Each part is URL-encoded.
+
+***functional specs***
+
+> spec: §code.config
+- :CodeSettings: turn VS Code in Fleet on unless `web.code` is `false`, `null` or `{ "enabled": false }`, or the `code` feature switch is off (§feat.off-normalized).
+  - `web.code` may be absent, `true`, `false`, `null` or an object `{ cli }`; any other value stops the :WebServer: at start with `config.web.code must be true, false or { cli }`.
+  - `cli`: a path to the :CodeCli:, trimmed, `~` expanded; blank counts as unset.
+
+> spec: §code.cli
+- A :WebServer: picks its :CodeCli: when it starts a :CodeServer:, first match wins.
+  - `web.code.cli` when set, and only it: a path that does not exist means no :CodeCli:.
+  - Else the newest (by modification time) file `~/.vscode-server/code-<40 hex characters>`, the CLI VS Code Remote-SSH leaves behind.
+  - Else `/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code`, then the same under `~/Applications`.
+  - Else `code` in a directory of `PATH`.
+
+  ***acceptance tests***
+  - Without `web.code.cli`, with `~/.vscode-server/code-<commit A>` modified yesterday and `code-<commit B>` modified today, the :CodeServer: runs `code-<commit B>`; with `web.code.cli` `~/bin/missing-code`, it runs nothing and the request answers 503.
+
+> spec: §code.socket-dir
+- A :WebServer: keeps its :CodeServer: on a unix socket `vscode.sock` in the :CodeSocketDir:, with no TCP port and no connection token.
+  - It creates the :CodeSocketDir: with mode `0700` and sets that mode on each start.
+  - A :CodeSocketDir: owned by another user refuses the start with 503 `VS Code: <dir> belongs to another user`.
+
+> spec: §code.serve
+- The first request to a :CodePath: for :ThisHost: starts the :CodeServer:, and later requests reuse it while it runs.
+  - It runs `<cli> serve-web --socket-path <socket> --without-connection-token --accept-server-license-terms --server-base-path /code/<this host> --disable-telemetry`.
+  - It runs in its own process group, whose id the :WebServer: writes to `vscode.pgid` in the :CodeSocketDir: with mode `0600`.
+  - Before a start, the :WebServer: sends `SIGTERM` to the process group named in `vscode.pgid` and removes a leftover socket.
+  - Requests that arrive during a start wait for that same start.
+  - A start is ready when the socket answers `HEAD /`; it is tried every 250 ms for up to 120 seconds.
+  - A :CodeServer: that has exited is started again by the next request.
+
+  ***acceptance tests***
+  - On `laptop` with a :CodeCli:, the first `GET /code/laptop/?folder=%2Ftmp` starts one :CodeServer: with base path `/code/laptop` and is answered by it; a second request starts nothing new.
+
+> spec: §code.stop
+- When the :WebServer: stops, it sends `SIGTERM` to the :CodeServer:'s whole process group and removes `vscode.pgid`.
+
+> spec: §code.start-errors
+- A :CodeServer: that cannot start fails the request that needed it.
+  - Without a :CodeCli:: 503 `VS Code: no VS Code CLI on this host (set web.code.cli, or connect once with VS Code Remote-SSH)`.
+  - Not ready within 120 seconds: 502 `VS Code: VS Code did not start`.
+
+> spec: §code.error-page
+- A :CodePath: request that fails answers a small HTML page (`text/html; charset=utf-8`, `Cache-Control: no-store`) with the error text, not JSON.
+
+> spec: §code.guarded
+- A :CodePath: request and its WebSocket upgrade pass the request guard and `web.auth` as the access module says, before the request reaches VS Code.
+  - A WebSocket upgrade to any path outside `/code/` is refused with `HTTP/1.1 404 Not Found`.
+  - A refused upgrade gets only a status line: `403 Forbidden` from the guard, `401 Unauthorized` from `web.auth`.
+
+> spec: §code.local
+- A :CodePath: request for :ThisHost: is passed, method, path, query and body unchanged, to the :CodeServer:, and its answer comes back as it is.
+  - With VS Code in Fleet off here (§code.config), it answers 404 `VS Code in Fleet is off on this host (web.code)`.
+  - The `fleet_auth` cookie is removed from `Cookie`; other cookies pass.
+  - Hop-by-hop headers are dropped both ways.
+  - `Host` becomes the value of `x-fleet-code-host` when the request carries one (a :Peer: sets it), and that header is removed.
+  - A request with an `Origin` gets `Origin: http://<Host>`.
+  - A :CodeServer: that cannot be reached answers 502 `VS Code on <host> unreachable: <reason>`.
+
+  ***acceptance tests***
+  - A request to `/code/laptop/` with `Cookie: fleet_auth=secret; vscode-tkn=k` and `Origin: http://127.0.0.1:7777` reaches the :CodeServer: with `Cookie: vscode-tkn=k` and an `Origin` equal to `http://` plus its `Host`.
+
+> spec: §code.peer
+- A :CodePath: request for a :Peer: is piped to the same path and query on that :Peer:'s :WebServer:, which answers it as §code.local says.
+  - It uses the :Peer:'s token and network settings, as the hosts module says for every request to a :Peer:.
+  - `Origin`, `Referer`, the `fleet_auth` cookie and hop-by-hop headers are dropped.
+  - `x-fleet-code-host` is set to the browser's `Host`, unless the request already carries one.
+  - It is piped whether or not VS Code in Fleet is on at the :WebServer: that pipes it.
+  - A `<host>` that is neither :ThisHost: nor a :Peer: answers 404 `unknown host: <host>`.
+
+  ***acceptance tests***
+  - The browser on `http://laptop:7777` opens `/code/workstation/?folder=%2Ftmp`: `laptop` pipes it to `workstation` without the `fleet_auth` cookie, and the :CodeServer: on `workstation` sees `Host: laptop:7777`.
+
+> spec: §code.websocket
+- A WebSocket upgrade on a :CodePath: is passed on as §code.local and §code.peer say, and once the far side answers `101`, bytes flow both ways until either side closes.
+  - A far side that answers without upgrading passes its status on as the refusal.
+  - A failure before the upgrade answers `502 Bad Gateway`; VS Code off on this host or an unknown host answers `404 Not Found`.
+
+> spec: §code.url
+- A brief body carries a :CodeUrl: as `codeUrl` for its `gitRoot`, else its `absCwd`, and each of its `worktrees` one for its `path`.
+  - The :WebServer: that received the request builds them, as it builds the editor links.
+  - `codeUrl` is `null` when VS Code in Fleet is off on that :WebServer:, or the folder is not an absolute path.
+
+  ***acceptance tests***
+  - On `laptop` with VS Code in Fleet on, the brief of a :Session: on `workstation` in `/srv/project` (its git root) has `codeUrl` `/code/workstation/?folder=%2Fsrv%2Fproject`; with `web.code: false` on `laptop`, `codeUrl` is `null`.
+
+> spec: §code.entry
+- The :WebUi: opens the :CodeScreen: from three places, each only while the `code` feature is active (§feat.ui-active).
+  - Details → `VS Code in Fleet`, shown when the brief or one of its worktrees has a `codeUrl`.
+  - The `VS Code in Fleet` button of a worktree in the brief, shown when that worktree has a `codeUrl`; it opens that checkout.
+  - The command palette's `Code (VS Code in Fleet, beta)` for the selected :Session:.
+
+> spec: §code.screen
+- The :CodeScreen: shows VS Code for one checkout of the :Session: in a frame, with the :Session:'s chat beside it.
+  - The checkout is the `root` of the URL; else the first linked worktree; else the brief's `gitRoot`; else the first worktree; else `absCwd`.
+  - The frame loads that worktree's `codeUrl`, or the brief's `codeUrl` when the checkout is `gitRoot`.
+  - Without one it shows `This session works in no checkout this server can open in VS Code (web.code is off, or the session is outside git).`.
+  - The header shows `Code · <session title>`, the :Host:, and `<branch> · <checkout>` (`detached` without a branch).
+  - With more than one worktree, a Checkout select switches the checkout and replaces the URL's `root`.
+  - It offers a `VS Code app` link (the checkout's editor link, not on touch screens), Open in a new tab, and Back to session.
+  - The Session button shows or hides the chat; the choice is kept in the browser as `fleet.codeChat`, shown by default.
+
+  ***acceptance tests***
+  - A :Session: on `workstation` whose brief lists the checkout `~/Code/project` on `main` and the linked worktree `~/Code/worktrees/project-fix` on `fix`: `#/code/workstation/<id>` shows `fix · …/project-fix` in VS Code; picking `main` in Checkout changes the URL to `…/root/<encoded path>` and loads `~/Code/project`.
