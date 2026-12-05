@@ -64,12 +64,12 @@ pub(crate) fn request_within(
     )
     .map_err(|e| {
         Error::Other(format!(
-            "{e} — curl is needed for `fleet slack` and `fleet github`"
+            "{e} — curl is needed for `fleet slack`, `fleet github` and `fleet productive`"
         ))
     })?;
     let unreachable = || {
         Error::Other(format!(
-            "cannot reach the web server at {base} — Slack and GitHub connections run in it (start it: fleet web serve)"
+            "cannot reach the web server at {base} — Slack, GitHub and Productive connections run in it (start it: fleet web serve)"
         ))
     };
     if got.code != Some(0) {

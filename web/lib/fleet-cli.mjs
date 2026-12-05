@@ -49,12 +49,12 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
   }
 
   /**
-   * The naming pass: `fleet name --all --settled --apply` (or `-n name --all --settled` for a dry run).
-   * Generates task-shaped names for every session still carrying Claude's cwd+hash name that
-   * has said enough to be named from (a second prompt or a brief),
-   * and types `/rename` into them (the CLI holds ones waiting on a prompt). The CLI
-   * brings each renamed session's tmux name along (a slug of the title) — one rename
-   * path for everything, see docs/architecture.md → "Session titles".
+   * The naming pass: `fleet name --all --settled --adopt-tmux` (or `-n name --all --settled` for a
+   * dry run). Generates task-shaped titles into the name cache for every session still carrying
+   * Claude's cwd+hash name that has said enough to be named from (a second prompt or a brief);
+   * they are display-only, no `/rename` is typed. The one rename is `--adopt-tmux`: a session
+   * alone in a tmux session a human named takes that name — see docs/architecture.md →
+   * "Session titles".
    * Resolves { stdout, stderr } (human output, NO_COLOR); throws FleetCliError.
    */
   async function nameAll({ dryRun = false, timeoutMs: t = 300 * 1000 } = {}) {

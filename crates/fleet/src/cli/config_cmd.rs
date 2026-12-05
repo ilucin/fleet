@@ -133,7 +133,7 @@ pub fn restart_note(key: &str) -> Option<&'static str> {
     {
         return None;
     }
-    let at_start = ["web", "slack", "inbox", "peers", "self"];
+    let at_start = ["web", "slack", "inbox", "self"];
     let top = key.split('.').next().unwrap_or(key);
     at_start.contains(&top).then_some(
         "the web server reads this when it starts: restart it where it runs (launchctl kickstart -k gui/$(id -u)/fleet.web)",

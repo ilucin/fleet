@@ -752,7 +752,7 @@ export function normalizeConfig(
     });
   }
 
-  // web.autoName: the periodic `fleet name --all --apply` pass (lib/autoname.mjs).
+  // web.autoName: the periodic `fleet name --all --settled --adopt-tmux` pass (lib/autoname.mjs).
   const an = web.autoName == null ? {} : web.autoName;
   if (!isObject(an)) throw new Error('config.web.autoName must be an object { enabled, intervalMinutes }');
   if (an.enabled != null && typeof an.enabled !== 'boolean') throw new Error('config.web.autoName.enabled must be true or false');
@@ -762,7 +762,7 @@ export function normalizeConfig(
     if (!Number.isFinite(m) || m < 1) throw new Error(`config.web.autoName.intervalMinutes must be a number >= 1: ${an.intervalMinutes}`);
     intervalMinutes = m;
   }
-  let autoNameEnabled = an.enabled === true; // opt-in: it types /rename into sessions and spends model calls
+  let autoNameEnabled = an.enabled === true; // opt-in: it spends model calls (titles are display-only; --adopt-tmux renames to a hand-named tmux name)
   if (env.FLEET_WEB_AUTONAME != null && env.FLEET_WEB_AUTONAME !== '') autoNameEnabled = !/^(0|false|off|no)$/i.test(env.FLEET_WEB_AUTONAME);
   const autoName = { enabled: autoNameEnabled, intervalMinutes };
 

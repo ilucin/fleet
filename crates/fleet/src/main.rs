@@ -640,7 +640,7 @@ enum Commands {
         /// Machine-readable output
         #[arg(long)]
         json: bool,
-        /// Only this column: waiting-on-me, review-mine, ready-to-merge-mine, draft-mine, waiting-on-author
+        /// Only this column: waiting-on-me, review-mine, ready-to-merge-mine, draft-mine, waiting-on-author, unseen-mentions
         #[arg(long)]
         column: Option<String>,
         /// Fetch now, whatever the cache's age
@@ -795,7 +795,7 @@ enum GithubCmd {
         #[arg(long)]
         task: Option<String>,
         /// Put the session to sleep after it has been idle this long (like 12h, 1d); the next
-        /// event resumes it (default: never)
+        /// event resumes it (default: `connections.keep`)
         #[arg(long, value_name = "DURATION")]
         keep: Option<String>,
         #[arg(long)]
@@ -832,7 +832,7 @@ enum ProductiveCmd {
         #[arg(long)]
         task: Option<String>,
         /// Put the session to sleep after it has been idle this long (like 12h, 1d); the next
-        /// event resumes it (default: never)
+        /// event resumes it (default: `connections.keep`)
         #[arg(long, value_name = "DURATION")]
         keep: Option<String>,
         #[arg(long)]

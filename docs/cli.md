@@ -75,7 +75,7 @@ A machine whose config has `"spawn": false` (an always-on server that runs no ag
 [architecture](architecture.md#config)) refuses every command that starts an agent there — `spawn`,
 `spawn --from`, `handoff`, `stack spawn` (unless `--on` names another host), `pr spawn`, `task spawn`,
 `schedule add`, `bots run` and `restore <target> | --all` — with `<host> does not run agent sessions
-(config spawn: false)`, also when reached with `-H <host>` (the remote CLI reads its own config).
+(config spawn: false) — start it on another host with -H <host>`, also when reached with `-H <host>` (the remote CLI reads its own config).
 tmux-only commands (`new`, `tmux …`) still work.
 
 ### Harnesses
@@ -274,7 +274,7 @@ after the bridge first ran, and only requests of the account itself: a request o
 (a CODEOWNERS team that GitHub does not expand to members) starts nothing — name the account in
 CODEOWNERS, or let the team's auto-assignment pick it.
 `fleet config set github '{"host":"<host>","spawn":{"dir":"~/work","model":"opus","keep":"1d","from":["<login>"],"repos":["<owner>/<repo>"]}}'`
-(`keep`, default `1d`: such sessions sleep after that long idle; the next event resumes them, and if
+(`keep`, default `connections.keep`: such sessions sleep after that long idle; the next event resumes them, and if
 that fails a new session takes the connection over and reads the PR's history first). Once its PR is
 merged or closed, such a session is put to sleep as soon as it is idle (after a 10-minute grace);
 an ended connection shows `retired: true` then. Sessions connected by hand are left alone. `github.spawn`
@@ -333,7 +333,7 @@ reachable by its **full** session id. With `-H <host>` every form runs on that h
 | `--edit` | the body in `$VISUAL` / `$EDITOR` (default `vi`), saved as a human edit when changed. For a session on another host the brief is fetched over ssh (`fleet brief --json` there), edited here, and written back with `--set --expect-updated` |
 | `--set` | the markdown on stdin, saved as a human edit — the same rules as the web UI's save (`PUT`): it is authoritative for the body, the stored frontmatter is kept (the machine keys stay the server's), resource lines it removes are added to `dismissed` so they are never re-added, `editedAt` is stamped. `--expect-updated <iso>` refuses (exit 3, nothing written) unless the stored `updated` still is that (`""` = no brief yet) — what `--edit` uses so a brief regenerated while you were editing isn't overwritten. `-n` prints the result instead of writing it |
 | `--open` | open the session's git root (else its cwd) in VS Code: `code <path>`, or for a session on another host (`-H`) `code --remote ssh-remote+<its ssh dest> <path>` with the path from `fleet brief --json` there. `cursor` instead of `code` with `web.editor: "cursor"`. Needs the editor's command on `PATH`; `-n` prints the command |
-| `--regenerate` | POST `/api/hosts/<self>/sessions/<id>/brief/regenerate` to this host's web server (`hosts.<self>.web`, else `http://127.0.0.1:<web.port>`) via `curl`; prints whether it started or was queued. The model call runs in the background — read the result with `fleet brief` a little later. At the server's hourly cap: exit 3 with the wait. Needs a live session and a running web server (`fleet web serve`) |
+| `--regenerate` | POST `/api/hosts/<self>/sessions/<id>/brief/regenerate` to this host's web server (`web.bind` when it names one address — not `0.0.0.0` / `::` —, else `hosts.<self>.web`, else `http://127.0.0.1:<web.port>`) via `curl`; prints whether it started or was queued. The model call runs in the background — read the result with `fleet brief` a little later. At the server's hourly cap: exit 3 with the wait. Needs a live session and a running web server (`fleet web serve`) |
 
 ### Stacks
 
@@ -388,7 +388,7 @@ another host needs for its context line. The other forms need ssh. `--on <host>`
 | `fleet stack rename <stack> <label> [--json]` | rename the stack: the label (one line, ≤ 80 chars, cleaned like `--label`) in the frontmatter, the header line follows; `editedAt` stamped. `--json`: the StackView |
 | `fleet stack edit <stack>` | the body in `$VISUAL` / `$EDITOR`, saved as a human edit (with `--expect-updated` semantics; on another host fetched with `stack show --json` and written back with `stack set`) |
 | `fleet stack set <stack> [--expect-updated <iso>] [--json]` | the markdown on stdin, saved as a human edit: authoritative for everything but the header and `## Sessions` (regenerated); the stored machine keys stay; a `label:` in its frontmatter renames the stack; `editedAt` stamped. A stale `--expect-updated` is exit 3, nothing written (with `--json` stdout still carries `{ error, id, updated }`, the stored timestamp) |
-| `fleet stack sync [--input <src>] [--json]` | reconcile members with the live sessions: gone → `closed` (once; a session dormant after a reboot is left open), live → name refreshed; only changed files are rewritten. A member is judged only against its own host's sessions: without `--input` that is this machine (members on other hosts are left as they were); `--input <src>` (`-` = stdin: a `list --json` array or an `/api/fleet` body) brings the other hosts' live sessions, a host with `ok: false` in it is still not judged. `--json`: `{ host, changed: [ids], stacks: [StackView…] }`. Also runs implicitly (without input) in `list`, `show` and after `spawn` / `add` / `remove` |
+| `fleet stack sync [--input <src>] [--json]` | reconcile members with the live sessions: gone → `closed` (once; a session dormant after a reboot is left open), live → name refreshed; only changed files are rewritten. A member is judged only against its own host's sessions: without `--input` that is this machine (members on other hosts are left as they were); `--input <src>` (`-` = stdin: a `list --json` array or an `/api/fleet` body) brings the other hosts' live sessions, a host with `ok: false` in it is still not judged. `--json`: `{ host, changed: [ids], stacks: [StackView…] }`. Also runs implicitly (without input) first in `list`, `show`, `new`, `ensure`, `add`, `remove`, `lead`, `rename`, `edit` and `spawn` (not in `set` or `rm`) |
 | `fleet stack rm <stack> [-f] [--json]` | delete the stack's file (asks unless `-f`; `--json` needs `-f`) → `{ removed: id }` |
 
 **StackView** (`--json`; the web API serves it as-is):
@@ -501,7 +501,7 @@ alone lists. Alias: `fleet t …`; `enter` (alias `e`), `last` and `new` also ex
 | command | does |
 | --- | --- |
 | `fleet tmux list [-q] [--json]` (alias `ls`) | sessions, most recently attached first (`-q`: names only). The text view adds [dormant](#session-recovery) sessions, dimmed and marked `◌ … dormant`; `-q` and `--json` list live sessions only |
-| `fleet tmux enter <query>` (alias `e`) | attach by exact > prefix > substring match (case-insensitive); a [dormant](#session-recovery) session is restored first when no live one matches |
+| `fleet tmux enter <query>` (alias `e`) | attach by exact > exact ignoring case > prefix > substring match (prefix and substring ignore case); a [dormant](#session-recovery) session is restored first when no live one matches |
 | `fleet tmux last` | attach to the session you were in before the current one |
 | `fleet tmux new [name] [-d] [-C <dir>] [-- cmd]` | attach to, or create, a session (default `main`). `-d` creates without attaching |
 | `fleet tmux kill <query> [-f]` | kill a session (asks first; `-f` skips) |
@@ -562,8 +562,8 @@ session is restored only by name (never by `--all` / `restore.onBoot`) and keeps
 membership meanwhile. The `watch` header shows `· N dormant` while there are any.
 
 Sessions closed within a boot are kept separately as **recently closed** (`--closed`) for config
-`restore.keepClosedDays` (default 7, `0` = off; newest 50): a closed tmux session (one that had a
-Claude pane), a Claude session closed outside tmux, or a Claude session that exited while its
+`restore.keepClosedDays` (default 7, `0` = off; newest 50): a closed tmux session (one that had an
+agent pane — Claude, Codex or pi), a Claude session closed outside tmux, or a Claude session that exited while its
 tmux pane lived on (`/exit`). They show up at once, are never dormant — never part of `--all`,
 `restore.onBoot`, `fleet enter`, groups or stacks — and a reboot within 5 minutes of closing
 makes them dormant instead.
@@ -624,7 +624,7 @@ JSON shapes:
 | --- | --- |
 | `fleet exec [-C <dir>] [-t] -- <cmd…>` | run a command on the host, outside tmux (cwd defaults to `$HOME`; `-t` allocates a tty) |
 | `fleet ssh [cmd…]` | plain shell on the host, no tmux |
-| `fleet doctor` | reachability, dispatch mode and why, tools and versions on both ends, config sanity |
+| `fleet doctor` | `self`, default host and ssh multiplexing state; reachability, tools and versions on both ends, config sanity |
 
 ## Setup
 
@@ -666,7 +666,7 @@ graphql`, its auth — run `gh auth login` once). Config: `prs` in [the config](
 | --- | --- |
 | `fleet prs [--json] [--column C] [--refresh \| --cached]` | four searches (`is:pr is:open archived:false` plus `prs.orgs` / `prs.repos`), in parallel, 50 per page up to 4 pages each: `author:@me` → **draftMine** (draft) · **readyToMergeMine** (review decision approved) · **reviewMine**; `user-review-requested:@me` (asked of you by name — team requests are left out) → **waitingOnMe**; `reviewed-by:@me -author:@me` whose latest review from you is not an approval → **waitingOnAuthor**. A PR is listed once, in the first of those that claims it. The fourth, `mentions:@me` (25 per page, with each PR's last 30 comments and last 20 reviews), finds the latest `@you` by someone else in the description, a comment, a review or a review comment (`mention`); until you comment or review on that PR after it, or mark it seen (`fleet pr seen`), the PR is in **unseenMentions** instead of its own column, and a PR there only for a mention leaves the list once it is seen. Fetches when the cache is older than `prs.refresh` (default `5m`); `--refresh` always fetches, `--cached` never does. A failed fetch serves the cache with a warning (`stale`, `error`). Each PR is matched to a repo under the [`repos`](#repos) roots by directory name (by `origin` when two share it), and to the worktree that has its head branch checked out. `--column` takes `waiting-on-me`, `waitingOnMe`, … Cache: `${XDG_CACHE_HOME:-~/.cache}/fleet/prs.json` (`FLEET_PRS_CACHE`) |
 
-| `fleet pr checkout <pr> [--json]` | check one PR out in a worktree. `<pr>` is `owner/repo#123`, `repo#123` (its owner from the cache; ambiguous → error with the candidates) or the PR's URL. Asks GitHub for its head (`gh api repos/O/R/pulls/N`), finds the repo under the [`repos`](#repos) roots, and when no worktree has the branch yet: `git fetch origin <branch>`, then `git worktree add` at `<prs.worktrees>/<repo>-<branch slug>` (`-pr<N>` appended when taken) — on the local branch if there is one, else a new one tracking `origin/<branch>`. A fork's PR gets `pr-<N>` from `pull/<N>/head`. Existing branches are never reset or moved. `-n` changes nothing. `--json`: `{ owner, repo, number, title, url, headBranch, baseBranch, crossRepository, branch, path, repoPath, created, contextLine }` (`created: false` — it was already checked out) |
+| `fleet pr checkout <pr> [--json]` | check one PR out in a worktree. `<pr>` is `owner/repo#123`, `repo#123` (its owner from the cache; ambiguous → error with the candidates) or the PR's URL. Asks GitHub for its head (`gh api repos/O/R/pulls/N`), finds the repo under the [`repos`](#repos) roots, and when no worktree has the branch yet: `git fetch origin <branch>`, then `git worktree add` at `<prs.worktrees>/<repo>-<branch slug>` (`-pr<N>` appended when taken) — on the local branch if there is one, else a new one tracking `origin/<branch>`. A fork's PR gets `pr-<N>` from `pull/<N>/head`, force-fetched (`+pull/<N>/head:pr-<N>`), so an existing local `pr-<N>` no worktree has checked out moves to the PR's head. Other existing branches are never reset or moved. `-n` changes nothing. `--json`: `{ owner, repo, number, title, url, headBranch, baseBranch, crossRepository, branch, path, repoPath, created, contextLine }` (`created: false` — it was already checked out) |
 | `fleet pr seen <pr> [--json]` | mark the PR's @mentions of you so far seen: out of **unseenMentions** (a later mention brings it back). `<pr>` as for `pr checkout`. Kept per machine in `${XDG_STATE_HOME:-~/.local/state}/fleet/prs-seen.json` (`FLEET_PRS_SEEN`; marks older than 180 days are dropped). `-n` changes nothing. `--json`: `{ pr: "owner/repo#123", seenAt, applied }` |
 | `fleet pr approve <pr> [--body TEXT] [--json]` | approve the PR on GitHub (`gh pr review --approve`, as `gh`'s login), mark its mentions seen, then `pr sync` it: it leaves **waitingOnMe** / **waitingOnAuthor** without a full fetch. `-n` changes nothing. `--json`: `{ pr, cached, column, applied }` (`column: null`: no longer listed) |
 | `fleet pr dismiss <pr> [--undo] [--json]` | take the PR off your list in Fleet only (nothing on GitHub) until it gets new commits (its head moves); `--undo` brings it back. Kept per machine in `${XDG_STATE_HOME:-~/.local/state}/fleet/prs-dismissed.json` (`FLEET_PRS_DISMISSED`; marks older than 180 days are dropped). `--json`: `{ pr, dismissed, applied }` |

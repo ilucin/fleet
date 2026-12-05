@@ -1,6 +1,6 @@
-// Browser guards. The server has no auth of its own: it trusts the network it listens on (a
-// tailnet, see web.bind). That trust does not cover a web page open in a browser on that network,
-// which can send requests to this server too. Two checks close that:
+// Browser guards. Without `web.auth` (optional token auth, lib/auth.mjs) the server trusts the
+// network it listens on (a tailnet, see web.bind). That trust does not cover a web page open in a
+// browser on that network, which can send requests to this server too. Two checks close that:
 //
 // - Host (DNS rebinding): a request must name this server by an IP address, a loopback name, a
 //   fleet host (its name or its web url's host), this machine's hostname, a `*.ts.net` name or a

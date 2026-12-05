@@ -1,8 +1,8 @@
 # fleet-web
 
 HTTP API + mobile-first PWA for supervising and steering Claude Code sessions across your
-hosts. The server is Node ≥ 22 with zero npm dependencies and no build step; no auth (keep it on
-a private network such as a Tailscale tailnet). The UI is `ui/`, a React + shadcn/ui app
+hosts. The server is Node ≥ 22 with zero npm dependencies and no build step; optional token auth (`web.auth`;
+without it, keep the server on a private network such as a Tailscale tailnet). The UI is `ui/`, a React + shadcn/ui app
 (**built**: `npm --prefix ui ci && npm --prefix ui run build`, or `fleet web build`; output
 `ui/dist/`, gitignored) — see [ui/README.md](./ui/README.md). Design, config mapping and the full
 API: [ARCHITECTURE.md](./ARCHITECTURE.md).

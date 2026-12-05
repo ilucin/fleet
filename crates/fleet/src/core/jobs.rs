@@ -46,10 +46,10 @@
 //! pattern, polled by the same tick — see [`crate::core::gh_watch`].
 //!
 //! A bot with `on.slack` is a resident: `{ "channel": "<channel link>", "mode": "mention" |
-//! "proactive", "task": "<the link's instructions>" }`. Fleet keeps exactly one session of it
-//! live, linked to that channel for good (`fleet slack link --for forever`), its prompt the
-//! link's first message. A tick with no live session starts one; a live one that lost its link is
-//! linked again; never a second one. `keep` / `closeDone` don't apply: pause the bot to stop it.
+//! "proactive", "task": "<the connection's instructions>" }`. Fleet keeps exactly one session of
+//! it live, connected to that channel for good (`fleet slack connect --for forever`), its prompt
+//! the connection's first message. A tick with no live session starts one; a live one that lost
+//! its connection is connected again; never a second one. `keep` / `closeDone` don't apply: pause the bot to stop it.
 //! Its sessions run in this host's Slack bridge (`slack.host`).
 //!
 //! State (`$FLEET_JOBS_DIR`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/jobs`):
@@ -641,8 +641,9 @@ fn job_from_value(name: &str, v: &Value) -> std::result::Result<Job, String> {
 
 // --- resident (on.slack) ---------------------------------------------------------
 
-/// `on.slack`: a resident bot. Fleet keeps exactly one session of it live, linked to one Slack
-/// channel for good; when it is gone (or its link is), the next tick starts (or links) it again.
+/// `on.slack`: a resident bot. Fleet keeps exactly one session of it live, connected to one Slack
+/// channel for good; when it is gone (or its connection is), the next tick starts (or connects) it
+/// again.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlackOn {
     /// The channel's link (`https://<workspace>.slack.com/archives/C…`).
@@ -651,7 +652,7 @@ pub struct SlackOn {
     pub channel: String,
     /// `mention` (woken when mentioned, or in a thread it posted in) or `proactive` (every message).
     pub mode: String,
-    /// The link's instructions (`fleet slack link --task`); default: follow the bot's prompt.
+    /// The connection's instructions (`fleet slack connect --task`); default: follow the bot's prompt.
     pub task: Option<String>,
 }
 

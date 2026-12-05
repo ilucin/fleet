@@ -545,7 +545,7 @@ fn start(j: &Job, trigger: &str, slot: Option<i64>, branch: Option<&Branch>) -> 
         (None, None) => jobs::session_name(&j.name, &id),
     };
     let path_s = prompt_file.display().to_string();
-    // A resident starts with no prompt: it goes in with the link's intro, so the session never
+    // A resident starts with no prompt: it goes in with the connection's intro, so the session never
     // works on it before it knows it is in Slack (as `fleet spawn --slack`).
     let prompt = if run.prompt_file.is_some() && j.slack.is_none() {
         Prompt::File(&path_s)
@@ -616,7 +616,7 @@ fn start(j: &Job, trigger: &str, slot: Option<i64>, branch: Option<&Branch>) -> 
 /// registering, and a failing bridge is not hammered every minute.
 const RESIDENT_RETRY_MS: i64 = 5 * 60 * 1000;
 
-/// The link a resident's session gets: its channel, for good.
+/// The Slack connection a resident's session gets: its channel, for good.
 fn resident_link(j: &Job, on: &jobs::SlackOn) -> crate::cli::slack::SpawnLink {
     crate::cli::slack::SpawnLink {
         url: on.url.clone(),
@@ -631,7 +631,7 @@ fn resident_link(j: &Job, on: &jobs::SlackOn) -> crate::cli::slack::SpawnLink {
     }
 }
 
-/// The active link of `sessions` (one of them) to the resident's channel, as a whole channel.
+/// The active connection of `sessions` (one of them) to the resident's channel, as a whole channel.
 fn resident_linked<'a>(
     on: &jobs::SlackOn,
     sessions: &[&Session],
@@ -659,8 +659,8 @@ fn resident_words(on: &jobs::SlackOn, live: &[&Session], links: &Option<Vec<Valu
     }
 }
 
-/// One tick of a resident: start its session when none is live; link the live one again when it
-/// lost its link. Never a second session. → whether it started (or failed to start) one.
+/// One tick of a resident: start its session when none is live; connect the live one again when it
+/// lost its connection. Never a second session. → whether it started (or failed to start) one.
 fn resident_tick(j: &Job, quiet: bool, rows: &mut Option<Vec<Session>>) -> Result<(bool, usize)> {
     let Some(on) = &j.slack else {
         return Ok((false, 0));

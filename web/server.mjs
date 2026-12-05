@@ -746,7 +746,7 @@ servers[0].listen(config.port, addresses[0], () => {
   log(`[fleet-web] fleet=${config.fleetBin} tmux=${config.tmux} ui=${config.uiDir ?? '(none)'}`);
   if (config.autoName.enabled) {
     autoNamer.start();
-    log(`[fleet-web] autoname every ${config.autoName.intervalMinutes}m (fleet name --all --apply)`);
+    log(`[fleet-web] autoname every ${config.autoName.intervalMinutes}m (fleet name --all --settled --adopt-tmux)`);
   } else {
     log('[fleet-web] autoname off (web.autoName.enabled = false)');
   }

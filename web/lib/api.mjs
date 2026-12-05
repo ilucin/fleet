@@ -234,7 +234,7 @@ export const DEFAULT_QUICK_REPLIES = [
  *   queue       lib/queue.mjs#createPromptQueue (…/queue: prompts that wait for the run to end; absent → 501)
  *   beads       lib/beads.mjs#createBeads (…/beads, …/beads/:id: the session's bd issues; absent → disabled)
  *   briefs      lib/briefs.mjs instance (brief, brief/regenerate; absent → 501)
- *   notes       lib/notes.mjs instance (notes/tree|search|file|raw; absent → 501: web.notes.root unset)
+ *   notes       lib/notes.mjs instance (notes/tree|search|file|raw; absent → 501: web.brain.root unset)
  *   spawnDirs   lib/spawn-dirs.mjs#createSpawnDirsEditor (GET/PUT spawn-dirs; absent → 501)
  *   architectures lib/architectures.mjs#createArchitectures (…/architectures: settings, builds, the viewer page; absent → 501)
  *   archTalks   lib/arch-talk.mjs#createArchTalks (…/architectures/:id/talk: an agent to talk with about a map; absent → 501)
@@ -2504,7 +2504,7 @@ export function createApi({
   }
 
   async function localNotes(action, url) {
-    if (!notes) throw new HttpError('notes are not configured on this host (web.notes.root)', 501);
+    if (!notes) throw new HttpError('notes are not configured on this host (web.brain.root)', 501);
     if (action === 'tree') return { status: 200, body: { host: config.self, ...(await notes.tree()) } };
     if (action === 'search') {
       const limit = clampLines(url.searchParams.get('limit'), 50, 1, 200);
