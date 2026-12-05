@@ -1,0 +1,140 @@
+---
+description: "Who may reach a Fleet web server: the listen addresses, the Host and Origin guard, the optional token auth (`web.auth`) and the sandbox of the file-serving routes."
+key: access
+import:
+  - internal/fleet
+exported_concepts:
+  - ":FileSandbox:"
+---
+
+***definitions***
+
+- :ListenAddresses: are the addresses a :WebServer: listens on, all on the one port of `web.port`.
+
+- :RequestGuard: is the check every request to a :WebServer: passes before anything else: the name it reaches the server by (`Host`), and the page it comes from (`Origin`).
+
+- :FleetName: is a name the :RequestGuard: knows as this fleet's own:
+  - the name of :ThisHost: and of each :Peer:;
+  - the host part of each `hosts.<name>.web` URL;
+  - this machine's hostname, lowercased, also without `.local` and with `.local` added;
+  - each `web.allowedHosts` entry, trimmed and lowercased.
+
+- :LoopbackName: is `localhost`, any name ending in `.localhost`, `ip6-localhost`, `ip6-loopback`, an IPv4 address starting with `127.`, or `::1`.
+
+- :AuthToken: is the secret that `web.auth` asks every request to a :WebServer: to carry: at least 32 characters, read from `web.auth.tokenFile` when set, else from the Keychain service `web.auth.keychain`.
+
+- :WebAuth: is the optional token auth of a :WebServer:, on when `web.auth` names where its :AuthToken: is kept.
+
+- :LoginPassword: is an optional second secret `/login` accepts, one a person can type on a phone: at least 8 characters, from `web.auth.passwordFile`, else the Keychain service `web.auth.passwordKeychain`.
+
+- :AuthCookie: is the `fleet_auth` cookie a browser holds after `/login`: the lowercase hex HMAC-SHA256 of the text `fleet-web-session`, keyed with the :AuthToken:.
+
+- :FileSandbox: is the set of directories the file routes of a :Session: (`/api/hosts/<host>/sessions/<id>/files/stat|raw|open|plain`) may serve from, on that :Session:'s :Host:.
+  - That :Host:'s `$HOME`.
+  - The :Session:'s cwd.
+  - Claude Code's per-user temp directory `/tmp/claude-<uid>`, when it is a directory owned by this user that its group and others cannot write.
+
+***functional specs***
+
+> spec: §access.bind-default
+- A :WebServer: without a :Config: listens on `127.0.0.1` only; with a :Config: it listens on `0.0.0.0` unless `web.bind` names an address.
+  - `FLEET_WEB_BIND` overrides both.
+
+> spec: §access.listen-addresses
+- The :ListenAddresses: follow the bind address:
+  - `0.0.0.0`, `::` or a :LoopbackName: is the only address.
+  - Any other address (a tailnet IP) is listened on, plus `127.0.0.1`, or `::1` when the address is IPv6.
+  - A :WebServer: that cannot listen on one of them (an address not up yet) exits with code 1.
+
+  ***acceptance tests***
+  - With `web.bind` `100.x.y.z` and `web.port` `7777`, the :WebServer: answers on `http://100.x.y.z:7777` and `http://127.0.0.1:7777`, and not on the machine's LAN address.
+
+> spec: §access.guard-host
+- The :RequestGuard: refuses a request whose `Host` the :WebServer: should not be reached by.
+  - A missing or unparseable `Host` gets 400 `{ "error": "missing or bad Host header" }`.
+  - A `Host` name (lowercased, port removed) passes when it is an IP address, a :LoopbackName:, a name ending in `.ts.net`, or a :FleetName:.
+  - Any other name gets 403 `{ "error": "host not allowed: <name> (add it to web.allowedHosts)" }`.
+  - `web.allowedHosts` containing `"*"` lets every name pass.
+
+  ***acceptance tests***
+  - A request with `Host: evil.example:7777` gets 403 naming `evil.example`; the same request with `web.allowedHosts: ["evil.example"]` reaches the :HttpApi:.
+
+> spec: §access.guard-origin
+- The :RequestGuard: refuses a request that a browser sends from a page of another site.
+  - A request without `Origin` passes: the :FleetCli:, curl, a :Peer: proxying.
+  - An `Origin` whose `host:port` equals the `Host` header passes.
+  - An `Origin` whose host is a :LoopbackName: or a :FleetName: passes.
+  - Any other `Origin` gets 403 `{ "error": "cross-origin request refused: <origin>" }`; an unparseable one gets 403 `cross-origin request refused`.
+  - A refusal is logged as `[guard] refused <method> <url>: <error>`.
+
+  ***acceptance tests***
+  - `POST /api/hosts/laptop/spawn` with `Origin: https://evil.example` gets 403 and starts nothing; the same request with `Origin: http://localhost:5173` passes the guard.
+
+> spec: §access.guard-first
+- The :RequestGuard: runs before :WebAuth: and before any route, for plain requests and for WebSocket upgrades alike.
+
+> spec: §access.allowed-hosts-config
+- `web.allowedHosts` must be an array of non-blank strings; otherwise the :WebServer: refuses to start with `config.web.allowedHosts must be an array of host names`.
+  - The default is `[]`.
+
+> spec: §access.auth-config
+- :WebAuth: is on when `web.auth` has `keychain` or `tokenFile`; without `web.auth` the :WebServer: has no auth.
+  - `web.auth` must be an object; `keychain` and `passwordKeychain` non-blank strings; `tokenFile` and `passwordFile` non-blank paths, `~` allowed.
+  - A `web.auth` with neither `keychain` nor `tokenFile` stops the :WebServer: at start with `config.web.auth.keychain (or tokenFile) is required (where the token is kept)`.
+
+> spec: §access.secrets
+- The :AuthToken: and the :LoginPassword: are read on first use, trimmed, and kept once read.
+  - A Keychain item is read with `security find-generic-password -s <service> -w`.
+  - A file wins over its Keychain item when both are set.
+  - A file whose group or others may read or write it (`mode & 077`) is refused, as if it were missing, and logged once with `chmod 600`.
+  - A value shorter than the minimum (32 for the token, 8 for the password) is refused and logged once.
+  - A secret that is missing or refused is tried again after 30 seconds.
+
+> spec: §access.auth-check
+- With :WebAuth: on, every request needs the :AuthToken:, from loopback too, except `/api/health`, which stays open.
+  - The request passes with `Authorization: Bearer <token>` or with a valid :AuthCookie:.
+  - The :LoginPassword: never works as a Bearer token.
+  - A refused page navigation (a `GET` or `HEAD` outside `/api/` that accepts `text/html`) is redirected with 302 to `/login`.
+  - Any other refused request gets 401 `{ "error": "unauthorized (web.auth): send the token as a Bearer header or sign in at /login" }` with the header `x-fleet-auth: login`.
+
+  ***acceptance tests***
+  - A server with :WebAuth: on: `GET /api/fleet` from `127.0.0.1` without a token gets 401 with `x-fleet-auth: login`; with `Authorization: Bearer <token>` it gets 200; `GET /api/health` without a token gets 200.
+
+> spec: §access.fail-closed
+- With :WebAuth: on and the :AuthToken: not readable (no item, a locked Keychain, no file yet), every request but `/api/health` gets 503.
+  - The body is `{ "error": "web.auth: the token is not readable from the Keychain (missing, or the Keychain is locked)" }`.
+
+> spec: §access.login
+- With :WebAuth: on, `/login` signs a browser in.
+  - `GET /login` returns the sign-in page; it asks for the "password or token" when a :LoginPassword: is readable, else for the "token".
+  - `POST /login` takes `token=` from a form, or `{ "token": … }` as JSON; the value may be the :AuthToken: or the :LoginPassword:.
+  - A right value answers 303 to `/` and sets the :AuthCookie: with `Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`, plus `Secure` over TLS or with `X-Forwarded-Proto: https`.
+  - A wrong value answers, after one second, 401 with the sign-in page and `Wrong password or token.`.
+  - `POST /logout` answers 303 to `/login` and clears the :AuthCookie: (`Max-Age=0`).
+
+  ***acceptance tests***
+  - A phone posts the :LoginPassword: to `/login`, gets 303 to `/` with `fleet_auth`, and `GET /api/fleet` with that cookie gets 200; after the :AuthToken: is replaced and the :WebServer: restarted, the same cookie gets 401.
+
+> spec: §access.login-rate-limit
+- After 5 wrong `POST /login` attempts within 15 minutes, `/login` answers 429 with `Retry-After: 900` and `Too many wrong attempts. Try again in a few minutes.` until the oldest attempt is 15 minutes old.
+  - A login while the :AuthToken: is not readable answers 503 and does not count as a wrong attempt.
+
+> spec: §access.sandbox
+- A file route serves a path only when it is inside the :FileSandbox:, both as written and after following symlinks (`realpath`).
+  - A path may be `~`, `~/…`, absolute, or relative to the :Session:'s cwd; `~user/…`, a NUL byte or more than 4096 characters is refused with 400 and the error `bad path`.
+  - A path outside the :FileSandbox:, or a symlink that leads out of it, is refused with 403 and the error `outside the allowed directories`.
+  - A missing path gets 404 and the error `not found`.
+  - `files/raw` and `files/open` answer these as `{ "error": "<error>: <path>" }`.
+  - `files/stat` reports a refused path as `exists: false` with `forbidden: true`, and no size.
+
+  ***acceptance tests***
+  - For a :Session: in `~/Code/project`, `files/stat` finds `README.md` and `~/Code/project/main.rs`; `/etc/hosts`, `../../outside/secret.txt` and `~/link-out/secret.txt` (a symlink to outside `$HOME`) come back `forbidden: true`.
+  - For a :Session: whose cwd is outside `$HOME`, a file in that cwd is found and `../x` next to it is `forbidden: true`.
+
+> spec: §access.sandbox-secrets
+- A file route never serves a secret store under `$HOME`, even though it is inside the :FileSandbox:: it gets 403 and the error `not served (secrets)`.
+  - The directories `.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`, `.password-store`, `.config/gh` and `Library/Keychains`, and everything under them.
+  - Any file named `.envrc`, `.netrc`, `.pgpass`, `.env` or `.env.<anything>`, wherever it is.
+
+  ***acceptance tests***
+  - `files/stat` with `~/.ssh/id_ed25519` and `.env` in a project returns both as `forbidden: true`.
