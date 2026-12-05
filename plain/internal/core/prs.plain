@@ -1,0 +1,304 @@
+---
+description: "The GitHub pull requests that need the user: `fleet prs` (columns, @mentions, cache, seen and dismissed marks, local worktrees), `fleet pr checkout|spawn|seen|approve|dismiss|sync|cleanup-worktrees`, the `prs` config, and the web Pull requests screen with its routes."
+key: prs
+import:
+  - internal/fleet
+requires:
+  - internal/core/spawn
+exported_concepts:
+  - :PullRequest:
+---
+
+***definitions***
+
+- :PrsSettings: is :Config: `prs` of one :Host:: which pull requests `fleet prs` searches, how long its cache lasts and where `fleet pr checkout` puts worktrees. Read leniently.
+  - `orgs`: organization names; `repos`: `owner/name` entries. Neither set means all of GitHub.
+  - `refresh`: the cache's maximum age, a span of at least `1m`, default `"5m"`.
+  - `worktrees`: the worktree directory, default `"~/Code/worktrees"`.
+
+- :PrScope: is the search qualifiers every query shares, built from :PrsSettings:: `org:<org>` for each org, then `repo:<owner/name>` for each repo, space-separated (GitHub ORs them); empty for all of GitHub.
+
+- :PrColumn: is why a pull request needs the :User:, in display order:
+  - `unseenMentions` (`Unseen mentions`), `waitingOnMe` (`Waiting on me`), `reviewMine` (`Mine, in review`), `readyToMergeMine` (`Mine, ready to merge`), `draftMine` (`My drafts`), `waitingOnAuthor` (`Waiting on author`).
+
+- :PrMention: is the latest `@<login>` of the :User: by someone else on a pull request: `{ at, author, url, excerpt, answered, seen }`.
+  - `url`: where it was said; `excerpt`: the line it is on; `answered`: the :User: commented or reviewed on the pull request after it; `seen`: answered, or marked seen after it.
+
+- :PullRequest: is one open pull request in a :PrColumn:, the row of `fleet prs --json`: `{ column, owner, repo, number, title, url, author, draft, createdAt, updatedAt, additions, deletions, changedFiles, size, baseBranch, headBranch, crossRepository, headOid, reviewDecision, checks, comments, requestedReviewers, myReview, mention?, tasks?, rotting, local? }`.
+  - `crossRepository`: its head branch lives in a fork.
+  - `myReview`: `{ state, at, newCommits }`, the :User:'s latest review, `state` one of `approved`, `changesRequested`, `commented`, `dismissed`, `pending`; `newCommits`: the head moved since.
+  - `local`: `{ repoPath, worktree }`, where its repo and its head branch are checked out on the answering :Host:.
+
+- :PrsCache: is the last successful fetch: `$FLEET_PRS_CACHE`, else `${XDG_CACHE_HOME:-~/.cache}/fleet/prs.json`, shaped `{ version: 1, user, scope, fetchedAt, truncated, prs }`.
+  - `user`: the :User:'s GitHub login; `scope`: the :PrScope: it was fetched with.
+
+- :PrKey: is how a pull request is marked seen or dismissed: `<owner>/<repo>#<number>`, lowercase.
+
+- :SeenMarks: is the file of mentions the :User: marked seen: `$FLEET_PRS_SEEN`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/prs-seen.json`, shaped `{ "<PrKey>": <ms> }`.
+
+- :DismissedMarks: is the file of pull requests taken off the list in Fleet only: `$FLEET_PRS_DISMISSED`, else `prs-dismissed.json` beside the :SeenMarks:, shaped `{ "<PrKey>": { at, head } }`.
+  - `head`: the head commit when dismissed, `null` when it was not in the :PrsCache:.
+
+- :PrRef: is how a command names one pull request: `owner/repo#123`, `repo#123` or its GitHub URL (`…github.com/<owner>/<repo>/pull/<n>[/…]`).
+  - `owner` and `repo` are letters, digits, `-`, `_` and `.`, and do not start with `.`.
+
+- :PrLocalBranch: is the local branch a pull request is checked out on: its head branch, or `pr-<number>` when `crossRepository`.
+
+- :PrContextLine: is the first prompt of a session on a pull request: ``You're working on pull request <owner>/<repo>#<n> "<title>" (<url>): branch `<branch>` (into `<base>`), checked out in the worktree <path> — work there. `gh pr view <n>` and `gh pr diff <n>` show its description, review comments, CI and diff.``
+  - `<branch>` is the :PrLocalBranch:; line breaks in the title become spaces.
+
+***functional specs***
+
+> spec: §prs.settings
+- The :FleetCli: reads :PrsSettings: leniently: a bad part falls back to its default and `fleet prs`, `fleet pr checkout` and `fleet pr cleanup-worktrees` print it as `warning: <problem>`.
+  - Problems: `prs.<key>: <value> is not a name` (an entry that is empty or holds whitespace), `prs.<key> must be a list, not <value>`, `prs.refresh: <value> is not a duration of at least 1m`, `prs.worktrees: <value> is not a path`.
+
+> spec: §prs.gh
+- `fleet prs` and `fleet pr` reach GitHub only through `gh`: `$FLEET_GH`, else :Config: `gh`, else `gh` found as the shared module says.
+  - Every `gh` call runs with `GH_PROMPT_DISABLED=1`, no stdin and a 60 s limit.
+  - A missing `gh` fails with exit 1 and ``gh not found: install the GitHub CLI and run `gh auth login` ``.
+  - A failed GraphQL call fails with `gh api graphql failed: <first stderr line>`; an error in its answer with `GitHub: <message>`.
+
+> spec: §prs.search
+- A fetch runs four `gh api graphql` searches in parallel, each `is:pr is:open archived:false <qualifier> <PrScope>`.
+  - Qualifiers: `author:@me`, `user-review-requested:@me`, `reviewed-by:@me -author:@me`, `mentions:@me`.
+  - Pages hold 50 results (25 for `mentions:@me`), at most 4 pages per search; a search with more is `truncated`.
+  - The mentions search also reads the description, the last 30 comments, and the last 20 reviews with their last 10 comments each.
+  - The :User:'s login is the viewer's login of the `author:@me` search.
+
+> spec: §prs.columns
+- A fetch puts each pull request once, in the first :PrColumn: that claims it, in search order.
+  - `author:@me`: `draftMine` when a draft, else `readyToMergeMine` when its review decision is approved, else `reviewMine`.
+  - `user-review-requested:@me`: `waitingOnMe` (only requests of the :User: by name; team requests are not matched).
+  - `reviewed-by:@me -author:@me`: `waitingOnAuthor`, unless the :User:'s latest review is an approval, which leaves it out.
+  - A search result that is not a pull request is skipped.
+
+  ***acceptance tests***
+  - The :User:'s ready PR `app#1` is approved, `api#2` asks the :User: by name, and the :User: requested changes on `web#3`: `app#1` is `readyToMergeMine`, `api#2` `waitingOnMe`, `web#3` `waitingOnAuthor`. Approving `web#3` drops it at the next fetch.
+
+> spec: §prs.mention
+- A pull request found by `mentions:@me` gets a :PrMention: when someone other than the :User: wrote `@<login>` in its description, a comment, a review or a review comment.
+  - The handle matches whole, any case: the character before is not a letter, digit, `-`, `_`, `/` or `.`; the one after is not a letter, digit, `-` or `_`.
+  - The latest such text wins; `excerpt` is its line, trimmed, cut to 139 characters plus `…` when longer than 140.
+  - `answered` is true when the :User: wrote any of those items after it.
+  - A pull request already in a :PrColumn: carries the :PrMention:; any other one joins `unseenMentions`.
+
+  ***acceptance tests***
+  - `@octo can you look?` by `bob` in a comment of `app#4` while the :User: is `octo`: `app#4` has a mention with excerpt `@octo can you look?`; text `mail me at x@octo.dev` mentions nobody.
+
+> spec: §prs.unseen
+- On every read, a :PrMention: is `seen` when answered, or when the :SeenMarks: hold a mark for its :PrKey: no older than the mention.
+  - A pull request with an unseen :PrMention: shows in `unseenMentions` instead of its own :PrColumn:.
+  - A pull request that is in `unseenMentions` only for a seen mention leaves the list.
+  - The :PrsCache: keeps each pull request's own column and mention; `unseenMentions` is worked out at read time.
+
+  ***acceptance tests***
+  - `api#2` is `waitingOnMe` and `alice` mentioned the :User: there at 10.00: it shows in `unseenMentions`. After `fleet pr seen acme/api#2` at 10.05 it is back in `waitingOnMe`; a new mention at 11.00 brings it back to `unseenMentions`.
+
+> spec: §prs.fields
+- A :PullRequest: fills its fields from the search result:
+  - `size`: `XS` up to 10 changed lines (additions plus deletions), `S` up to 100, `M` up to 500, `L` up to 1000, else `XL`.
+  - `reviewDecision`: `approved`, `changesRequested`, `reviewRequired` or `null`; `checks` the head commit's combined CI state `success`, `failure`, `error`, `pending`, `expected` or `null`.
+  - `requestedReviewers`: user logins and `@<team slug>`; `author` is `ghost` when GitHub has none.
+  - `tasks`: the Productive task ids that the title or description links to, as the tasks module finds them; absent when none.
+  - `createdAt`, `updatedAt`, `myReview.at` and `mention.at` are ms since the epoch.
+
+> spec: §prs.rotting
+- `rotting` says how long a pull request has waited: `fresh`, `warming`, `stale`, `rotting` or `critical`, worked out at read time.
+  - It waits since it was opened, or in `unseenMentions` since the mention.
+  - The thresholds in hours are `[4, 24, 48, 96]` for `unseenMentions` and `waitingOnMe`, `[24, 72, 168, 336]` for `reviewMine` and `readyToMergeMine`, `[48, 120, 240, 336]` for `waitingOnAuthor`, and `[72, 168, 336, 720]` for `draftMine`.
+  - Below the first threshold it is `fresh`, below the second `warming`, below the third `stale`, below the fourth `rotting`, else `critical`.
+
+  ***acceptance tests***
+  - A `waitingOnMe` pull request opened 30 hours ago is `warming`; a `draftMine` one of the same age is `fresh`.
+
+> spec: §prs.order
+- Pull requests are listed by :PrColumn: order, then newest first: by mention time in `unseenMentions`, else by `updatedAt`.
+
+> spec: §prs.cache
+- `fleet prs` fetches only when the :PrsCache: is missing, from another :PrScope: or another version, or older than `refresh`.
+  - `--refresh` always fetches; `--cached` never fetches; the two are exclusive.
+  - A successful fetch replaces the :PrsCache:, written to a temporary file renamed into place.
+  - A failed fetch serves the :PrsCache: with `stale: true` and `error` set to the failure.
+  - With no usable :PrsCache:, a failed fetch is the error; `--cached` fails with exit 1 and ``no cached pull requests yet: run `fleet prs` without --cached``.
+  - A served :PrsCache: older than `refresh` is `stale`.
+
+> spec: §prs.dismissed-hidden
+- On every read, a pull request with a :DismissedMarks: entry is left out while its head is the recorded `head`.
+  - An entry with `head: null` hides it until the entry expires.
+
+> spec: §prs.local
+- On every read, `fleet prs` joins each pull request to this :Host:'s checkouts, never cached.
+  - Its repo is the checkout under the repos module's roots whose directory name is the repo's name, any case; with several, the one whose `origin` URL ends in `/<owner>/<repo>` or `:<owner>/<repo>` (`.git` and a trailing `/` ignored).
+  - `local.worktree` is the worktree (or main checkout) that has the :PrLocalBranch: checked out, else `null`.
+  - Without such a checkout, `local` is absent.
+
+> spec: §prs.column-flag
+- `fleet prs --column <c>` lists only that :PrColumn:; `<c>` matches a column id ignoring case and every character other than a letter or digit (`waiting-on-me`, `waiting_on_me`, `waitingOnMe`).
+  - An unknown one fails with exit 2 and `unknown column '<c>' (one of: unseenMentions, waitingOnMe, reviewMine, readyToMergeMine, draftMine, waitingOnAuthor)`.
+
+> spec: §prs.json
+- `fleet prs --json` prints `{ user, scope, fetchedAt, stale, error, truncated, columns, prs }`.
+  - `columns`: `[{ id, title, count }]`, every :PrColumn: in display order (only the asked one with `--column`), empty ones included.
+  - `prs`: the :PullRequest: rows; `error` is `null` unless a fetch failed.
+
+> spec: §prs.text
+- `fleet prs` prints each non-empty :PrColumn: (and the asked one, even empty) as `<title> <count>`, then one line per pull request.
+  - A line: `<repo>#<n>`, a checks mark (`✓` success, `✗` failure or error, `●` pending or expected), `size`, how long it has waited coloured by `rotting`, a who cell, the title, and a note.
+  - The who cell is `@<author>` in `waitingOnMe` and `waitingOnAuthor`, `@<mention author>` in `unseenMentions`, else empty.
+  - The note joins with ` · `: `“<excerpt>”` in `unseenMentions`, `new commits`, `draft` in `waitingOnMe`, and `worktree` when it has one.
+  - With nothing listed it prints `No open pull requests need you.`; it ends with `fetched <ago> ago as @<user>`, plus ` · <scope>` when scoped.
+  - A failed fetch prints `warning: <error> — showing the cache from <ago> ago`; a truncated one `warning: a search returned more than 200 PRs; some are missing (narrow prs.orgs / prs.repos)`.
+
+> spec: §prs.ref
+- Every `fleet pr` command takes a :PrRef:; anything else fails with exit 2 and `'<r>' is not a pull request: use owner/repo#123, repo#123 or its URL`.
+  - `repo#123` takes its owner from the :PrsCache: (repo name any case, same number).
+  - No match fails with exit 1 and `<r> is not among your cached PRs: name its owner (owner/<r>) or pass its URL`.
+  - Several owners fail with exit 1 and `<r> is ambiguous: <owner>/<repo>#<n>, …`.
+
+> spec: §prs.checkout
+- `fleet pr checkout <pr>` puts the pull request in a worktree of its repo and prints where, reusing one that already has the :PrLocalBranch: (`created: false`).
+  - It reads the head first with `gh api repos/<owner>/<repo>/pulls/<n>`; a failure exits 1 with `<owner>/<repo>#<n>: <first stderr line>`, no head branch with `<owner>/<repo>#<n>: GitHub returned no head branch`.
+  - `crossRepository` is true when the head repo is gone or differs from the base repo.
+  - The repo is found as in §prs.local; none fails with exit 1 and `no checkout of <owner>/<repo> under the repos roots (<roots>) — clone it there first`.
+
+> spec: §prs.checkout-new
+- A new worktree goes to `<worktrees>/<repo dir name>-<branch slug>`, or with `-pr<n>` appended when that path exists.
+  - The slug keeps letters, digits, `.`, `_` and `-`, turns each run of other characters into one `-`, and trims `-`.
+  - When the `-pr<n>` path exists too, it fails with exit 1 and `<path> already exists and is not on <branch>`.
+  - A same-repo pull request runs `git fetch --quiet origin <head branch>`; a fork's runs `git fetch --quiet origin +pull/<n>/head:refs/heads/pr-<n>`; each fetch gets 180 s.
+  - With a local :PrLocalBranch: it runs `git worktree add --quiet <path> <branch>`, else `git worktree add --quiet --track -b <branch> <path> origin/<head branch>`.
+  - A failed git command fails with exit 1 and `git <args>: <its first fatal: or error: line>`.
+  - Under the global `-n` nothing changes and `created: true` means it would be made at `path`.
+
+  ***acceptance tests***
+  - `acme/app#12` from branch `fix/login form` with `worktrees` `~/Code/worktrees` and the checkout `~/Code/app`: the worktree is `~/Code/worktrees/app-fix-login-form` on a new branch `fix/login form` tracking `origin/fix/login form`. A second checkout prints `acme/app#12 is already checked out on fix/login form in ~/Code/worktrees/app-fix-login-form`.
+
+> spec: §prs.checkout-output
+- `fleet pr checkout` prints `checked out <owner>/<repo>#<n> on <branch> in <path>`, or `<owner>/<repo>#<n> is already checked out on <branch> in <path>`, `<path>` with `~`.
+  - Under `-n`: `dry-run: would check out <owner>/<repo>#<n> on <branch> in <path>`.
+  - `--json` prints `{ owner, repo, number, title, url, headBranch, baseBranch, crossRepository, branch, path, repoPath, created, contextLine }`, `contextLine` the :PrContextLine:.
+
+> spec: §prs.spawn-cli
+- `fleet pr spawn <pr> [prompt] [--name] [--model] [--harness] [--backend] [--tmux-session] [--window]` checks the pull request out, then starts a session in the worktree as `fleet spawn` does.
+  - Its first prompt is the :PrContextLine:, then a space and the trimmed `prompt` when it is not empty.
+  - A `spawn: false` :Host: refuses it before anything, as §config.spawn-off says.
+  - Under `-n` with a worktree yet to make it prints `dry-run: then would spawn a session there, first prompt: <first prompt>`.
+
+> spec: §prs.seen
+- `fleet pr seen <pr>` records now in the :SeenMarks: under its :PrKey:, so its mentions so far are seen; a later mention is unseen again.
+  - Every write drops marks older than 180 days.
+  - It prints `seen the mentions on <key>`; under `-n` it writes nothing and prints `dry-run: would mark the mentions on <key> seen`.
+  - `--json` prints `{ pr, seenAt, applied }`.
+
+> spec: §prs.sync
+- `fleet pr sync <pr>` fetches that one pull request and puts it in the :PrsCache: where a full fetch would, without a full fetch.
+  - It leaves the list when it is closed or merged, approved by the :User:, or neither the :User:'s nor asked of nor reviewed by the :User:.
+  - A cached mention keeps one that would leave in `unseenMentions` instead.
+  - The cached mention is kept as it was.
+  - A pull request not in the :PrsCache: is not added (`cached: false`); GitHub not knowing it fails with exit 1 and `<owner>/<repo>#<n>: not found`.
+  - Under `-n` nothing is written.
+
+> spec: §prs.approve
+- `fleet pr approve <pr> [--body TEXT]` runs `gh pr review <n> --repo <owner>/<repo> --approve`, with `--body` when it is not blank, then marks the mentions seen and syncs the pull request as §prs.sync does.
+  - A refusal fails with exit 1 and `<key>: <last stderr line>`.
+  - When the sync fails, a cached pull request in `waitingOnMe`, `waitingOnAuthor` or `unseenMentions` is dropped from the :PrsCache: anyway.
+  - Under `-n` nothing happens.
+
+  ***acceptance tests***
+  - `api#2` is `waitingOnMe`; `fleet pr approve acme/api#2` approves it on GitHub and prints `approved acme/api#2 · no longer listed`; the next `fleet prs --cached` does not list it.
+
+> spec: §prs.sync-output
+- `fleet pr sync` and `fleet pr approve` print `<synced|approved> <key> · <where>`, `<where>` one of `now in <column title>`, `no longer listed`, `not in your cached PRs`.
+  - Under `-n`: `dry-run: would <sync|approve> <key>`.
+  - `--json` prints `{ pr, cached, column, applied }`; `column` is `null` when no longer listed.
+
+> spec: §prs.dismiss
+- `fleet pr dismiss <pr> [--undo]` takes the pull request off the list in Fleet only, until its head moves; `--undo` removes the entry.
+  - It records `{ at: now, head }` in the :DismissedMarks:, `head` from the :PrsCache:; every write drops entries older than 180 days.
+  - It prints `dismissed <key> · back with new commits`, or `back <key>` with `--undo`; under `-n` it writes nothing.
+  - `--json` prints `{ pr, dismissed, applied }`.
+
+  ***acceptance tests***
+  - `web#3` at head `abc` is dismissed: `fleet prs` no longer lists it. Its author pushes `def`: it is listed again.
+
+> spec: §prs.cleanup
+- `fleet pr cleanup-worktrees [--apply] [--json]` judges every worktree under `worktrees` of the repos under the repos roots, and removes only with `--apply`.
+  - The worktree directory itself, and anything outside it, is never looked at.
+  - The pull request of a branch: for `pr-<n>`, `gh pr view <n> --repo <owner>/<name>`; else the newest of `gh pr list --repo <owner>/<name> --head <branch> --state all --limit 1`; `<owner>/<name>` from `origin`.
+  - Kept, in this order of checks: `detached HEAD`, `no origin remote`, `could not ask GitHub: <error>`, `no PR for this branch`, `PR still open`, `a session is running in it`, `<n> uncommitted change(s)`, `commits that were never pushed`.
+  - A session is running in it when a live :Session:'s cwd is in it; changes count `git status --porcelain` lines.
+  - Pushed means `HEAD` is the pull request's head or its ancestor, or no commit of `HEAD` is missing from the remote branches.
+  - Removed otherwise, reason `PR #<n> <merged|closed> — branch deleted too` (merged) or `— branch kept` (closed).
+
+  ***acceptance tests***
+  - Three worktrees: one whose PR merged and is clean, one whose PR closed with 2 changed files, one whose PR is open. Without `--apply` the first is listed to remove, the others kept with `2 uncommitted change(s)` and `PR still open`; nothing changes on disk.
+
+> spec: §prs.cleanup-apply
+- `--apply` runs `git worktree remove <path>` (never forced) for each worktree to remove, then `git branch -D <branch>` when its pull request merged.
+  - A failure is recorded as the row's `error` (`worktree removed; <error>` when only the branch failed), and the others go on.
+  - Under `-n` nothing is removed.
+  - `--json` prints `{ applied, worktrees: [{ path, repoPath, branch, pr: { number, state, url, headOid } | null, action: "remove" | "keep", reason, deleteBranch, error? }] }`, removals first, then by path.
+  - Text: one line per worktree, then `<n> to remove — run `fleet pr cleanup-worktrees --apply` to remove them` or `Nothing to remove.`; with no worktrees, `No worktrees under <dir>.`.
+
+> spec: §prs.web-list
+- `GET /api/hosts/:host/prs[?refresh=1]` answers that :Host:'s `fleet --local prs --json [--refresh]` plus `host`, forwarding a :Peer:'s request with 130 s to answer.
+  - Each pull request with a `local.worktree` gets `local.editorUrl`, the editor link the answering server builds as for a session.
+  - A server without the PR client answers 501 `pull requests are not available on this server`; a :FleetCli: without `prs` 501 ``this host’s fleet CLI has no `prs` command — update it``.
+  - A failure answers 502 with the :FleetCli:'s last stderr line that is not a `warning:` (without a leading `fleet:` or `Error:`), a timeout (120 s) 504.
+
+> spec: §prs.web-actions
+- `POST /api/hosts/:host/prs/<checkout|seen|approve|sync|dismiss|spawn>` with `{ pr }` runs that :Host:'s `fleet --local pr <action> --json`, forwarding a :Peer:'s request with 5 minutes to answer.
+  - `pr` must be `owner/repo#<n>` (each part 1–100 of letters, digits, `.`, `_`, `-`, not starting with `.`; `n` 1–10 digits), else 400 `pr must look like owner/repo#123`.
+  - `checkout` answers `{ host, worktree }`, `worktree` with `editorUrl` added; `seen` answers `{ host, pr, seenAt }`.
+  - `approve` (`{ pr, body? }`, `body` at most 8000 characters, else 400 `body too long (max 8000 chars)`) and `sync` answer `{ host, pr, cached, column }`.
+  - `dismiss` (`{ pr, undo? }`, `undo` only when `true`) answers `{ host, pr, dismissed }`.
+  - A :FleetCli: without the command answers 501 ``this host’s fleet CLI has no `pr <action>` command — update it``; a failure 502, a timeout 504.
+  - The list route takes only `GET` and the action routes only `POST`, else 405.
+
+> spec: §prs.web-spawn
+- `POST /api/hosts/:host/prs/spawn` with `{ pr, prompt?, name?, model?, harness?, ghIdentity? }` checks the pull request out, then starts a session and answers `{ host, worktree, spawn }`, `spawn` the answer of §spawn.web-response.
+  - A `spawn: false` :Host: answers 403 first; the other fields are checked as for `POST /api/hosts/:host/spawn` (400) before the checkout.
+  - A checkout answer without an absolute `path` or a `contextLine` answers 502 `fleet pr checkout returned no worktree path — update fleet on this host`.
+  - The session starts in the deepest :SpawnDir: (hidden ones included) that holds the worktree and is not the worktree itself, else in the worktree.
+  - Its first prompt is `contextLine` and the trimmed `prompt`; without a prompt it is `Working on PR <url> in worktree <path>. Check it out and wait for further instructions.`
+
+  ***acceptance tests***
+  - `spawnDirs` holds `~/Code`, and `acme/app#12` checks out to `~/Code/worktrees/app-fix`: the session starts in `~/Code` with the first prompt `Working on PR https://github.com/acme/app/pull/12 in worktree $HOME/Code/worktrees/app-fix. Check it out and wait for further instructions.`
+
+> spec: §prs.web-source
+- The :WebUi: reads pull requests from one :Host:: the one serving it when reachable, else the first reachable one; it polls every 60 s and asks `refresh=1` on Refresh.
+  - A 404 or 501 shows `<host> runs an older fleet — update it to see pull requests`.
+  - A pull request opened on GitHub from Fleet is synced (`prs/sync`) when the window has the focus again, and moves or leaves at once.
+
+> spec: §prs.web-board
+- `#/prs` in the :WebUi: shows the pull requests by :PrColumn: in the server's order: side by side on desktop (`Unseen mentions` only when it has some), stacked and non-empty only on a phone.
+  - A filter matches the title, repo, `#<n>`, `<repo>#<n>`, author or head branch, any case.
+  - The Drafts toggle shows other people's drafts outside `unseenMentions`; they are hidden by default and the choice is remembered.
+  - The status line reads `Fetched <ago> ago as @<user>`, ` · <scope>`, ` — <error>` and ` · some PRs are missing (a search hit its limit)` as they apply.
+  - With nothing listed it shows `No open pull requests need you.` (`No pull request matches.` while filtered).
+  - `⌘⇧P` (Ctrl+Shift+P) opens it.
+
+> spec: §prs.web-card
+- A pull request card shows `<repo>#<n>`, its checks icon, `size`, how long it has waited (its left edge and age coloured from `warming` on), the title, `@<author>` when not the :User:'s, a review label, the comment count and `worktree` when checked out.
+  - The review label is the first of: `new commits since your review`, `you requested changes`, `you commented`, `changes requested`, `approved`.
+  - It also shows its linked task chips, in `unseenMentions` its mention with Mark seen, and the sessions working on it.
+  - A click opens its dialog at `#/prs/<owner>/<repo>/<n>`.
+
+> spec: §prs.web-session-link
+- A :Session: works on a pull request when it runs in a linked worktree of the pull request's repo on its head branch or on `pr-<n>`; a repo's main checkout never links.
+  - A :Session: from a :FleetCli: that reports no git state links when its cwd is in the pull request's `local.worktree` on the board's :Host:.
+  - Its session row and board card then show a chip `#<n>` with the checks icon that opens the pull request's dialog.
+
+> spec: §prs.web-dialog
+- The pull request dialog shows the title, `<owner>/<repo>#<n>`, branch, author and size, linked tasks, checks, the worktree and the sessions on it, with a :Host: picker (remembered) for the worktree and the session.
+  - The worktree reads its path (a click copies it), else `no clone of <repo>`, `not checked out yet` or `checked out on first use` on another :Host:.
+  - Without a clone on the board's :Host:, the open actions are disabled with `No clone of <owner>/<repo> on <host>: pick another host, or clone it there`.
+  - VS Code (not on touch screens) checks out when needed and opens the worktree's editor link.
+  - Code Review checks out when needed and opens `#/review/pr/<host>/<owner>/<repo>/<n>`.
+  - With a session checks out, then opens the New session form filled in: that :Host:, the directory of §prs.web-spawn, and the waiting prompt of §prs.web-spawn; once it is up, it opens in Code Review.
+  - A ⌘-click (Ctrl-click) on Code Review or With a session runs it in a new window, through `?prStart=<review|session>&prOn=<host>`.
+  - Approve shows on someone else's pull request not yet approved by the :User: (or with new commits since) and approves it; Dismiss dismisses it with a toast `Back on the board when it gets new commits` and Undo; GitHub opens it.
+
+  ***acceptance tests***
+  - The :User: opens `acme/app#12`, picks `workstation` and clicks With a session: `prs/checkout` runs on `workstation`, and the New session form opens for `workstation` with the prompt `Working on PR https://github.com/acme/app/pull/12 in worktree … Check it out and wait for further instructions.`
