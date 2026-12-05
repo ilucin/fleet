@@ -1,0 +1,211 @@
+---
+description: "The voice operator: one long-lived Claude session per host that watches the fleet and acts for the user (`#/operator`, `/api/operator`, `web.operator`), the spoken replies of `POST /api/speak`, and voice mode for any session."
+key: op
+import:
+  - internal/fleet
+requires:
+  - internal/features/dictation
+---
+
+***definitions***
+
+- :ApiHelper: is the executable file `api` that lets a :Session: call the :HttpApi: of its own :WebServer: as `./api METHOD /path [JSON]`.
+
+- :OperatorWorkspace: is the directory `${XDG_STATE_HOME:-~/.local/state}/fleet/operator` of a :Host:, in which its operator runs.
+  - `CLAUDE.md`: the operator's brief.
+  - `.claude/settings.json`: the commands it may run without a permission prompt.
+  - `api`: its :ApiHelper:.
+  - The :User:'s own additions go in `CLAUDE.local.md` and `.claude/settings.local.json`, which Fleet never writes.
+
+- :Operator: is the `claude` :Session: whose cwd is the :OperatorWorkspace: of its :Host:: a dispatcher the :User: talks to by voice, that looks at the fleet and acts on it.
+
+- :OperatorSettings: are the :Config: key `web.operator` of one machine, read by its :WebServer: at start: `{ hosts, model, voice, clearIdleMinutes }`.
+  - `hosts`: the :Host: names that may run the :Operator:, in order of preference.
+  - `model`: the model its :Session: runs; `voice`: the OpenAI voice that reads replies.
+  - `clearIdleMinutes`: how long it may stay idle before its conversation is cleared.
+
+- :SpeechPlayer: is the one reader of the :WebUi: that reads text aloud: through `POST /api/speak`, else with the device's own voice. A new reading stops the one playing.
+
+- :VoiceMode: is a state of one :Session: on one device in which the :User: talks to it through the :VoiceRecorder: and its replies are read aloud.
+
+***functional specs***
+
+> spec: §op.config
+- :OperatorSettings: default to `hosts` `[<self>]`, Claude's default model, `voice` `alloy` and `clearIdleMinutes` 60.
+  - Host names are trimmed.
+  - A value that breaks these rules stops the :WebServer: at start with the quoted message.
+  - `web.operator` not an object: `config.web.operator must be an object { hosts, model, voice, clearIdleMinutes }`.
+  - `hosts` not a non-empty array of non-empty names: `config.web.operator.hosts must be a non-empty array of host names (first reachable runs the operator)`.
+  - `clearIdleMinutes` not a number from 0: `config.web.operator.clearIdleMinutes must be a number >= 0: <value>`.
+  - `model` not made of letters, digits and `._[]-`: `config.web.operator.model must be a model id (letters, digits and ._[]-)`.
+  - `voice` not 1–40 letters, digits, `_` or `-`: `config.web.operator.voice must be an OpenAI voice name (e.g. "alloy")`.
+
+> spec: §op.switched-off
+- With the operator switched off (§feat.off-normalized), a :WebServer: has no :Operator:: no workspace, no auto-clear, and its own operator route answers 501 `the operator is not available on this server`.
+  - `GET /api/settings` carries `operator: { enabled, hosts }`: `enabled` is whether this server has the operator, `hosts` its `web.operator.hosts`.
+
+> spec: §op.workspace
+- A :WebServer: with the operator writes its :OperatorWorkspace: at start and again before each start of the :Operator:.
+  - `CLAUDE.md` is the brief of §op.brief; `.claude/settings.json` is `{ "permissions": { "allow": ["Bash(fleet:*)", "Bash(./api:*)", "Bash(jq:*)", "Bash(date:*)"] } }`.
+  - `api` is the :ApiHelper: of §op.api-helper, mode `0755`.
+  - A file is rewritten only when its content changed.
+
+> spec: §op.brief
+- The operator's `CLAUDE.md` tells it how to answer and act; it names :ThisHost: and every :Peer:, and says which one it runs on.
+  - Its messages are speech to text from a phone, and its final reply is read aloud.
+  - Replies are two to four plain spoken sentences under 400 characters: no markdown, lists, tables, code, URLs, session ids or paths; the answer comes first.
+  - It answers in the :User:'s language (usually Croatian, Latin script), keeping English technical words.
+  - It always looks before answering, mainly with `./api GET /fleet`, and leaves every :Operator: out of its reports.
+  - It gives one-command recipes for the fleet, waiting sessions, messages, briefs, the inbox, sending, answering, keys, closing and starting sessions.
+  - Before sending, answering or interrupting it must be sure of the target, and asks when several sessions could be meant.
+  - Closing anything, or interrupting busy work, needs an explicit yes from the :User: first.
+
+> spec: §op.api-helper
+- The :ApiHelper: `./api METHOD /path [JSON]` calls `<base><path>` with `curl -sS`, sending the JSON as the body with `content-type: application/json` when one is given.
+  - `<base>` is `http://<address>:<web.port>/api`; `<address>` is `127.0.0.1` when the server binds to all addresses or none, else the bind address, in brackets for IPv6.
+  - Without a method or a path it prints `usage: ./api METHOD /path [JSON]` and exits with status 2.
+  - With token auth (`web.auth`), each call reads the token, from `web.auth.tokenFile` with its whitespace removed when set, else from the Keychain service `web.auth.keychain`, and exits 1 when that fails.
+  - The `Authorization: Bearer <token>` header reaches curl on its standard input, never in its arguments.
+
+  ***acceptance tests***
+  - A server bound to `0.0.0.0` on port 7777 writes an `api` whose `./api GET /fleet` fetches `http://127.0.0.1:7777/api/fleet`.
+
+> spec: §op.identify
+- A :Session: is an :Operator: when its :Harness: is `claude` and its cwd is the :OperatorWorkspace:, or that directory's resolved path.
+  - Its rows in `GET /api/fleet` carry `operator: true`.
+  - The :WebUi: leaves every :Operator: out of its session lists and waiting counts; the :FleetCli: lists it like any :Session:.
+
+> spec: §op.local-route
+- `GET /api/operator?local=1` answers this :WebServer:'s own :Operator:: `{ host, dir, session }`, `session` being its row of `fleet list`, or `null` when it is not running.
+  - `POST /api/operator?local=1` finds the :Operator:, from a fresh list, or starts it, and answers `{ host, dir, session, started, tmuxSession }`.
+  - A start runs `claude` with `web.operator.model` in a new :TmuxSession: named `operator` in the :OperatorWorkspace:, with no prompt, whatever the host's load.
+  - A start answers `session: null` and `started: true`; a found :Operator: answers `started: false` and its :TmuxSession:.
+  - A :TmuxSession: `operator` without an :Operator: in it answers 409 `tmux session "operator" already exists`.
+  - On a :Host: with `spawn: false`, `POST` answers 403 with the no-spawn refusal of the config module.
+
+> spec: §op.host-route
+- `GET` and `POST /api/operator` are answered by the first :Host: of `web.operator.hosts` that answers, so every device talks to one :Operator:.
+  - :ThisHost: answers itself, except a `POST` on a :Host: with `spawn: false`, which moves on.
+  - A name that is not a :Peer: moves on with `<host>: not a peer with a web url`.
+  - A :Peer: is asked `?local=1`, given 5 seconds for `GET` and 45 for `POST`; its answer of 404, 501, 502, 504 or a no-spawn refusal moves on.
+  - Any other answer of a :Peer: is the answer.
+  - When none answers: 503 `no operator host answered (<host>: <reason>; …)`.
+  - Another method answers 405 `method not allowed`.
+
+  ***acceptance tests***
+  - On `workstation` with `web.operator.hosts` `["laptop", "workstation"]` and `laptop` asleep, `GET /api/operator` tries `laptop`, gets 502, and answers `workstation`'s own operator.
+
+> spec: §op.auto-clear
+- Every 5 minutes a :WebServer: checks its own :Operator: and types `/clear` into it when it has been idle for `clearIdleMinutes`.
+  - It must be `idle`, with a last-activity time and context in use; a cleared :Operator: has no context in use, so it is not cleared again.
+  - `clearIdleMinutes` 0 turns the check off.
+
+  ***acceptance tests***
+  - With `clearIdleMinutes` 60, an :Operator: idle for 61 minutes with context in use gets `/clear` and starts its next conversation with a new session id.
+
+> spec: §op.speak-route
+- `POST /api/speak` with `{ text }` answers the text read aloud as MP3: `Content-Type: audio/mpeg`, `Cache-Control: no-store`.
+  - It is always served by the :WebServer: the browser talks to.
+  - The key is `OPENAI_TEXT_TO_SPEECH_API_KEY`, else `OPENAI_SPEECH_TO_TEXT_API_KEY`.
+  - `GET /api/settings` carries `speak: { enabled, voice }`: whether one of those keys is found, and the voice of §op.config.
+  - Another method answers 405 `method not allowed`.
+
+> spec: §op.speak-errors
+- `POST /api/speak` answers errors as `POST /api/transcribe` does (§dict.service-errors), with speech wording.
+  - `text` missing or blank: 400 `text is required`.
+  - No key: 501 `spoken replies are off: no OPENAI_TEXT_TO_SPEECH_API_KEY or OPENAI_SPEECH_TO_TEXT_API_KEY on this server`.
+  - Nothing left to read after §op.speech-text: 400 `nothing to say`.
+  - `speech service unreachable: <reason>` (502), `speech timed out` (504), `speech failed: <message>` (429 or 502).
+
+> spec: §op.speak-request
+- A reading is `POST https://api.openai.com/v1/audio/speech` with `Authorization: Bearer <key>`, given 60 seconds.
+  - Body: `model` `gpt-4o-mini-tts`, `voice` (§op.config), `input` (§op.speech-text), `response_format` `mp3`, and fixed `instructions`.
+  - The instructions ask for a brisk, natural colleague's status update, Croatian read as Croatian, English technical words kept in English.
+
+> spec: §op.speech-text
+- Markdown is made fit to read aloud before it is voiced.
+  - Code blocks, table rows, images, URLs and UUID-like ids are dropped.
+  - Links keep their text; inline code, headings, list markers, quote markers and emphasis keep only their text.
+  - Runs of spaces become one; lines are trimmed.
+  - Over 4000 characters it is cut at the last whole word and ends with `…`.
+
+> spec: §op.screen
+- `#/operator` shows the conversation with the :Operator: that `/api/operator` finds, a status line, a typed field `Or type…` and a large microphone.
+  - Without an :Operator: it asks `/api/operator` every 2 seconds and offers `Start the operator`, which posts to it and shows `Operator starting…`.
+  - Its last 40 messages are read every 1.5 seconds; the conversation shows the :User:'s prompts and the final assistant replies only.
+  - The status line reads `Listening… <m:ss> — tap to send`, `Transcribing…`, `Preparing the reply…`, `Speaking — tap to interrupt`, `Thinking…` or `Tap and speak`.
+  - A :Session: that waits shows as a chip that sends `Što traži sesija "<title>" na <host>?`.
+  - An :Operator: that disappears (404) is looked for again.
+
+> spec: §op.screen-voice
+- The Operator screen's microphone opens the :VoiceRecorder: labelled `Operator`, holding the text 5 seconds for confirmation before it is sent (§dict.delivery).
+  - Its :TranscriptionHint: is `operator` followed by the titles of every listed :Session:, joined by `, ` and cut to 380 characters.
+  - It is disabled without transcription (§dict.enabled), with `Voice input is off on this server (no transcription key)`.
+  - Tapping it while a reply is read stops the reading; while transcribing it cancels.
+
+> spec: §op.read-aloud
+- Each new final reply of the :Operator: is read aloud by the :SpeechPlayer:, once.
+  - A `claude` reply is read as soon as its final message is in the :Transcript:; another :Harness:'s once the :Session: is not `busy`.
+  - Replies already there when the screen opened are not read.
+  - Nothing is read while the :VoiceRecorder: is open.
+  - `Read replies aloud` is on by default and kept on the device (`fleet.operator.speak`).
+
+> spec: §op.announce
+- While the Operator screen is open, sessions that start waiting are announced aloud, with no model call.
+  - One: `<title> te čeka.`; several: `Čekaju te: <a>, <b> i <c>.`
+  - Nothing is announced while a reading plays, the :VoiceRecorder: is open or a reply is awaited.
+  - `Announce waiting sessions` is on by default and kept on the device (`fleet.operator.announce`).
+
+  ***acceptance tests***
+  - With the screen open, sessions `fleet docs` and `api specs` start waiting in one poll: the device hears `Čekaju te: fleet docs i api specs.`
+
+> spec: §op.speech-chunks
+- The :SpeechPlayer: voices a text in pieces, all requested at once and played in order.
+  - A text of up to 200 characters is one piece.
+  - Otherwise the first piece is the first sentence, joined with the next ones while it is under 60 characters.
+  - A first sentence over 200 characters is cut after its last comma before character 200, when that comma is at 60 or later.
+  - The other pieces are whole sentences up to 500 characters each.
+  - The text is cut to 4000 characters first.
+
+> spec: §op.device-voice
+- The :SpeechPlayer: uses the device's own voice when the server has no speech key, and for the rest of the visit after a server reading fails once.
+  - After a failure it shows `Using this device's voice` and reads the pieces not yet played.
+  - The device voice reads Croatian (`hr-HR`) when the text has `č`, `ć`, `ž`, `š`, `đ` or a common Croatian word, else English (`en-US`).
+  - A browser that blocks playback shows `Tap the speaker on the reply to hear it`.
+
+> spec: §op.speech-rate
+- The reading speed cycles through 1×, 1.25×, 1.5× and 2×, applies at once to the reading that plays, and is kept on the device (`fleet.speech.rate`).
+
+> spec: §op.speak-button
+- Every final assistant message in a :Session:'s chat, and every reply on the Operator screen, has a speaker button that reads it with the :SpeechPlayer:.
+
+> spec: §op.entry-points
+- The Operator screen is reached from the module menu (`Operator`, marked beta), `Mod+Shift+K`, and the phone session list's `Talk to the operator` button.
+  - They are offered as §feat.ui-active says.
+
+> spec: §op.voice-mode
+- The wave button in a :Session:'s header turns :VoiceMode: on or off for that :Session: on this device, kept as `fleet.voiceMode.<host>/<id>`.
+  - Turning it on sends the :Session: the voice brief (§op.voice-brief); turning it off sends nothing.
+  - While it is on, the screen is kept awake.
+
+  ***acceptance tests***
+  - Turning voice mode on for `workstation/abc123` stores `fleet.voiceMode.workstation/abc123` and sends one message that starts with `[voice mode] Voice mode is on.`
+
+> spec: §op.voice-brief
+- The voice brief starts with `[voice mode] Voice mode is on.` and sets rules for every message tagged `[voice mode]`, until untagged messages come back.
+  - Replies are two to four short plain spoken sentences under 400 characters, the answer first, in the :User:'s language.
+  - The :Session: acts as an orchestrator: real work goes to background subagents or new sessions, and it replies at once with what it started.
+  - It asks before anything hard to undo, one short question at a time.
+  - It ends by asking for one short sentence that it is ready.
+
+> spec: §op.voice-dock
+- In :VoiceMode:, a dock replaces the message box: a large microphone, a status line, a small text field, `Read replies aloud`, the reading speed and a way out.
+  - The microphone opens the :VoiceRecorder: labelled with the :Session:'s title, hinted with its title and cwd's last segment, holding the text 5 seconds for confirmation.
+  - Every message sent starts with `[voice mode] `, once; a typed one too.
+  - While the :Session: is busy, a message goes to its prompt queue, as from the message box.
+  - Without dictation (§feat.ui-active) the microphone is disabled with `Voice input is off on this server (no transcription key)`.
+  - `Read replies aloud` is kept on the device as `fleet.voiceMode.speak`, on by default.
+
+> spec: §op.voice-mode-read-aloud
+- In :VoiceMode:, each new final reply of the :Session: is read aloud as on the Operator screen (§op.read-aloud).
+  - Replies already there when :VoiceMode: came on are not read.
