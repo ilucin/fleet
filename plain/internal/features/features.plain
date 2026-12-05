@@ -1,0 +1,178 @@
+---
+description: "The optional-features mechanism: the feature registry, the `web.features.<id>` switches, what each feature still lacks on a host, the features routes and Settings → Features in the web UI."
+key: feat
+import:
+  - internal/fleet
+exported_concepts:
+  - ":OptionalFeature:"
+  - ":FeatureSwitch:"
+  - ":FeatureMissing:"
+  - ":FeaturesView:"
+---
+
+***definitions***
+
+- :FeatureSetting: is one :Config: key that Settings → Features edits for one optional feature: `{ key, label, kind, placeholder?, hint? }`.
+  - `key`: a dotted :Config: key such as `web.focus.host`.
+  - `kind`: `host`, `text`, `path`, `command` or `number`.
+
+- :OptionalFeature: is one part of Fleet a :Host: can do without, an entry of the feature registry. Each feature module names the :OptionalFeature: it belongs to.
+  - `id`: its stable name; `label`: its name in the :WebUi:; `summary`: one sentence on what it is for.
+  - `requires`: what it needs, as the :User: would set it up, as lines of text.
+  - `beta`: `true` for an experimental one.
+  - `settings`: the :FeatureSetting: items Settings → Features edits for it (none for some).
+
+- :FeatureSwitch: is the :Config: key `web.features.<id>` of one :Host:: `true` or `false` for one :OptionalFeature:, absent meaning on. The :WebServer: reads it when it starts.
+
+- :FeatureMissing: is the list of requirement lines an :OptionalFeature: still lacks on the :WebServer: that answers; empty when every requirement is met.
+
+- :FeaturesView: is the JSON of the :OptionalFeature: items as Settings shows them, in registry order: `[{ id, label, summary, requires, beta, enabled, ready, active, missing, settings }]`.
+  - `settings`: each :FeatureSetting: with `value`, what the :Config: file holds for its key, `null` when unset.
+
+***functional specs***
+
+> spec: §feat.registry
+- The registry lists these :OptionalFeature: items, in this order, which is the order every view shows.
+  - `inbox`, `Inbox`, beta: needs `inbox.host` and, on that host, a token for at least one source (Slack user token, Productive API token or GitHub login).
+  - `operator`, `Voice operator`, beta: needs `OPENAI_TEXT_TO_SPEECH_API_KEY` and `OPENAI_SPEECH_TO_TEXT_API_KEY` or `ELEVENLABS_API_KEY`.
+  - `code`, `VS Code in Fleet`, beta: needs VS Code's `code` CLI on each host that serves it.
+  - `dictation`, `Dictation`: needs `OPENAI_SPEECH_TO_TEXT_API_KEY` or `ELEVENLABS_API_KEY`.
+  - `memos`, `Voice memos`: needs the same speech-to-text key; optional `web.memos.dir`.
+  - `brain`, `Brain`: needs `web.brain.root`, else `brain_root` from `~/.brainrc`.
+  - `focus`, `Focus mode`: needs `web.focus.host` and the `web.focus.start` and `web.focus.stop` commands; optional `web.focus.status`.
+  - `beads`, `Beads`: needs `bd` on this host.
+
+> spec: §feat.registry-settings
+- The :FeatureSetting: items of each :OptionalFeature: are these, in this order (kind, then placeholder where one is set).
+  - `inbox`: `inbox.host` (`host`).
+  - `code`: `web.code.cli` (`path`, `code (from PATH)`).
+  - `memos`: `web.memos.dir` (`path`, `~/.local/share/fleet/memos`).
+  - `brain`: `web.brain.root` (`path`, `brain_root from ~/.brainrc`), `web.brain.name` (`text`, `Brain`).
+  - `focus`: `web.focus.host` (`host`), `web.focus.start` (`command`, `shortcuts run 'Focus On'`), `web.focus.stop` (`command`, `shortcuts run 'Focus Off'`), `web.focus.status` (`command`, `optional`), `web.focus.minutes` (`number`, `60`).
+  - `operator`, `dictation` and `beads` have none.
+
+> spec: §feat.switches
+- `web.features` is an object of :FeatureSwitch: values, one per :OptionalFeature: id.
+  - Absent `web.features`, or an absent id, means on.
+  - The old id `notes` is read as `brain`; when both `notes` and `brain` are set, `brain` wins.
+  - A value that is not an object fails the :Config: with `config.web.features must be an object { <feature>: true | false }`.
+  - An unknown id fails it with `config.web.features.<key>: unknown feature (known: inbox, operator, code, dictation, memos, brain, focus, beads)`.
+  - A value that is not a boolean fails it with `config.web.features.<key> must be true or false`.
+
+> spec: §feat.off-normalized
+- A :WebServer: reads an :OptionalFeature: whose :FeatureSwitch: is `false` as if it were not configured.
+  - `inbox`: the inbox does not run here and `inbox.host` reads as unset.
+  - `brain`: no brain folder; `focus`: no focus host and no commands.
+  - `code`: VS Code is not served; `operator`, `memos`, `beads`: the server builds none of them.
+  - `dictation`: the :WebUi: offers no microphone; the server keeps its transcription route.
+
+  ***acceptance tests***
+  - A :Config: with `inbox.host` `laptop` on `laptop`, `web.notes.root` `/notes` and `web.features` `{ "inbox": false, "notes": false }`: the server reads the switches as `{ inbox: false, brain: false }`, runs no inbox, reads `inbox.host` as unset and has no brain folder.
+
+> spec: §feat.missing
+- The :FeatureMissing: of each :OptionalFeature: is computed by the :WebServer: that answers, from its own :Config: after §feat.off-normalized and its own keys.
+  - `inbox`: `inbox.host` when no inbox host is set; on the inbox host that runs it but found no token, the line `a token for at least one source: FLEET_INBOX_SLACK_TOKEN (a Slack user token, env or Keychain), a Productive API token (tasks.token, tasks.keychain or $PRODUCTIVE_API_TOKEN), or a GitHub login (gh auth login)`.
+  - `operator`: `OPENAI_TEXT_TO_SPEECH_API_KEY` without a text-to-speech key, and `OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY` without a speech-to-text key.
+  - `dictation` and `memos`: `OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY` without a speech-to-text key.
+  - `brain`: `web.brain.root` without a brain folder.
+  - `focus`: `web.focus.host` without a focus host; when the focus host is this :Host: and `web.focus.start` or `web.focus.stop` is unset, `web.focus.start and web.focus.stop (the commands, on this host)`.
+  - `beads`: `bd on this host` when the server runs no beads reader.
+  - `code`: always empty.
+
+> spec: §feat.state
+- Each entry of the :FeaturesView: says where its :OptionalFeature: stands.
+  - `enabled`: its :FeatureSwitch: as the server runs it.
+  - `ready`: its :FeatureMissing: is empty.
+  - `active`: both `enabled` and `ready`.
+  - `beta`: `true` for a beta one, `false` otherwise.
+
+  ***acceptance tests***
+  - With `web.features.brain` `false` and no `inbox.host`: `inbox` is `enabled: true, ready: false, active: false, missing: ["inbox.host"]`; `brain` is `enabled: false, active: false`; `code` is `enabled: true, active: true`.
+
+> spec: §feat.setting-values
+- The `value` of a :FeatureSetting: is read from the :Config: file as written, not from the server's running :Config:.
+  - A key under `web.brain.` falls back to the same key under `web.notes.` while `web.brain` is absent.
+
+> spec: §feat.get
+- `GET /api/features` answers `{ host, features, restart }`.
+  - `host`: :ThisHost:; `features`: the :FeaturesView:; `restart`: whether this server can restart itself (the host-load module's `…/load/restart`).
+  - `GET /api/settings` carries the same :FeaturesView: as its `features`.
+  - Any other method on `/api/features` answers 405.
+
+> spec: §feat.switch-route
+- `POST /api/features/:id` with `{ enabled }` writes the :FeatureSwitch: with `fleet config set web.features.<id> <enabled>`.
+  - It answers `{ host, id, enabled, running, restart }`; `running` is the switch the server runs until it restarts.
+  - An unknown id answers 404 `unknown feature: <id>`.
+  - An `enabled` that is not a boolean answers 400 `enabled must be true or false`.
+  - Without a way to run `fleet config set`, it answers 501 `config writes are not available on this server`.
+  - A failed `fleet config set` answers 502 `could not save: <message>`.
+  - Any method but `POST` answers 405.
+
+  ***acceptance tests***
+  - On `laptop` with every feature on, `POST /api/features/inbox` `{ "enabled": false }` runs `fleet config set web.features.inbox false` and answers `{ host: "laptop", id: "inbox", enabled: false, running: true, restart: false }`.
+
+> spec: §feat.settings-route
+- `POST /api/features/:id/settings` with `{ values: { <key>: value | null } }` writes one :OptionalFeature:'s :FeatureSetting: values.
+  - A text value is trimmed; `null`, `''` or only spaces clears the key.
+  - A `number` value, a number or numeric text, must be a whole number.
+  - A value for any other kind must be text.
+  - A `host` value must be :ThisHost: or a :Host: of the :Config:.
+  - The whole :Config: with the change applied must still pass the :WebServer:'s config check.
+  - Then each key is written with `fleet config set`, in the order given; a cleared key is written as `null`.
+  - It answers `{ host, id, settings, restart }`, `settings` with the new values.
+
+> spec: §feat.settings-errors
+- `POST /api/features/:id/settings` refuses a bad request and writes nothing.
+  - An unknown id: 404 `unknown feature: <id>`.
+  - `values` not an object: 400 `values must be an object { <key>: value }`.
+  - A key that is not one of the feature's: 400 `<key> is not a setting of <label>`.
+  - A number that is not whole: 400 `<setting label> must be a whole number`; a non-text value: 400 `<setting label> must be text`.
+  - No keys: 400 `nothing to change`.
+  - An unknown host: 400 `<setting label>: <value> is not a configured host (<hosts, comma-separated>)`.
+  - A config check failure: 400 with its message.
+  - No `fleet config set`: 501 `config writes are not available on this server`; a failed one: 502 `could not save: <message>`.
+
+  ***acceptance tests***
+  - `POST /api/features/focus/settings` `{ values: { "web.focus.start": " dnd on {minutes} ", "web.focus.status": "", "web.focus.minutes": "50" } }` writes `web.focus.start` `dnd on {minutes}`, clears `web.focus.status` and writes `web.focus.minutes` `50`. The same call with `web.focus.minutes` `9999` answers 400 and writes nothing.
+
+> spec: §feat.brain-move
+- The first `brain` settings save on a :Config: that has `web.notes` and no `web.brain` writes the whole `web.brain` object in one `fleet config set web.brain`: the `web.notes` keys with the new values applied.
+
+  ***acceptance tests***
+  - With `web.notes` `{ root: "~/old", exclude: ["drafts"] }`, saving `web.brain.root` `~/brain` writes `web.brain` `{ root: "~/brain", exclude: ["drafts"] }`.
+
+> spec: §feat.restart-applies
+- A :FeatureSwitch: or :FeatureSetting: written from the :HttpApi: changes only the :Config: file; the :WebServer: applies it when it next starts.
+
+> spec: §feat.ui-cards
+- Settings → Features in the :WebUi: shows one card per :OptionalFeature: of the server it loaded from, in registry order, under the line `Optional parts of Fleet on <host>. Each runs when it is switched on and has what it needs.`.
+  - A card shows the label, a `Beta` badge for a beta one, a state word, the summary and a switch.
+  - The state word is `Off` when not `enabled`, `Needs setup` when not `ready`, else `On`.
+  - A switch flipped in this visit shows `On after a restart` or `Off after a restart` while it differs from what the server runs.
+  - Flipping a switch calls §feat.switch-route; a failure shows its message.
+
+> spec: §feat.ui-needs
+- A card lists what its :OptionalFeature: needs, as monospace lines.
+  - Switched on and `enabled`: `Still needs:` with its `missing` lines, hidden when empty.
+  - Otherwise: `Needs:` with its `requires` lines.
+
+> spec: §feat.ui-setup
+- While a card's switch is on, the card shows a field per :FeatureSetting: with its label, key, hint and a Save button.
+  - A `host` field is a select of the :Config:'s hosts and `Not set`; the other kinds are text fields with the placeholder shown dimmed.
+  - `command` and `path` fields use a monospace font; a `number` field brings up a numeric keypad.
+  - Save is enabled while a trimmed field differs from its stored value; it sends only the changed keys, an emptied one as `null`, through §feat.settings-route.
+  - After a save the fields show the answered values and `Saved`; a failure shows its message.
+
+  ***acceptance tests***
+  - The :User: switches on `Focus mode`, picks `laptop` as Host, types `shortcuts run 'Focus On'` as Start command and presses Save: one request carries both keys, and the card shows `Saved`.
+
+> spec: §feat.ui-restart
+- After a switch flip or a settings save in this visit, Settings → Features shows `Saved. The server reads features when it starts.`.
+  - When the server can restart itself, a `Restart now` button restarts it through the host-load module's restart route, waits until `GET /api/features` answers again, then reloads the page.
+  - It waits at most a minute, then shows `the server did not come back within a minute — reload the page`.
+  - Otherwise it shows `Restart it to apply.`.
+
+> spec: §feat.ui-active
+- The :WebUi: offers an :OptionalFeature:'s entry points only while its :FeaturesView: entry is `active`: the Inbox screen and shortcut, the Voice operator, VS Code links, Voice memos and the dictation microphone.
+  - The dictation microphone also needs the server's transcription on.
+  - A server that sends no `features` (an older one) leaves the Inbox and VS Code offered, and the others as that server's own flags say.
