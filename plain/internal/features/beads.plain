@@ -1,0 +1,88 @@
+---
+description: "Beads: the issues of the `bd` issue tracker that a :Session: works on, found in its :Transcript:, read with this :Host:'s `bd` (`web.beads`) and shown in the session's Details with a viewer."
+key: beads
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :BeadsSettings: is the :Config: key `web.beads` of one :Host:, read by its :WebServer: at start: `{ enabled, dir }`.
+
+- :BeadId: is the id of one `bd` issue, such as `bd-5kc` or `bd-5kc.3.1`: a lowercase prefix of 1 to 16 letters, digits or `_` starting with a letter, `-`, 2 to 12 lowercase letters or digits, then up to four `.<1–4 digits>` parts.
+
+- :BeadsReader: is the part of a :WebServer: that runs this :Host:'s `bd` for a :Session:, read-only: only `bd show`, `bd list` and `bd comments`.
+
+- :SessionBeads: are the :BeadId: items a :Session: touched, read from its :Transcript:, most recent first, at most 60.
+
+- :TopBead: is a `bd` issue without a parent: an epic, or an issue on its own.
+
+- :BeadSummary: is a :TopBead: as the Details list shows it: `{ id, title, status, type, priority, labels, updatedAt, children: { total, closed, inProgress } }`.
+
+- :BeadDetail: is one issue as the viewer shows it: `{ issue, parent, children, comments }`.
+  - `issue` and each child: `{ id, title, status, type, priority, labels, assignee, owner, description, design, acceptance, notes, parent, blockedBy, related, createdAt, updatedAt, closedAt, closeReason, commentCount }`.
+  - `parent`: `{ id, title, status }` or `null`; `comments`: `[{ author, text, createdAt }]`.
+
+***functional specs***
+
+> spec: §beads.config
+- :BeadsSettings: are checked when the :WebServer: starts; a bad value stops it.
+  - Not an object: `config.web.beads must be an object { enabled, dir }`.
+  - `enabled` not a boolean: `config.web.beads.enabled must be true or false`.
+  - `dir` not a non-blank string: `config.web.beads.dir must be a non-empty string`; not absolute after `~` expansion: `config.web.beads.dir must be absolute or start with ~: <dir>`.
+
+> spec: §beads.on
+- A :WebServer: runs a :BeadsReader: when the `beads` feature switch is on (§feat.off-normalized) and `bd` is found on `PATH`, `/opt/homebrew/bin` or `/usr/local/bin`.
+  - With `web.beads.enabled` `false`, the :BeadsReader: is there but reads nothing.
+
+> spec: §beads.bd-env
+- The :BeadsReader: runs `bd` in the :Session:'s cwd (its home when the cwd is not absolute), with a 15-second limit.
+  - `BEADS_DIR` is `web.beads.dir` when set, else the :WebServer:'s own `$BEADS_DIR`, else not set, which leaves `bd` to find its database from the cwd.
+
+> spec: §beads.extract
+- The :SessionBeads: come from the :Transcript:'s Bash tool calls.
+  - A command that runs `bd <subcommand>` adds each :BeadId:-shaped word, outside quoted strings and heredocs.
+  - The output of a successful `bd create`, `bd q` or `bd epic create` adds each :BeadId: it prints.
+  - An id seen again moves to the front.
+
+  ***acceptance tests***
+  - A :Session: runs `bd update bd-5kc.3 --status in_progress`, then `bd create "fix bd-zz9 title" -p 1`, which prints `Created bd-7qx`: its :SessionBeads: are `bd-7qx`, `bd-5kc.3`, and not `bd-zz9`.
+
+> spec: §beads.top
+- The :TopBead: items of a :Session: come from its newest 40 :SessionBeads:.
+  - Each id is cut to its root before the first `.`, in order, duplicates dropped, and the roots are looked up with one `bd show <ids…> --json`; ids `bd` does not know are left out.
+  - An issue's parent is its `parent` field, else its `parent-child` dependency; parents are looked up up to 4 levels.
+  - Each root is replaced by its topmost known parent; at most 12 :TopBead: items, in the order of their first root.
+  - Each :BeadSummary: counts its children from `bd list --parent <id> --all --json -n 0 --flat`: all, `closed` and `in_progress`.
+  - A :Session:'s answer is reused for 15 seconds.
+
+  ***acceptance tests***
+  - :SessionBeads: `bd-5kc.3.1`, `bd-q2m` and `bd-nope`, where `bd-q2m`'s parent is the epic `bd-a1b` and `bd-5kc` has 4 children, 3 closed: the list is `bd-5kc` (`children` `{ total: 4, closed: 3, … }`) then `bd-a1b`.
+
+> spec: §beads.list-route
+- `GET /api/hosts/:host/sessions/:id/beads` answers `{ host, enabled, beads }` for a :Session: of that :Host:: its :BeadSummary: items.
+  - It is answered on that :Host:, or proxied to it as the hosts module says.
+  - Without a :BeadsReader:, or with `web.beads.enabled` `false`, it answers `{ host, enabled: false, beads: [] }`.
+  - Any other method answers 405.
+
+> spec: §beads.bead-route
+- `GET /api/hosts/:host/sessions/:id/beads/:beadId` answers `{ host, … }` with the :BeadDetail: of one issue, read in that :Session:'s cwd.
+  - A `beadId` that is not 1 to 64 of `A–Z a–z 0–9 _ . -`, starting with a letter or digit, answers 400 `not a bead id: <id>`.
+  - An issue `bd` does not know answers 404 `unknown bead: <id>`.
+  - Comments come from `bd comments <id> --json`, asked only when the issue has comments.
+  - `blockedBy`: the issues it depends on with type `blocks`; `related`: `related` dependencies either way.
+  - Without a :BeadsReader:, or with `web.beads.enabled` `false`, it answers `{ host, enabled: false, beads: [] }`.
+
+> spec: §beads.details
+- The :Session:'s Details in the :WebUi: show a Beads section with its :BeadSummary: items, asked again every 30 seconds.
+  - The section is hidden when there are none, when `enabled` is `false`, or when the request fails.
+  - A row shows a status icon, the title, the id and, with children, a bar and `<closed>/<total>`.
+
+> spec: §beads.viewer
+- Clicking a :BeadSummary: opens a viewer of its :BeadDetail:, asked again every 30 seconds.
+  - It shows the id, status, title, links (Blocked by, Related), the close reason, then Description, Design, Acceptance criteria and Notes when set, then Children and Comments.
+  - Children are sorted by their id numbers (`bd-x.2` before `bd-x.10`).
+  - A child, a link or `↑ <parent id>` opens that issue in place; Back returns along the trail.
+
+  ***acceptance tests***
+  - The :User: opens `bd-5kc`, clicks its child `bd-5kc.2`, and sees `bd-5kc.2` with Back labelled `bd-5kc`; Back shows `bd-5kc` again.
