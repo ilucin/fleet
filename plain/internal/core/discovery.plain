@@ -1,0 +1,431 @@
+---
+description: How Fleet finds the live agent sessions on a host, titles them, measures their context and resolves a target, and what `fleet list` prints.
+key: disc
+import:
+  - internal/fleet
+exported_concepts:
+  - ":SessionKey:"
+  - ":DisplayTitle:"
+  - ":ListRow:"
+  - ":NameCache:"
+  - ":TitleSlug:"
+  - ":TmuxNameSync:"
+  - ":TargetResolution:"
+  - ":FixtureMode:"
+  - ":NamingConfig:"
+---
+
+***definitions***
+
+- :ClaudeRegistry: is the set of files `~/.claude/sessions/<pid>.json` that Claude Code keeps, one per running Claude process; it is the source of truth for Claude :Session: items.
+  - Fields read: `pid`, `sessionId`, `cwd`, `name`, `nameSource`, `status`, `waitingFor`, `kind`, `entrypoint`, `updatedAt`, `statusUpdatedAt`, `startedAt`.
+
+- :FixtureMode: is the demo and test mode set by `FLEET_FIXTURE=<file>`: discovery returns the :Session: rows in that JSON file as they are.
+
+- :SessionKey: identifies a :Session: in caches and state files: its session id, else its pid as text.
+
+- :BackgroundWork: is what runs beside a Claude :Session:'s main thread, read from its :Transcript:: subagents, background shells, and finished background agents still waiting on shells of their own.
+
+- :ContextUsage: is a :Session:'s context-window use: `used` tokens, the `window` size, `pct` and the `model`.
+
+- :NamingConfig: is the `naming` object of the :Config:, which steers title generation and tmux renames.
+  - `enabled`: model calls allowed; default `true`.
+  - `model`: the model passed to `claude -p --model`; default `haiku`.
+  - `syncTmux` (alias `sync_tmux`): rename the tmux session after a title rename; default `true`.
+  - `autoTitle` (alias `auto_title`): the `watch` dashboard titles every row by itself; default `true`.
+
+- :NameCache: is the file `~/.claude/fleet-names.json` that holds one generated title per :SessionKey:; every view reads titles from it.
+  - Entry: `name`, `source` (`llm`, or `brief` when the brief generator wrote it), `generated_at` (ms since epoch), `input_hash`.
+
+- :TitleSlug: is the slug Fleet makes from text: the first non-blank line, leading `#` and spaces dropped, ASCII letters and digits lowercased, every other run of characters one `-`, edge `-` trimmed, capped.
+  - The cap cuts at the last `-` before it when that keeps at least two thirds of the cap; otherwise it cuts hard and trims edge `-`.
+
+- :GeneratedTitle: is a :Session:'s title from the :NameCache: (`gen_title`): a :TitleSlug: of at most 32 characters.
+
+- :DisplayTitle: is the one title every view draws for a :Session: (`display_title`).
+
+- :TmuxNameSync: is the step that renames a :Session:'s :TmuxSession: to follow its title.
+
+- :TargetResolution: is how a :Target: picks exactly one :Session: from this :Host:'s discovered :Session: items, after their :GeneratedTitle: is stamped from the :NameCache:.
+
+- :ListRow: is one :Session: as `fleet list --json` prints it.
+
+- :AutoNamePass: is the :WebServer:'s periodic titling run, configured by `web.autoName` in the :Config:.
+  - `enabled`: default `false`.
+  - `intervalMinutes`: a number of at least 1; default `5`.
+
+***functional specs***
+
+> spec: §disc.registry-sessions
+- Every :ClaudeRegistry: file with a `pid` becomes one Claude :Session:, except the skipped ones below.
+  - A file whose `kind` is set to something other than `interactive` is skipped.
+  - A headless run is skipped: `entrypoint` `sdk-cli`, `sdk-ts`, `sdk-py`, `local-agent`, `github-action`, or any value starting with `sdk-`.
+  - A process whose `ps` tty is empty, `?` or `??` is skipped.
+  - A missing `~/.claude/sessions` directory yields no :Session:; an unreadable one is a discovery error.
+  - `status` is the registry's `status`, `unknown` when missing; `updated_at` is `statusUpdatedAt`, else `updatedAt`.
+
+> spec: §disc.backend-and-handle
+- The :Backend: and handle of a :Session: come from its process environment and tty.
+  - The environment holds `TMUX=`: :Backend: `tmux`, handle the pane id of the tmux pane whose tty is the process's tty.
+  - Else it holds `ITERM_SESSION_ID=<x>:<guid>`: :Backend: `iterm`, handle `<guid>`.
+  - Else a tmux pane owns the tty: :Backend: `tmux`, handle that pane's id.
+  - Else :Backend: `unknown`, handle `null`.
+  - A tmux :Session: carries its pane's window name as `tab` and its :TmuxSession: name as `tmux_session`.
+  - An iTerm :Session: carries its tab title as `tab`.
+
+> spec: §disc.pane-options
+- The tmux pane options of a :Session:'s pane fill its row; an unset option leaves the field `null`.
+  - `@fleet_job_run`: `origin`, the `{ job, run }` of the bot run that started it.
+  - `@fleet_gh_identity`: `gh_identity`.
+  - `@fleet_embed`: `embed`.
+  - `@fleet_fallback`: `fallback`.
+
+> spec: §disc.background-status
+- A Claude :Session: whose registry `status` is `busy` or `shell` has its :BackgroundWork: read from the tail of its main :Transcript:.
+  - A turn ends with a `system` entry of subtype `turn_duration`.
+  - When the main turn has ended and :BackgroundWork: is not empty, or the registry says `shell`, the status is `idle` and `updated_at` is when the turn ended.
+  - Registry status `shell` always becomes `idle`.
+  - `background` is the :BackgroundWork: when it is not empty, else `null`.
+  - Transcript content Fleet does not recognise leaves the registry status as it is.
+
+  ***acceptance tests***
+  - A registry entry says `busy`; the transcript's last main-thread entry is a `turn_duration` at 10.00.05 after an `Agent` call launched in the background.
+    - The :Session: is listed `idle`, `updated_at` 10.00.05, `background.agents` holding one agent with `background: true`.
+
+> spec: §disc.background-tracking
+- :BackgroundWork: is tracked from :Transcript: entries of the main thread; sidechain entries are ignored.
+  - An `Agent` result with `toolUseResult.status: "async_launched"` starts a background agent.
+  - A Bash result with a `backgroundTaskId` starts a background shell.
+  - A `<task-notification>` in a user entry or a queue operation ends the agent or shell it names.
+  - `SendMessage` to a finished background agent starts it again; `TaskStop`, `KillShell` and `KillBash` stop a shell.
+  - Work started before the process's registry `startedAt` is not running.
+  - An `Agent` call without a result in a turn in progress is a foreground agent (`background: false`).
+  - A background agent launched before the tail read counts when its `subagents/agent-<id>.meta.json` has `requestShape: "background"`, no `finished: true`, and its transcript was created since the process started.
+  - A finished background agent with shells of its own still open is listed in `background.waiting`, with `shells` its open shell count.
+  - The open shells of finished agents are kept in `$XDG_STATE_HOME/fleet/agent-shells/` (default `~/.local/state`), so later reads resume there.
+
+> spec: §disc.background-shape
+- `background` in a :ListRow: is `{ agents, shells, waiting }`.
+  - `agents` and `waiting`: lists of `{ id, description, type, model, background, started_at, last_activity_at, activity, shells }`, oldest first.
+  - `last_activity_at`: the agent transcript's last write, in ms; `activity`: its last tool call, like `Bash: run the tests`.
+  - `model` is `null` when the meta file says `inherit`.
+  - `shells`: the number of running background shells.
+
+> spec: §disc.prompted-at
+- `prompted_at` of a Claude :Session: is the `timestamp` of the last main-thread `user` entry in its :Transcript: that a human typed, in ms.
+  - An entry with `origin.kind` counts only when it is `human`.
+  - An entry without `origin` counts unless it is a compact summary.
+  - Meta entries, sidechain entries and tool results never count.
+  - `prompted_at` is `null` when there is no such entry, and always for Codex and pi.
+
+> spec: §disc.transcript-location
+- A Claude :Session:'s :Transcript: is `~/.claude/projects/<cwd with / and . as ->/<session id>.jsonl`.
+  - When that file does not exist, the first project directory holding `<session id>.jsonl` is used.
+
+> spec: §disc.first-prompt
+- `title` of a :Session: is its first user prompt from the :Transcript:.
+  - Claude: the first `user` entry, among the first 2000 lines, whose text is non-empty and starts with none of `<`, `/` or `[Request interrupted`.
+  - Codex and pi: the first user message whose text does not start with `<` or `# AGENTS.md`.
+
+> spec: §disc.harness-processes
+- Codex and pi :Session: items are found from one `ps -axww -o pid=,etime=,tty=,args=` listing.
+  - A process with no tty (`?`, `??` or `-`) is skipped.
+  - `codex` counts unless its first non-flag argument is one of `exec`, `e`, `review`, `login`, `logout`, `mcp`, `plugin`, `app-server`, `remote-control`, `app`, `completion`, `update`, `doctor`, `sandbox`, `debug`, `apply`, `a`, `queue`, `archive`, `delete`, `cloud`, `exec-server`, `help` or `features`.
+  - `codex` with `--version`, `-V`, `--help` or `-h` does not count; `codex resume` and `codex fork` count.
+  - `pi` counts unless its first argument is `install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth` or `mcp`.
+  - `pi` with `-p`, `--print`, `--list-models`, `--export`, `--help`, `-h`, `--version`, `-v`, or `--mode` other than `text` does not count.
+  - A process's cwd is read from `/proc/<pid>/cwd`, else from `lsof -a -d cwd`.
+  - A harness whose state directory does not exist is skipped: Codex `$CODEX_HOME` (default `~/.codex`), pi `$PI_CODING_AGENT_DIR` (default `~/.pi/agent`).
+
+> spec: §disc.harness-transcripts
+- Each Codex or pi process is matched to at most one :Transcript:.
+  - Codex transcripts: `sessions/YYYY/MM/DD/*.jsonl` under its state directory, first line `session_meta` with `id`, `cwd`, `timestamp`.
+  - Only Codex files written since 60 s before the oldest Codex process started are read, plus files whose name holds a session id named on a command line.
+  - pi transcripts: `sessions/--<cwd without its leading />--/*.jsonl` under its state directory, with `/`, `\` and `:` as `-`; first line `{ type: "session", id, cwd, timestamp }`.
+  - A session id on the command line wins: `codex resume <id>` (not `fork`), `pi --session <id>` or `--session-id <id>`; an id prefix matches.
+  - Other processes go latest-started first and take the newest untaken transcript in their cwd created no earlier than 3 s before the process started.
+  - Processes still without one then take the newest untaken transcript in their cwd written since the process started.
+
+> spec: §disc.harness-rows
+- A Codex or pi :Session: row is built from its process and matched :Transcript:.
+  - `session_id`, `cwd` and `transcript` (absolute path) come from the transcript; without one, `session_id` is `null`, `cwd` is the process cwd and the status is `idle`.
+  - `updated_at` is the transcript's last write, else the process start.
+  - `model` is the last model the transcript records, else the `--model` (Codex also `-m`) argument.
+  - A Codex name is the `thread_name` for its id in `session_index.jsonl`, with `name_source` `codex`.
+  - A pi name is the last `session_info` entry's `name`, with `name_source` `user`.
+  - `prompted_at` is `null`; `harness` is `codex` or `pi`.
+
+  ***acceptance tests***
+  - A `codex` process in `~/Code/project` has no transcript yet.
+    - Its row has `session_id: null`, `status: "idle"`, `harness: "codex"` and display title `project-codex`.
+
+> spec: §disc.codex-status
+- A Codex :Session:'s status is read from the last 512 KiB of its :Transcript:.
+  - `task_started` makes it `busy`; `task_complete` and `turn_aborted` make it `idle`.
+  - An event ending in `approval_request` makes it `waiting`, `waiting_for` the event name without `_request`, `_` as spaces.
+  - `request_user_input` makes it `waiting` with `waiting_for` `request user input`.
+  - Any later event or response item other than `token_count` ends the wait and makes it `busy`.
+  - `context` comes from the last `token_count`: `last_token_usage.input_tokens` of `model_context_window`.
+
+> spec: §disc.codex-approval-screen
+- A `busy` Codex :Session: in a tmux pane has its screen read (`capture-pane -p`, at most 500 ms) for an approval prompt.
+  - The prompt is the bottom-most block of numbered `Yes, …` / `No, …` answers, optionally marked `›`.
+  - A non-indented line other than an answer below that block means no prompt.
+  - The head is the lines between the last non-indented line above the block and the block, joined.
+  - The head decides `waiting_for`:
+    - `Would you like to run the following command?`: `exec approval`
+    - `Would you like to make the following edits?`: `patch approval`
+    - `Would you like to grant these permissions?`: `permissions approval`
+    - `Do you want to approve network access to`: `network approval`
+    - `Would you like to send input to`: `terminal input approval`
+    - `needs your approval.`: `mcp approval`
+  - A found prompt makes the :Session: `waiting`; a screen without one leaves it `busy`.
+  - Without a readable screen, a tool call with `sandbox_permissions: "require_escalated"` and no output yet makes it `waiting` on `exec approval`.
+  - That field is read from the call's JSON arguments, or from the code-mode `exec` tool's JavaScript with string literals as data.
+
+  ***acceptance tests***
+  - A busy Codex pane shows `Would you like to run the following command?`, then `› 1. Yes, proceed` and `2. No, and tell Codex what to do differently`, then `Press enter to confirm or esc to cancel`.
+    - The :Session: is listed `waiting` with `waiting_for` `exec approval`.
+  - The same dialog followed by a new non-indented conversation line leaves the :Session: `busy`.
+
+> spec: §disc.pi-status
+- A pi :Session:'s status is read from the last 512 KiB of its :Transcript:.
+  - The last message by `user`, `toolResult` or `bashExecution` makes it `busy`.
+  - An `assistant` message that stopped for `toolUse` makes it `busy`; any other assistant message makes it `idle`.
+  - pi is never `waiting`, and its `context` is `null`.
+
+> spec: §disc.context-usage
+- `context` of a Claude :Session: is the :ContextUsage: of the last main-thread `assistant` entry with real usage in its :Transcript:.
+  - `used` is `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`; output tokens do not count.
+  - Sidechain entries, API-error entries, model `<synthetic>` and entries with `used` 0 are skipped.
+  - The tail read grows from 256 KiB to 2 MiB to 8 MiB until such an entry is found.
+  - `pct` is `round(used / window * 100)` and can exceed 100; with `window` 0 it is 0.
+  - `model` is the entry's `message.model`; the :Session:'s `model` is that value.
+  - `context` is `null` when no such entry is found.
+
+> spec: §disc.context-window
+- `window` is `1000000` when any of these hold, else `200000`.
+  - The model id ends in `[1m]`.
+  - The model is `claude-fable-*` or `claude-mythos-*`, or `claude-opus-*` / `claude-sonnet-*` at version 5.5 or later.
+  - `used` exceeds 200000.
+  - `~/.claude/settings.json` pins a `model` ending in `[1m]` whose family the model id contains.
+  - `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) records `<model id>[1m]` under any `projects.*.lastModelUsage`.
+  - Another live :Session: on the same model id is past 200000.
+
+  ***acceptance tests***
+  - Two live sessions run `claude-opus-5-1`: one uses 350000 tokens, the other 150000.
+    - Both show `window` 1000000; the second shows `pct` 15.
+
+> spec: §disc.order
+- Discovered :Session: items are ordered by `updated_at`, newest first; a missing `updated_at` counts as 0.
+
+> spec: §disc.fixture
+- In :FixtureMode:, discovery returns the rows of the file and nothing else.
+  - Typing into, peeking at and focusing a :Session: fail with `fixture mode: backends are inert (unset FLEET_FIXTURE)`.
+  - No model is called, and the :NameCache: is neither read nor written.
+
+> spec: §disc.display-title
+- The :DisplayTitle: of a :Session: is the first of these that is non-empty after trimming.
+  - Its `name`, when `name_source` is not `derived`; a name without `name_source` counts.
+  - Its :GeneratedTitle:.
+  - A :TitleSlug: of its first prompt (`title`), capped at 32.
+  - Its `name` (Claude's derived `<cwd>-xx` name).
+  - The first 8 characters of its session id.
+  - For Codex and pi, `<cwd basename>-<harness>`.
+  - Its pid.
+
+  ***acceptance tests***
+  - A :Session: named `app-9d` (`derived`) with first prompt `why is the statusline blank` and no cached title.
+    - Its display title is `why-is-the-statusline-blank`.
+    - After the :NameCache: stores `statusline-blank` for it, the display title is `statusline-blank`.
+    - After `/rename fix-login` sets `name_source` `user`, the display title is `fix-login`.
+
+> spec: §disc.name-cache
+- The :NameCache: is read and written as a JSON object keyed by :SessionKey:.
+  - A view stamps each row's :GeneratedTitle: with the cached `name`, whatever input it came from.
+  - A write merges with the file on disk: for a key in both, the entry with the newer `generated_at` wins.
+  - A write drops entries whose `generated_at` is older than 30 days.
+  - A write goes through a temporary file and a rename.
+  - The brief generator writes an entry with `source` `brief` and an empty `input_hash` (briefs module).
+
+> spec: §disc.title-generation
+- A :GeneratedTitle: is asked of `claude -p --model <naming.model> --strict-mcp-config --disallowed-tools Bash,Edit,Write,Read,WebFetch,WebSearch,Task`.
+  - The prompt goes on stdin; the process runs in the temporary directory; each try has 25 s.
+  - The prompt holds the cwd basename, the git branch (not `HEAD`), the brief's Summary (≤ 600 chars), the first prompt (≤ 800) and the next two prompts (≤ 300 each).
+  - The whole prompt is capped at 2500 characters.
+  - At most two model calls run at once.
+  - A failed or unusable answer is tried once more; then the heuristic title is used.
+  - A logged-out `claude` adds the hint `run \`claude auth login\` on this host in its GUI session (a Fleet tmux session or Screen Sharing, not ssh): background jobs use the login Keychain`.
+
+> spec: §disc.title-sanitizing
+- A model answer becomes a :GeneratedTitle: as follows, or is rejected.
+  - Its first non-empty line that is not a ``` or ~~~ fence is taken.
+  - The first backtick- or double-quote-delimited non-blank span in that line replaces it.
+  - A candidate holding whitespace or an apostrophe, or longer than 60 characters, is rejected.
+  - The result is its :TitleSlug: capped at 32; an empty slug is rejected.
+
+  ***acceptance tests***
+  - The answer ``Here's a name: `cache-warmup` `` becomes `cache-warmup`.
+  - The answer `I cannot provide a name.` is rejected.
+
+> spec: §disc.title-heuristic
+- The heuristic title is the :TitleSlug: (cap 32) of the git branch's last `/` segment, else of the first prompt.
+  - Branches `main`, `master`, `develop`, `development`, `trunk` and `HEAD` (any case) are skipped.
+  - The git branch is read with a 2 s limit.
+
+> spec: §disc.title-cache-use
+- A title request is served from the :NameCache: before any model call.
+  - An entry with `source` `brief` is served as is.
+  - Else an entry whose `input_hash` equals the hash of the current prompt is served.
+  - `--refresh` skips both and overwrites the entry.
+  - A model title is stored with `source` `llm`; a heuristic title is never stored.
+  - With `naming.enabled` `false`, or in :FixtureMode:, only the heuristic answers and nothing is stored.
+
+> spec: §disc.name-targets
+- `fleet name <target>` suggests a :GeneratedTitle: for one :Session:; `fleet name --all` does it for every :Session: whose `name_source` is `derived`.
+  - `--settled` (only with `--all`) skips a :Session: with fewer than two user prompts and no brief Summary.
+  - A target with `--all` fails with `pass a target or --all, not both`.
+  - Neither fails with `name what? pass a session target (sessionId prefix, name, or pid) or --all`.
+  - No :Session: left prints `no sessions still carry a Claude-derived name — nothing to rename`.
+  - `--adopt-tmux` cannot be combined with `--apply`.
+
+> spec: §disc.name-adopt-tmux
+- A :Session: alone in a :TmuxSession: somebody named adopts that name as its suggestion, with source `tmux` and no model call.
+  - Its `name_source` is `derived` and its :Backend: is `tmux`.
+  - Its :TmuxSession: has one window and one pane.
+  - The tmux name is not `fleet` and is not generic.
+  - Generic: all digits, `fw-` plus six digits, or `<cwd basename>-` plus two hex digits (any case).
+
+  ***acceptance tests***
+  - A derived-name :Session: runs alone in tmux session `fix-login`.
+    - `fleet name --all` prints `app-3f  →  fix-login   (tmux)` and calls no model.
+  - The same :Session: in tmux session `app-3f` gets a generated title instead.
+
+> spec: §disc.name-output
+- `fleet name` without `--apply` or `--adopt-tmux` prints one line per :Session: and sends nothing.
+  - A suggestion: `<label>  →  <title>   (<source>)`, source `llm`, `cached`, `heuristic` or `tmux`.
+  - A failure: `✕ <label>: <error>` on stderr.
+  - A model that cannot be reached: `⚠ naming model unavailable: <why>` once per run, on stderr.
+  - With model calls not allowed, a note first: `naming is inert here (fixture mode or naming.enabled = false) — showing the branch/title guess`.
+  - `<label>` is the :Session:'s `name`, else the first 8 characters of its session id, else `<cwd basename>-<harness>` (Codex, pi), else its pid.
+  - `--apply` and `--adopt-tmux` send the title as a rename (session-control module).
+
+> spec: §disc.title-slug-for-tmux
+- The tmux name for a title is the :TitleSlug: of the title, capped at 48, after folding common Latin accents.
+  - Folding maps letters such as `č`, `ć` to `c`, `đ` to `d`, `š` to `s`, `ž` to `z`, `ß` to `ss`.
+
+  ***acceptance tests***
+  - Title `Fix Login` gives `fix-login`; title `Čišćenje đaka` gives `ciscenje-daka`.
+
+> spec: §disc.tmux-name-sync
+- :TmuxNameSync: renames a tmux :Session:'s :TmuxSession: to the tmux name for its new title, or skips with a note.
+  - A non-tmux :Session: skips: `no tmux session to rename (<backend>)`.
+  - An empty tmux name skips: `nothing usable left of that title for tmux`.
+  - A current name equal to the tmux name, or to it plus `-<digits>`, skips: `tmux session already <current>`.
+  - `fleet` skips: ``left `fleet` alone — the switch-client binding depends on it``.
+  - The :TmuxSession: of the process doing the rename skips: ``left `<name>` alone — it's this dashboard's own session``.
+  - More than one window or pane skips: ``left `<name>` alone — <w> windows / <p> panes, so it isn't one job``.
+  - A taken tmux name gets `-2`, `-3`… up to `-999`.
+  - A rename prints `⧉ <from> → <to>`.
+  - In :FixtureMode: it skips with `fixture mode: tmux untouched`.
+
+  ***acceptance tests***
+  - A :Session: alone in tmux session `app-3f` is renamed `Fix Login` while a tmux session `fix-login` exists.
+    - `app-3f` becomes `fix-login-2`.
+  - A :Session: in a tmux session with 2 windows is renamed: tmux is untouched and the note names 2 windows.
+
+> spec: §disc.target-resolution
+- :TargetResolution: lowercases and trims the :Target:, then tries four rungs in order; the first rung with any hit decides.
+  - Exact: the pid, the `name`, or the :GeneratedTitle: equals the :Target:, or the session id starts with it.
+  - Prefix: the :DisplayTitle: or the `name` starts with it.
+  - Substring: the :DisplayTitle: or the `name` contains it.
+  - In order: a :Target: of at least 3 characters whose characters appear in that order in the :DisplayTitle: or the `name`.
+  - One hit resolves the :Target:.
+  - Several hits fail with `"<target>" matches <n> sessions: <display titles, comma-separated> — be more specific`.
+  - No hit fails with `no live session matches "<target>"`; an empty :Target: fails with `no target given`.
+
+  ***acceptance tests***
+  - Live sessions titled `docs-refresh-frontend` and `docs-refresh-api`.
+    - `docs-refresh` fails and names both titles.
+    - `api` resolves to `docs-refresh-api` on the substring rung.
+  - Sessions titled `api` and `a-parallel-index`: `api` resolves to `api`; `aprlx` resolves to `a-parallel-index`.
+
+> spec: §disc.web-session-id
+- An :HttpApi: route names a :Session: by session id: an exact id, or a prefix of at least 8 characters that only one :Session: has.
+  - A Codex :Session: without a session id goes by `pid-<pid>`.
+  - No match answers 404 `unknown session: <id>`.
+  - Failed discovery answers 503 `session discovery failed: <error>`.
+
+> spec: §disc.list-json
+- `fleet list --json` prints a JSON array with one :ListRow: per :Session: of this :Host:, in discovery order.
+  - `pid` (number), `session_id`, `name`, `name_source`, `cwd`, `tty`.
+  - `status`: `busy`, `idle`, `waiting` or `unknown`; `waiting_for`.
+  - `updated_at`, `prompted_at`: ms since epoch or `null`.
+  - `background`, `context`.
+  - `backend`: `tmux`, `iterm` or `unknown`; `handle`, `tab`, `tmux_session`.
+  - `title` (the first prompt), `gen_title`, `display_title` (always a string).
+  - `harness`: `claude`, `codex` or `pi`; `model`; `transcript` (Codex and pi only).
+  - `origin`, `gh_identity`, `embed`, and `fallback` (present only when set).
+  - `stack`, `git`, `done`, `snooze` (their own modules).
+  - `host`: the name of this :Host: in the caller's :Config: (`self`), `local` without a :Config:.
+  - A field without a value is `null`.
+
+> spec: §disc.list-reads-only
+- `fleet list` never generates a title and never writes the :NameCache:.
+  - It records the session-recovery snapshot when discovery succeeded (session-recovery module).
+
+> spec: §disc.list-text
+- `fleet list` without `--json` prints a header `FLEET — <n> live session(s)` and one entry per :Session:.
+  - No :Session: prints `(no running claude sessions found)`.
+  - First line: status dot, :DisplayTitle:, status word, age of `updated_at`, `ctx <pct>%`, :Backend:, terminal, cwd with `~` for the home directory.
+  - Status words: `busy` `working`, `idle` `idle`, `waiting` `needs you`; an `idle` :Session: marked done shows `done`.
+  - Age: seconds under 90 s, minutes under 90 min, hours under 48 h, else days (`12s`, `4m`, `3h`, `2d`).
+  - The context cell is dim under 60 %, yellow from 60 to 85 %, red above 85 %; it is blank without `context`.
+  - Terminal: `⧉ <tmux session>`, else `▣ <tab>`, else `-`.
+  - Second line: the first prompt on one line, or `(no prompt captured)`, prefixed `[<n> agents, <n> shells, <n> waiting]` while :BackgroundWork: runs.
+  - The output ends with `<n> dormant (fleet restore)` when dormant sessions exist.
+
+> spec: §disc.bare-fleet
+- `fleet` without a command runs `watch` when stdout is a terminal, else `fleet list` once.
+
+  ***acceptance tests***
+  - `fleet | cat` prints the `FLEET — …` list and exits 0.
+
+> spec: §disc.autoname-config
+- The :AutoNamePass: settings come from `web.autoName` in the :Config:.
+  - `FLEET_WEB_AUTONAME` set and non-empty overrides `enabled`: `0`, `false`, `off`, `no` (any case) turn it off, anything else on.
+  - A `web.autoName` that is not an object fails the server start: `config.web.autoName must be an object { enabled, intervalMinutes }`.
+  - A non-boolean `enabled` fails: `config.web.autoName.enabled must be true or false`.
+  - An `intervalMinutes` below 1 or not a number fails: `config.web.autoName.intervalMinutes must be a number >= 1: <value>`.
+
+> spec: §disc.autoname-pass
+- While `web.autoName.enabled`, the :WebServer: runs `fleet name --all --settled --adopt-tmux` 60 s after start and then every `intervalMinutes`.
+  - The command runs with `NO_COLOR=1` and a 300 s limit.
+  - One run at a time: a run asked for during another returns that run's result.
+  - The last run is kept as `{ at, ms, reason, ok, dryRun, renamed, tmux, held, errors }`, plus `warnings` on success and `error` on failure.
+  - `GET /api/health` carries `autoName: { enabled, intervalMinutes, lastRun }`.
+
+> spec: §disc.autoname-route
+- `POST /api/hosts/<host>/autoname` runs the :AutoNamePass: once now, whether or not it is enabled, and answers its last-run record.
+  - The status is 200 when the run succeeded, else 502; other methods answer 405.
+
+> spec: §disc.autoname-session-route
+- `POST /api/hosts/<host>/sessions/<id>/autoname` regenerates one :Session:'s title with `fleet name <session id or pid> --refresh`.
+  - A :Session: whose `name_source` is set and not `derived` also gets `--apply`.
+  - A held rename answers 409 `session is waiting on you — nothing sent (<why>)`.
+  - A model failure (a `⚠` line) answers 502 with that line as `error`.
+  - Only errors answer 502 `naming failed: <error>`; a CLI failure answers 502, or 504 on a timeout (120 s).
+  - Success answers 200 `{ host, id, ok: true, name }`, `name` `null` when nothing was suggested.
+
+> spec: §disc.spawn-namer
+- After the :WebServer: spawns a Claude :Session: with a first prompt and no name while `web.autoName.enabled`, it titles that :Session: on its own.
+  - It tries after waits of 8, 10, 12, 15, 20, 25 and 30 s, finding the :Session: by its :TmuxSession: name.
+  - A try is skipped while the :Session: has no session id or is `busy`.
+  - It stops once the :Session:'s `name_source` is set and not `derived`.
+  - Each try runs `fleet name <session id>` (120 s limit) and stops when a title was suggested.
+  - One pass per :TmuxSession: name runs at a time.
+
+  ***acceptance tests***
+  - The web spawns `fix the flaky login test` into tmux session `app`; the :Session: registers after 15 s and finishes its first turn at 40 s.
+    - The tries at 8 s and 18 s find no registered :Session:; the try at 30 s finds it `busy`.
+    - The try at 45 s runs `fleet name <id>`, and the row then shows the generated title.
