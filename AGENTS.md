@@ -50,5 +50,10 @@ server with a React UI, a desktop shell and an iOS client. [README.md](README.md
   misleads that port. A change of behaviour or of a contract, an added feature or a removed one,
   changes the specs in the same commit; conventions and validation are in
   [plain/README.md](plain/README.md). On a conflict between a doc and a spec, the spec wins.
+- **Text that steers agents follows the
+  [Agent Setup Standard](https://github.com/productiveio/work/blob/main/knowledge/processes/agent-setup-standard.md)**:
+  this file, the `fleet` skill (`crates/fleet/SKILL.md`), and the prompts and intros Fleet puts into
+  sessions, because they load in sessions nobody had in mind when writing them. Changes to them cite
+  its rule ids.
 - `docs/cli.md` is the user reference for commands and flags and changes with them;
   `docs/architecture.md` changes only when the parts, how they talk or a design principle change.
