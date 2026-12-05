@@ -1,0 +1,213 @@
+---
+description: "The desktop app: Fleet.app, a Tauri 2 shell on macOS around the :WebUi: of a :WebServer:, and its profile apps (Fin.app, Brain.app) that wrap another web app. Which server it opens, the start page and starting a server, failover, windows, menu and shortcuts, the link policy, `fleet://` links, downloads, the overlay chrome and its one IPC grant, profiles, and how `bundle.sh` builds and installs each app."
+key: desk
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :DesktopApp: is the macOS app built from `crates/fleet-desktop`: one binary, `fleet-desktop`, a window on a web app's pages, with no UI of its own beyond the start page.
+  - It is not a default workspace member: it builds and tests with `-p fleet-desktop`.
+
+- :DesktopProfile: is the file `Contents/Resources/profile.json` of a :DesktopApp: bundle, or the file `$FLEET_DESKTOP_PROFILE` names (any non-empty value wins over the bundle's).
+  - Shape: `{ name, identifier, url?, urlEnv?, titleBar?, frameOrigins? }`; unknown keys are an error.
+  - `titleBar`: `native` (default) or `overlay`; `frameOrigins`: a list of http(s) origins.
+  - Without a :DesktopProfile: the binary is Fleet.app.
+
+- :ProfileApp: is a :DesktopApp: started with a :DesktopProfile:: a plain window on another web app at one remote URL (today Fin.app and Brain.app).
+
+- :DesktopTarget: is a server the window may show: `{ url, source, local }`.
+  - `source` says where the URL came from (`FLEET_DESKTOP_URL`, `desktop.url`, `hosts.<self>.web`, `web.port`, `desktop.fallbacks[<i>]`, a :ProfileApp:'s env var or `built-in`).
+  - `local`: it is this machine's own :WebServer:, so the app may start it.
+
+- :StartPage: is the page bundled in the binary (`start/index.html`, served as `tauri://localhost/index.html`) that the main window opens first and that picks the :DesktopTarget:.
+
+- :DesktopStatus: is what the :StartPage:'s `connect` command answers: `{ state, url, source, error, log, logPath, app, fleet }`.
+  - `state`: `ok` (going to the server), `starting`, `down` or `error` (a bad config or profile).
+  - `app`: the app's name; `fleet`: whether it is Fleet.app.
+
+- :OverlayChrome: is the window style without a macOS title bar: the title is hidden and the traffic lights sit over the page's own top bar. Fleet.app always has it; a :ProfileApp: only with `titleBar` `overlay`.
+
+- :ShellScript: is the initialization script the :DesktopApp: runs on every page of an :OverlayChrome: window, the server's pages too, telling the page it is in the app.
+
+- :MainWindow: is the window labelled `main`, opened at launch on the :StartPage:; other windows are labelled `window-<n>`.
+
+***functional specs***
+
+> spec: §desk.fleet-targets
+- Fleet.app's :DesktopTarget: items are the servers of §config.desktop-server, in that order, the first preferred.
+  - With `$FLEET_DESKTOP_URL` set and not blank, that server is the only one.
+  - An explicit URL (`$FLEET_DESKTOP_URL` or `desktop.url`) is `local` only when its host is `localhost` or a loopback address.
+  - `hosts.<self>.web` and `http://127.0.0.1:<web.port>` are `local`.
+  - A fallback `"self"` is this machine's own server as if `desktop.url` were unset; a fallback URL is `local` when loopback or on the origin of that own server.
+  - A URL that is not http(s) with a host fails with `<source>: "<url>" is not an http(s) URL`; a fallback that is not a string fails with `<source>: not a string`.
+  - A :Config: problem, or a bad list, puts the :StartPage: in `error` with that message.
+
+> spec: §desk.profile-target
+- A :ProfileApp:'s only :DesktopTarget: is its `urlEnv` variable when set and not blank, else its `url`; it is never `local`.
+  - Neither: `error` with `no URL: set <urlEnv> or rebuild the app with --url` (without `urlEnv`: `no URL: rebuild the app with --url`).
+  - A :ProfileApp: never reads the :Config: and never starts a server.
+
+> spec: §desk.profile-load
+- At launch the :DesktopApp: reads its :DesktopProfile:; one that cannot be read or parsed stops the app with `fleet-desktop: profile: <path>: <error>` on stderr, exit 1.
+  - A blank `name` or `identifier` fails with `name and identifier must not be empty`.
+  - A `frameOrigins` entry that is not an http(s) URL with a host fails with `frameOrigins: not an http(s) origin: <origin>`.
+
+> spec: §desk.profile-identity
+- A :ProfileApp: runs under its profile's `name` and `identifier`: menu, window title, :StartPage: titles, and Tauri's identifier and product name.
+  - So its single-instance lock, remembered window, WebKit storage and macOS preferences are apart from Fleet.app's (`dev.fleet.desktop`).
+
+> spec: §desk.probe
+- A :DesktopTarget: answers when `GET /api/health` returns 200.
+  - Fleet.app with one server: a plain HTTP request within 1.5 s; an https server counts as answering once its port accepts a connection.
+  - A :ProfileApp:, or Fleet.app with fallbacks: an https server is asked end to end with `/usr/bin/curl` within 4 s, since a proxy such as `tailscale serve` accepts connections while its app is down.
+  - Another status fails with `/api/health answered "<status>", not 200 — is this a Fleet server?` (plain HTTP) or `<url> answered <status>, not 200` (curl).
+
+> spec: §desk.connect
+- The :StartPage: calls `connect`, which probes each :DesktopTarget: in order; the first that answers gets the :MainWindow: and the answer is `ok`.
+  - When none answers and no :DesktopTarget: is `local`, the answer is `down` with every error, one line each (`<url> (<source>): <error>` when there are several).
+  - When none answers and one is `local`, the app starts this machine's server for the first `local` one (§desk.start-server).
+
+  ***acceptance tests***
+  - With `desktop.url` a workstation URL and `desktop.fallbacks` `["self"]`, the workstation is offline: the :StartPage: probes it, fails, finds the laptop's own server up and opens it.
+
+> spec: §desk.start-server
+- Fleet.app starts `fleet --local web serve --port <port>` for a `local` :DesktopTarget: that does not answer, adding `--bind 127.0.0.1` when its URL is loopback.
+  - `fleet` is :Config: `fleetBin`, else the first executable `fleet` on the server's `PATH`.
+  - That `PATH` is the login shell's (`$SHELL -l -c`, given at most 3 s), then `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and the app's own `PATH`, without repeats.
+  - It runs in the home directory, its output appended to `~/Library/Logs/Fleet/web-serve.log`.
+  - Not found: `down` with the probe errors and ``fleet` was not found on the login shell's PATH, ~/.local/bin or ~/.cargo/bin — set `fleetBin` in the config``.
+  - It is started once; while it runs, `connect` answers `starting` for 30 s, then `down` with `started fleet web serve, but <errors>`.
+  - A server that exited answers `down` with `fleet web serve exited (<status>)`, and the next `connect` starts it again.
+  - A server the app started is stopped when the app quits.
+
+> spec: §desk.start-page
+- The :StartPage: shows a title, the URL with its source, the error, the server log and actions for the :DesktopStatus:.
+  - Titles: `Connecting…`, `Opening <app>…` (ok), `Starting fleet web serve…` (starting), `<app> server is not running` (down), `<app> config problem` (error).
+  - `log` is the last 20 lines of the server log, shown as `Server log` unless `ok`; `Open log` opens the log file with macOS `open`.
+  - `down` and `error` show `Retry` (Enter presses it); Fleet.app's `down` also shows how to start or install the server and which servers the app opens.
+  - `starting` calls `connect` again every 0.7 s; `down` every 10 s.
+
+> spec: §desk.page-commands
+- Only the :StartPage: may call the app's commands, `connect` and `open_log`; the server's pages get none of them.
+
+> spec: §desk.failover
+- With more than one :DesktopTarget:, focusing the :MainWindow: checks the servers, at most once every 30 s.
+  - When one earlier in the list answers, or the one shown no longer does, a :MainWindow: showing a server goes back to the :StartPage:, which connects again.
+
+> spec: §desk.single-instance
+- Opening the app again, or clicking its Dock icon, shows, unminimizes and focuses the :MainWindow: of the running app.
+
+> spec: §desk.window
+- A window is 1280 × 820 at first, at least 420 × 480, titled with the page's `<title>` (the app's name when blank).
+  - The :MainWindow: remembers its size, position and maximized and full-screen state; other windows do not.
+  - Closing the :MainWindow: (⌘W, the close button) hides it; other windows close; ⌘Q quits.
+
+> spec: §desk.menu
+- The menu bar has the app menu (About, Services, Hide, Hide Others, Show All, Quit), File (Fleet.app only), Edit, View and Window.
+  - File → `New Session` (⌘N) evaluates `window.dispatchEvent(new CustomEvent('fleet:command',{detail:'new'}))` in the front window.
+  - Edit: Undo, Redo, Cut, Copy, Paste, Select All.
+  - View: `Reload` (⌘R), `Reconnect to Server` (⌘⇧R), `Back` (⌘[), `Forward` (⌘]), full screen.
+  - Window: Minimize, Zoom, Close Window.
+  - The front window is the focused one, else the :MainWindow:.
+
+> spec: §desk.reload
+- `Reload` reloads the page, except that a window on a server that no longer answers goes back to the :StartPage: instead.
+- `Reconnect to Server` sends the front window to the :StartPage: at once.
+- `Back` and `Forward` run `history.back()` and `history.forward()` in the page.
+
+> spec: §desk.app-command
+- The :WebUi: takes a `fleet:command` event only for an action it lists as an app command and only when no dialog is open; `new` opens the New session dialog.
+
+> spec: §desk.navigation
+- A navigation of a window or of a frame in it is decided by its URL.
+  - `tauri:`, `about:`, `blob:`, `data:` and `tauri.localhost` stay in the window.
+  - An http(s) page on the origin of any :DesktopTarget:, or of a :ProfileApp:'s `frameOrigins`, stays in the window.
+  - Any other http(s) page, and `vscode:`, `vscode-insiders:`, `cursor:`, `mailto:` links, are handed to macOS `open` (the default browser or the registered app).
+  - `fleet://` links are §desk.fleet-links; every other scheme is dropped.
+
+> spec: §desk.new-window
+- A `target="_blank"` link or `window.open` on the shown server's origin and page path (a hash route) opens another app window on it.
+  - That window takes the size of the front window and sits 28 points right and down from it.
+  - Any other http(s) URL, the server's `/api/…` and downloads included, and the editor and mail schemes go to macOS `open`; others are dropped.
+- The :WebUi: opens a route in a new window (`window.open(<route URL>, '_blank')`) on a ⌘-click, Ctrl-click or middle click of anything that navigates.
+
+> spec: §desk.fleet-links
+- Fleet.app turns `fleet://` links into iTerm tabs (a window when none is open); a :ProfileApp: drops them.
+  - `fleet://attach?host=<host>&session=<tmux session>` runs `fleet -H '<host>' enter -- '<session>'`, both words shell-quoted.
+  - `fleet://shell?host=<host>` runs `fleet -H '<host>' new`; for this machine (`self`) it opens a plain iTerm tab.
+  - Any other `fleet://` link, or one missing its `host` or `session`, is dropped.
+  - A failure shows in the page as a toast `Could not open iTerm` with the error and a `Copy command` action.
+  - The first use asks for permission to control iTerm (Info.plist `NSAppleEventsUsageDescription`).
+
+> spec: §desk.app-error
+- A native action that fails evaluates `window.dispatchEvent(new CustomEvent('fleet:error',{detail:{title,message,command}}))` in the front window.
+  - The :WebUi: shows it as an error toast for 10 s, with a `Copy command` action when `command` is set.
+
+> spec: §desk.downloads
+- A download finished successfully is revealed in Finder (`open -R <path>`).
+
+> spec: §desk.file-drops
+- Tauri's own file-drop handler is off, so dropping files on a page reaches the :WebUi: as in a browser.
+
+> spec: §desk.shell-script
+- The :ShellScript: sets on `<html>`: `data-shell="desktop"`, the class `shell-desktop`, `data-fullscreen` (`true` or `false`), `--titlebar-inset-left` (`88px`, `0px` in full screen) and `--titlebar-height` (`56px`).
+  - Fleet.app's also sets `data-attach="iterm"` and `data-host-shell="iterm"`; a :ProfileApp:'s never does.
+  - It runs again after each page load and whenever a window enters or leaves full screen.
+  - Without `data-shell` (any browser) the :WebUi: changes nothing.
+
+> spec: §desk.ui-attach
+- The :WebUi: offers `fleet://attach` (session details' Attach, the palette's Attach in iTerm) only with `data-attach="iterm"`, and `fleet://shell` (a host's terminal button) only with `data-host-shell="iterm"`; otherwise it copies the command.
+
+> spec: §desk.overlay-chrome
+- An :OverlayChrome: window has the `Overlay` title-bar style with a hidden title and the traffic lights at 16, 30 logical points, centred on the :WebUi:'s 56 px top bar.
+  - The app puts the traffic lights back there after a title change, a resize, focus, an appearance or display change; not in full screen.
+  - A window without it has the native macOS title bar.
+
+> spec: §desk.drag-grant
+- With :OverlayChrome:, the app adds one capability, `window-drag`, for the :MainWindow: and `window-*`.
+  - It grants exactly the window permissions `allow-start-dragging` and `allow-internal-toggle-maximize` of Tauri's `core` plugin.
+  - Remote pages get it only on each :DesktopTarget:'s origin (`<scheme>://<host>[:<port>]/*`).
+  - So a top bar marked `data-tauri-drag-region` drags the window and a double-click there zooms it; every other command stays denied to the server's pages.
+  - The :StartPage: of a :ProfileApp: drops its own drag region.
+
+> spec: §desk.profile-differences
+- A :ProfileApp: differs from Fleet.app only in: its name and identifier, its one remote server, no server start, no `fleet://` links, no File menu, and the native title bar unless `titleBar` is `overlay`.
+  - The link policy, downloads, Edit menu, ⌘R, ⌘⇧R, ⌘[, ⌘], hiding on close, the remembered window and single instance are the same.
+
+> spec: §desk.no-notifications
+- The :DesktopApp: has no tray icon, no global shortcuts, no notifications and no self-update; it shows whatever the server serves, so it needs no release of its own.
+
+> spec: §desk.bundle
+- `crates/fleet-desktop/bundle.sh [--profile <name>] [--url <url>] [--frame-origin <origin>]… [--install]` builds an app on macOS (elsewhere `the desktop app is macOS-only`, exit 1).
+  - It runs `cargo build --release -p fleet-desktop` and writes `<target dir>/release/bundle/<Name>.app` and `<Name>.zip`.
+  - The bundle holds the binary, an `.icns` made from the profile's PNG icon with `sips` and `iconutil`, an `Info.plist`, and for a profile other than `fleet` the :DesktopProfile:.
+  - It is signed ad hoc (`codesign --force --deep --sign -`); it is not notarized.
+  - `--install` replaces `~/Applications/<Name>.app` with it.
+  - An unknown argument exits 2 with `unknown argument: <arg>`; `-h` prints the usage.
+
+> spec: §desk.bundle-plist
+- The `Info.plist` names the app, its identifier, version (the crate's), category and macOS 12.0 as the minimum.
+  - It allows arbitrary loads in web content and local networking, since the server may be plain http on the tailnet.
+  - Fleet.app asks for iTerm control and the microphone; Fin.app and Brain.app for the microphone (voice input in their framed assistant panel).
+
+> spec: §desk.profiles
+- `bundle.sh` knows three profiles; another fails with `unknown profile: <name> (fleet, fin, brain)`, exit 2.
+  - `fleet` (default): `Fleet`, `dev.fleet.desktop`, `icons/icon.png`, developer tools; no :DesktopProfile:.
+  - `fin`: `Fin`, `dev.fleet.desktop.fin`, `icons/fin.png`, finance, URL env `FIN_DESKTOP_URL`, `titleBar` `overlay`.
+  - `brain`: `Brain`, `dev.fleet.desktop.brain`, `icons/brain.png`, productivity, URL env `BRAIN_DESKTOP_URL`, `titleBar` `overlay`.
+
+> spec: §desk.bundle-url
+- A profile other than `fleet` needs `--url`, else its URL env variable at build time, baked in as `url`.
+  - Missing: `--profile <name> needs --url <https://…> (or <ENV>)`, exit 2.
+  - It must be an http(s) URL without quotes, backslashes or spaces (`bad URL: <url>`); `--url` with `fleet` fails with `--url is for other profiles; Fleet.app reads its config`.
+  - At run time the env variable, when set, overrides the baked-in URL (§desk.profile-target).
+
+> spec: §desk.frame-origins
+- `--frame-origin <origin>` (repeatable) adds an origin to the :DesktopProfile:'s `frameOrigins`, so a frame of the page may load it in the window instead of the browser.
+  - It must be `http(s)://<host[:port]>` with at most a trailing `/`, which is dropped (`bad frame origin: <origin>`); with `fleet` it fails with `--frame-origin is for other profiles`.
+  - Fin.app and Brain.app use it for the Fleet :WebServer: whose embed view their assistant panel frames.
+
+  ***acceptance tests***
+  - `bundle.sh --profile fin --url https://workstation:4443 --frame-origin https://workstation:7443/ --install` writes `Fin.app` with `profile.json` `{ "name": "Fin", "identifier": "dev.fleet.desktop.fin", "url": "https://workstation:4443", "urlEnv": "FIN_DESKTOP_URL", "titleBar": "overlay", "frameOrigins": ["https://workstation:7443"] }` and copies it to `~/Applications/Fin.app`.
