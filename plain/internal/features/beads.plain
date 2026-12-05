@@ -33,7 +33,7 @@ import:
 
 > spec: §beads.on
 - A :WebServer: runs a :BeadsReader: when the `beads` feature switch is on (§feat.off-normalized) and `bd` is found on `PATH`, `/opt/homebrew/bin` or `/usr/local/bin`.
-  - With `web.beads.enabled` `false`, the :BeadsReader: is there but reads nothing.
+  - With `web.beads.enabled` `false`, the :BeadsReader: is there but reads nothing, and Settings → Features reports the feature not ready (§feat.missing).
 
 > spec: §beads.bd-env
 - The :BeadsReader: runs `bd` in the :Session:'s cwd (its home when the cwd is not absolute), with a 15-second limit.

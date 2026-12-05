@@ -71,13 +71,15 @@ exported_concepts:
 
 > spec: §feat.missing
 - The :FeatureMissing: of each :OptionalFeature: is computed by the :WebServer: that answers, from its own :Config: after §feat.off-normalized and its own keys.
-  - `inbox`: `inbox.host` when no inbox host is set; on the inbox host that runs it but found no token, the line `a token for at least one source: FLEET_INBOX_SLACK_TOKEN (a Slack user token, env or Keychain), a Productive API token (tasks.token, tasks.keychain or $PRODUCTIVE_API_TOKEN), or a GitHub login (gh auth login)`.
+  - `inbox`: `inbox.host` when no inbox host is set; on the inbox host that runs no inbox, the line `a token for at least one source: FLEET_INBOX_SLACK_TOKEN (a Slack user token, env or Keychain), a Productive API token (tasks.token, tasks.keychain or $PRODUCTIVE_API_TOKEN), or a GitHub login (gh auth login)` when it found no token, else `the inbox running on this server (FLEET_WEB_INBOX is off)`.
+  - `inbox` on another :Host:: `inbox.host "<host>" as a peer with a web url` when the inbox host is not a :Peer:; else the inbox host's own `inbox` lines from its `GET /api/features`, each prefixed `<host>: `.
+  - That peer answer is read in the background, at most once a minute with a 5-second limit, and never waited for: until it is known, and while the inbox host does not answer, the lines are empty.
   - `operator`: `OPENAI_TEXT_TO_SPEECH_API_KEY` without a text-to-speech key, and `OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY` without a speech-to-text key.
   - `dictation` and `memos`: `OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY` without a speech-to-text key.
   - `brain`: `web.brain.root` without a brain folder.
   - `focus`: `web.focus.host` without a focus host; when the focus host is this :Host: and `web.focus.start` or `web.focus.stop` is unset, `web.focus.start and web.focus.stop (the commands, on this host)`.
-  - `beads`: `bd on this host` when the server runs no beads reader.
-  - `code`: always empty.
+  - `beads`: `bd on this host` when the server runs no beads reader; `web.beads.enabled (it is false)` when its reader reads nothing.
+  - `code`: `web.code (it is off)` when its switch is on but `web.code` is `false` or `{ "enabled": false }`; else `` VS Code (its `code` CLI) on this host `` when the server finds no VS Code CLI (`web.code.cli`, Remote-SSH's, the app's, or `code` on `PATH`).
 
 > spec: §feat.state
 - Each entry of the :FeaturesView: says where its :OptionalFeature: stands.
@@ -87,7 +89,7 @@ exported_concepts:
   - `beta`: `true` for a beta one, `false` otherwise.
 
   ***acceptance tests***
-  - With `web.features.brain` `false` and no `inbox.host`: `inbox` is `enabled: true, ready: false, active: false, missing: ["inbox.host"]`; `brain` is `enabled: false, active: false`; `code` is `enabled: true, active: true`.
+  - With `web.features.brain` `false` and no `inbox.host`: `inbox` is `enabled: true, ready: false, active: false, missing: ["inbox.host"]`; `brain` is `enabled: false, active: false`; `code` is `enabled: true, active: true` on a :Host: with the `code` CLI.
 
 > spec: §feat.setting-values
 - The `value` of a :FeatureSetting: is read from the :Config: file as written, not from the server's running :Config:.

@@ -97,6 +97,42 @@ test('GET /api/features: what each feature lacks on this server; /api/settings c
   assert.deepEqual(s.body.features, r.body.features);
 });
 
+test('missing: code without web.code or its CLI, beads switched off by web.beads.enabled', async (t) => {
+  const beads = { enabled: false };
+  const a = await startApi(t, { web: { code: false } }, { beads, codeCli: () => '/usr/bin/code' });
+  const byA = Object.fromEntries((await call(`${a.url}/api/features`)).body.features.map((f) => [f.id, f]));
+  assert.deepEqual(byA.code.missing, ['web.code (it is off)']);
+  assert.equal(byA.code.active, false);
+  assert.deepEqual(byA.beads.missing, ['web.beads.enabled (it is false)']);
+  const b = await startApi(t, {}, { beads: { enabled: true }, codeCli: () => null });
+  const byB = Object.fromEntries((await call(`${b.url}/api/features`)).body.features.map((f) => [f.id, f]));
+  assert.deepEqual(byB.code.missing, ['VS Code (its `code` CLI) on this host']);
+  assert.deepEqual(byB.beads.missing, []);
+  const c = await startApi(t, {}, { codeCli: () => '/usr/bin/code' });
+  assert.deepEqual((await call(`${c.url}/api/features`)).body.features.find((f) => f.id === 'code').missing, []);
+});
+
+test('missing: inbox on its host without a running inbox; on a peer, the inbox host\'s own answer (read in the background)', async (t) => {
+  const self = await startApi(t, { inbox: { host: 'laptop' } }, { inboxTokens: null, inbox: null });
+  assert.deepEqual((await call(`${self.url}/api/features`)).body.features.find((f) => f.id === 'inbox').missing, ['the inbox running on this server (FLEET_WEB_INBOX is off)']);
+  const running = await startApi(t, { inbox: { host: 'laptop' } }, { inbox: {} });
+  assert.deepEqual((await call(`${running.url}/api/features`)).body.features.find((f) => f.id === 'inbox').missing, []);
+
+  const asked = [];
+  const proxyToPeer = async (peerUrl, opts) => {
+    asked.push([peerUrl, opts.pathname]);
+    return { status: 200, body: { host: 'shed', features: [{ id: 'inbox', missing: [INBOX_TOKEN_HINT] }] } };
+  };
+  const peer = await startApi(t, { inbox: { host: 'shed' }, hosts: { shed: { web: 'http://shed.example:7777' } } }, { proxyToPeer });
+  const inboxOf = async () => (await call(`${peer.url}/api/features`)).body.features.find((f) => f.id === 'inbox').missing;
+  assert.deepEqual(await inboxOf(), [], 'not known yet: never waited for');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(await inboxOf(), [`shed: ${INBOX_TOKEN_HINT}`]);
+  assert.deepEqual(asked, [['http://shed.example:7777', '/api/features']], 'read at most once a minute');
+  const lost = await startApi(t, { inbox: { host: 'nowhere' } });
+  assert.deepEqual((await call(`${lost.url}/api/features`)).body.features.find((f) => f.id === 'inbox').missing, ['inbox.host "nowhere" as a peer with a web url']);
+});
+
 test('POST /api/features/<id> writes the switch through the CLI; bad input is refused', async (t) => {
   const { url, sets } = await startApi(t, {});
   const r = await call(`${url}/api/features/inbox`, 'POST', { enabled: false });

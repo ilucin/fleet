@@ -252,6 +252,8 @@ export const DEFAULT_QUICK_REPLIES = [
  *               Features shows and checks its values; default: read config.configFile
  *   inboxTokens on the inbox host: which token sources it has ({ slack, productive, github },
  *               lib/inbox.mjs inboxTokens); null elsewhere
+ *   codeCli     () => the VS Code CLI this host would run (lib/code.mjs findCodeCli), or null;
+ *               absent: not checked (Settings → Features does not report a missing CLI)
  *   warmFleet   keep the merged /api/fleet warm in the background (lib/snapshot.mjs)
  *   loadMonitor lib/load.mjs#createLoadMonitor when `resources.enabled` (GET /api/load, `load` on this host)
  *   name, version, startedAt   for /api/health
@@ -309,6 +311,7 @@ export function createApi({
   grouper = null,
   inbox = null,
   inboxTokens = null,
+  codeCli = null,
   readConfigFile = null,
   slack = null,
   veranda = null,
@@ -1543,13 +1546,42 @@ export function createApi({
     }
   }
 
+  // What the inbox host lacks for its inbox, as its own /api/features said (a peer of it shows
+  // that): read in the background at most once a minute, never waited for; [] until known.
+  const inboxHostView = { host: null, at: 0, lines: [], pending: null };
+  function inboxMissing() {
+    const host = config.inbox?.host;
+    if (!host) return ['inbox.host'];
+    if (host === config.self) {
+      if (inbox) return [];
+      return [inboxTokens && !hasInboxToken(inboxTokens) ? INBOX_TOKEN_HINT : 'the inbox running on this server (FLEET_WEB_INBOX is off)'];
+    }
+    const peerUrl = config.peers[host];
+    if (!peerUrl) return [`inbox.host "${host}" as a peer with a web url`];
+    if (inboxHostView.host !== host) Object.assign(inboxHostView, { host, at: 0, lines: [] });
+    if (!inboxHostView.pending && Date.now() - inboxHostView.at > 60_000) {
+      inboxHostView.pending = proxyToPeer(peerUrl, { method: 'GET', pathname: '/api/features', timeoutMs: 5000 })
+        .then((r) => {
+          const theirs = r?.status === 200 && Array.isArray(r.body?.features) ? r.body.features.find((x) => x?.id === 'inbox') : null;
+          // Only what it lacks itself: its own answer about a third host does not chain.
+          if (theirs && r.body.host === host) inboxHostView.lines = (Array.isArray(theirs.missing) ? theirs.missing : []).map((l) => `${host}: ${l}`);
+        })
+        .catch(() => {})
+        .finally(() => {
+          inboxHostView.at = Date.now();
+          inboxHostView.pending = null;
+        });
+    }
+    return inboxHostView.lines;
+  }
+
   /** The optional features as Settings shows them, with what this server still lacks for each. */
   async function featuresState() {
     const stt = Boolean(await transcriber?.enabled());
     const tts = Boolean(await speaker?.enabled());
     const sttKey = 'OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY';
     return featuresView(config.features, {
-      inbox: !config.inbox?.host ? ['inbox.host'] : inboxTokens && !hasInboxToken(inboxTokens) ? [INBOX_TOKEN_HINT] : [],
+      inbox: inboxMissing(),
       operator: [...(tts ? [] : ['OPENAI_TEXT_TO_SPEECH_API_KEY']), ...(stt ? [] : [sttKey])],
       dictation: stt ? [] : [sttKey],
       memos: stt ? [] : [sttKey],
@@ -1559,7 +1591,8 @@ export function createApi({
         : config.focus.host === config.self && !(config.focus.start && config.focus.stop)
           ? ['web.focus.start and web.focus.stop (the commands, on this host)']
           : [],
-      beads: beads ? [] : ['bd on this host'],
+      beads: !beads ? ['bd on this host'] : beads.enabled ? [] : ['web.beads.enabled (it is false)'],
+      code: featureOn(config.features, 'code') && !config.code?.enabled ? ['web.code (it is off)'] : codeCli && !codeCli() ? ['VS Code (its `code` CLI) on this host'] : [],
     }, rawConfig());
   }
 

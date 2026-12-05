@@ -58,7 +58,7 @@ import { createUsageAlerts } from './lib/usage.mjs';
 import { createMemos } from './lib/memos.mjs';
 import { createApi } from './lib/api.mjs';
 import { createHttpServer } from './lib/app.mjs';
-import { createCodeProxy } from './lib/code.mjs';
+import { createCodeProxy, findCodeCli } from './lib/code.mjs';
 import { featureOn } from './lib/features.mjs';
 import { createRequestGuard, listenAddresses, loopbackFor, machineNames } from './lib/guard.mjs';
 import { createAuth, createSecret, MIN_PASSWORD_LENGTH, MIN_TOKEN_LENGTH } from './lib/auth.mjs';
@@ -682,6 +682,8 @@ const handleApi = createApi({
   grouper,
   inbox,
   inboxTokens: inboxTokenSources,
+  // Settings → Features: VS Code in Fleet lacks its CLI on this host.
+  codeCli: () => findCodeCli({ explicit: config.code.cli }),
   slack,
   veranda,
   github,
