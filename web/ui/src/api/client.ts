@@ -84,6 +84,7 @@ import type {
   VerandaStatus,
   SleepResponse,
   SnoozeResponse,
+  ReadResponse,
   SpawnDirEntry,
   SpawnDirsResponse,
   ArchitectureBuild,
@@ -315,6 +316,10 @@ export const api = {
   /** Snooze until `until` (epoch ms), or `{ clear: true }` to end it / drop the back-from-snooze mark. */
   snooze: (host: string, id: string, body: { until: number } | { clear: true }, o: Opts = {}) =>
     request<SnoozeResponse>(sessionPath(host, id, 'snooze'), { ...o, method: 'POST', body }),
+
+  /** Opened: its replies so far are seen (kept on the session's host, so every device agrees). */
+  markRead: (host: string, id: string, o: Opts = {}) =>
+    request<ReadResponse>(sessionPath(host, id, 'read'), { ...o, method: 'POST', body: {} }),
 
   spawn: (host: string, body: SpawnRequest, o: Opts = {}) =>
     request<SpawnResponse>(`${hostPath(host)}/spawn`, { ...o, method: 'POST', body }),

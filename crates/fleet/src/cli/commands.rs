@@ -194,6 +194,8 @@ pub fn list_rows() -> Vec<Session> {
     crate::core::done::stamp_done(&mut rows);
     // Which sessions are snoozed (`fleet snooze`), or back from a snooze and not prompted since.
     crate::core::snooze::stamp_snoozes(&mut rows);
+    // When the user last opened each one (`fleet read`) and whether it replied since.
+    crate::core::read::stamp_reads(&mut rows);
     // The branch + GitHub repo of each row's checkout (views link PRs by it, on any host).
     crate::core::git::stamp_git(&mut rows);
     // What runs now, for session recovery after a reboot (core::snapshot). Never fails the
@@ -356,6 +358,25 @@ pub fn snooze(
             title.bold(),
             crate::core::tools::shq_min(&z.session_id)
         );
+    }
+    Ok(())
+}
+
+/// `fleet read <target>`: mark a session read — the user has seen its replies so far.
+pub fn read(target: &str, json: bool) -> Result<()> {
+    let s = discovery::resolve(target).map_err(Error::Other)?;
+    let title = s.headline();
+    let m = crate::core::read::mark(&s, chrono::Utc::now().timestamp_millis())?;
+    if json {
+        let v = serde_json::json!({
+            "host": host_label(),
+            "sessionId": m.session_id,
+            "title": title,
+            "readAt": m.at,
+        });
+        println!("{}", serde_json::to_string_pretty(&v)?);
+    } else {
+        println!("{}: marked read", title.bold());
     }
     Ok(())
 }

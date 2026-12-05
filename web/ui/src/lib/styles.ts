@@ -17,6 +17,9 @@ export const STATUS_TEXT: Record<StatusKey, string> = {
   unknown: 'text-status-unknown',
 }
 
+/** Row / card frame of an unread session (components/UnreadMark.tsx): a primary accent on the leading edge. */
+export const UNREAD_FRAME = 'border-primary/55 border-l-[3px] border-l-primary'
+
 // One stable colour per host name (slots --host-0..3).
 const HOST_BADGE = [
   'text-host-0 border-host-0/30 bg-host-0/10',

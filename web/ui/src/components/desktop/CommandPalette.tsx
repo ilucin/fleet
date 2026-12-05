@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import type { Session } from '@/api/types'
 import { HostBadge } from '@/components/HostBadge'
 import { StatusDot } from '@/components/StatusDot'
+import { UnreadBadge } from '@/components/UnreadMark'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from '@/components/ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { shortCwd } from '@/lib/format'
@@ -58,6 +59,7 @@ export function CommandPalette({ open, onOpenChange, sessions, selectedKey, onOp
                       className="gap-2.5 py-2"
                     >
                       <StatusDot status={s.status} className="size-2" />
+                      <UnreadBadge session={s} />
                       <span className="min-w-0 flex-1 truncate">
                         <span className="font-medium">{sessionTitle(s)}</span>
                         {s.cwd ? <span className="ml-2 font-mono text-[0.6875rem] text-dimmer">{shortCwd(s.cwd, 40)}</span> : null}

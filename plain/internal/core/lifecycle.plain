@@ -1,5 +1,5 @@
 ---
-description: "How a live session is marked done or set aside: `fleet done`, `fleet ask-done`, `fleet snooze`, the marks `fleet list --json` and `GET /api/fleet` carry, and how the web UI shows them."
+description: "How a live session is marked done, set aside or read: `fleet done`, `fleet ask-done`, `fleet snooze`, `fleet read` and the unread mark, the marks `fleet list --json` and `GET /api/fleet` carry, and how the web UI shows them."
 key: life
 import:
   - internal/fleet
@@ -19,6 +19,12 @@ import:
   - `sessionId`, `tmuxSession`, `at` (when it was set, ms since the epoch), `until` (when it comes back, ms since the epoch).
 
 - :SnoozeState: is the file that holds every :Snooze: of a :Host:: `$FLEET_SNOOZE_STATE`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/snooze.json`, shaped `{ "snoozes": [Snooze…] }`.
+
+- :ReadMark: is when the :User: last opened a :Session: in the :WebUi:: `sessionId`, `at` (ms since the epoch).
+
+- :ReadState: is the file that holds the :ReadMark: items of a :Host:: `$FLEET_READ_STATE`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/read.json`, shaped `{ "reads": [ReadMark…] }`, newest first.
+
+- :Unread: is a :Session: whose model replied since the :User: last saw it: its `replied_at` (§disc.replied-at) is after its :ReadMark:'s `at`, or, with no :ReadMark:, after its `started_at`.
 
 - :LastPrompt: is the time of the :User:'s last prompt to a :Session: (`claude`, `codex` or `pi`), read from its :Transcript: as its `prompted_at` (§disc.prompted-at). A mark set before it no longer stands.
 
@@ -109,3 +115,35 @@ import:
   - Presets: `1 hour`, `4 hours`, `This evening` (18:00 today, offered only before 17:00), `Tomorrow morning` (9:00), `1 day`, `Next week` (next Monday 9:00).
   - The browser turns the choice into epoch ms in its own time zone and sends `{ until }`.
   - A snoozed :Session:'s details show `Snoozed until <time>` and offer to end it (`{ clear: true }`).
+
+> spec: §life.read-mark
+- `fleet read <target> [--json]` stores a :ReadMark: for the :Session: at now in the :ReadState: of its :Host:, replacing its earlier one, and prints `<title>: marked read`.
+  - `--json` prints `{ host, sessionId, title, readAt }`.
+  - A :Session: whose session id is missing or starts with `pid-` fails with `this session has no session id yet`.
+  - The :ReadState: keeps the newest 2000 marks; a mark outlives its :Session:, so a restored :Session: keeps it. It is written whole to a temporary file and renamed into place.
+
+> spec: §life.unread
+- `fleet list --json`, and so every :Session: row of `GET /api/fleet`, carries `read_at` (its :ReadMark:'s `at`, or `null`) and `unread` (`true` for an :Unread: :Session:, else `false`).
+  - A :Session: without a `replied_at` is never :Unread:.
+  - Without a :ReadMark:, replies from before its process started (a restored :Session:) do not count; replies of a spawned :Session: that was never opened do.
+
+  ***acceptance tests***
+  - The :User: spawns a :Session: at `10:00` with a prompt and does not open it. Its turn ends at `10:01`: its row shows `unread: true`. The :User: opens it at `10:03`: `read_at` is `10:03` and `unread: false`. Its next turn ends at `10:20`: `unread: true` again.
+  - A :Session: restored at `09:00` whose last turn ended yesterday and that has no :ReadMark: shows `unread: false`.
+
+> spec: §life.read-route
+- `POST /api/hosts/:host/sessions/:id/read` runs `fleet --local read <session id> --json` on that :Host:, so the mark lives where the :Session: runs and every device and :WebServer: of the fleet shows the same :Unread: state.
+  - It answers 200 `{ ok: true, host, id, readAt }` and refreshes the fleet list behind it, on that :Host: and on the :WebServer: that proxied it.
+  - 409 `this session has no session id yet` for a :Session: whose id is missing or starts with `pid-`.
+  - 501 when that :Host:'s :FleetCli: has no `read`; 502 when it fails, 504 when it times out.
+
+> spec: §life.read-on-open
+- Opening a :Session: in the :WebUi: (its chat, on a phone or in the desktop pane) marks it read when it is :Unread:, and again each time a reply makes it :Unread: while it stays open; the :WebUi: never marks a :Session: read on a poll alone.
+  - Until a poll carries the new `read_at`, the :WebUi: shows that :Session: read everywhere it is drawn; a mark that fails is not retried for the same reply.
+
+> spec: §life.unread-shown
+- The :WebUi: marks an :Unread: :Session: louder than its status dot.
+  - Session list rows (also inside a stack) and board cards: a solid `New` pill in the primary colour before the title, and a primary leading edge on the row or card.
+  - The stack sheet's members, the desktop palette and its Needs-you list: the `New` pill.
+  - A collapsed stack's member dots and the stack switcher's menu: a primary unread dot (in place of the status dot in a collapsed stack); the switcher's button shows one when another member is :Unread:.
+  - The session list header leads with `<n> new`, the number of :Unread: sessions in view, when there are any.

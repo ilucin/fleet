@@ -46,6 +46,7 @@ import { useSettings } from '@/hooks/useSettings'
 import { openStackLink, openStackSheet, type SiblingTarget } from '@/hooks/useStackUi'
 import { useSwipeBack } from '@/hooks/useSwipeBack'
 import { useSessionTitle } from '@/hooks/useTitles'
+import { useMarkRead } from '@/hooks/useUnread'
 import { useSpeechPlayer } from '@/hooks/useSpeechPlayer'
 import { useVoice } from '@/hooks/useVoice'
 import { useWakeLock } from '@/hooks/useWakeLock'
@@ -140,6 +141,8 @@ export function SessionScreen({
   const [, navigate] = useLocation()
   const now = useNow(1000)
   const session = findSession(fleet, host, id)
+  // Open = read: its replies so far are seen, and each one that lands while it stays open.
+  useMarkRead(session)
   const hostEntry = fleet?.hosts.find((h) => h.name === host) ?? null
 
   // View prefs (localStorage): text size and progress notes are global (the Settings screen).

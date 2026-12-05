@@ -114,6 +114,17 @@ export interface Session {
    * Older CLIs omit it.
    */
   snooze?: SessionSnooze | null
+  /**
+   * When the model last finished a turn (epoch ms, `fleet list --json` → `replied_at`); null /
+   * absent when it has not replied. Older CLIs omit it.
+   */
+  replied_at?: number | null
+  /** When its agent process started (epoch ms); older CLIs omit it. */
+  started_at?: number | null
+  /** When Ivan last opened it in a Fleet UI (`fleet read`, epoch ms); null when never. */
+  read_at?: number | null
+  /** The model replied since it was last opened (`fleet list --json` → `unread`). Older CLIs omit it. */
+  unread?: boolean
   /** The host's voice operator (web/lib/operator.mjs): kept out of session lists. Older servers omit it. */
   operator?: boolean
 }
@@ -979,6 +990,15 @@ export interface SnoozeResponse {
   title?: string
   cleared: boolean
   snooze: SessionSnooze | null
+}
+
+/** POST /api/hosts/:host/sessions/:id/read → `fleet read <id> --json` on the session's host. */
+export interface ReadResponse {
+  ok: true
+  host: string
+  id: string
+  /** When it was marked read (epoch ms, the session host's clock). */
+  readAt: number | null
 }
 
 /** POST /api/hosts/:host/sessions/:id/autoname → `fleet name <id> --apply --refresh` (409 when held). */

@@ -519,3 +519,29 @@ test('etagMatches: exact, weak/strong, lists and *', async () => {
   assert.equal(etagMatches('W/"other"', tag), false);
   assert.equal(etagMatches(undefined, tag), false);
 });
+
+test('fleet cli read runs `fleet --local read <id> --json` and flags an old binary', async () => {
+  const seen = [];
+  const run = async (bin, argv) => (seen.push(argv), { stdout: JSON.stringify({ sessionId: 'a', title: 't', readAt: 5 }), stderr: '' });
+  const r = await createFleetCli({ run }).read({ target: 'a' });
+  assert.deepEqual(seen[0], ['--local', 'read', 'a', '--json']);
+  assert.equal(r.readAt, 5);
+  const old = createFleetCli({
+    run: async () => {
+      throw Object.assign(new Error('exit 2'), { stderr: "error: unrecognized subcommand 'read'" });
+    },
+  });
+  await assert.rejects(old.read({ target: 'a' }), (e) => e.missing === true);
+});
+
+test('fleet passes the unread stamp through untouched', async () => {
+  const rows = [
+    { session_id: 'a', status: 'idle', replied_at: 20, read_at: 10, unread: true },
+    { session_id: 'b', status: 'idle', replied_at: 20, read_at: 30, unread: false },
+  ];
+  const run = async () => ({ stdout: JSON.stringify(rows), stderr: '' });
+  const host = await createFleet({ cli: createFleetCli({ run }), self: 'laptop' }).localHost();
+  const byId = Object.fromEntries(host.sessions.map((s) => [s.session_id, s]));
+  assert.equal(byId.a.unread, true);
+  assert.equal(byId.b.unread, false);
+});

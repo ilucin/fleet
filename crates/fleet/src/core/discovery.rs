@@ -47,6 +47,12 @@ pub struct Session {
     /// Milliseconds since the epoch of the last human prompt ([`crate::core::prompted`]);
     /// `null` when unknown (no prompt yet, or a Codex / pi session).
     pub prompted_at: Option<i64>,
+    /// Milliseconds since the epoch of the last finished turn, the model's last reply
+    /// (Claude: the transcript's last `turn_duration`; Codex / pi: the transcript's last write
+    /// when idle after a prompt); `null` when it has not replied.
+    pub replied_at: Option<i64>,
+    /// Milliseconds since the epoch the agent process started; `null` when unknown.
+    pub started_at: Option<i64>,
     pub tty: Option<String>,
     pub backend: Backend,
     /// Backend-specific control handle: iTerm session GUID or tmux pane id.
@@ -111,6 +117,12 @@ pub struct Session {
     /// Snoozed until a time (`fleet snooze`: `{ at, until }`), or back from it once `until` has
     /// passed; `null` otherwise or once prompted since. Stamped by `list`; `None` inside discovery.
     pub snooze: Option<crate::core::snooze::SnoozeRef>,
+    /// When the user last opened it in the web UI (`fleet read`, ms epoch); `null` when never.
+    /// Stamped by `list`; `None` inside discovery.
+    pub read_at: Option<i64>,
+    /// The model replied since the user last opened it ([`crate::core::read`]). Stamped by
+    /// `list`; `false` inside discovery.
+    pub unread: bool,
 }
 
 impl Default for Session {
@@ -123,6 +135,8 @@ impl Default for Session {
             status: "unknown".into(),
             updated_at: None,
             prompted_at: None,
+            replied_at: None,
+            started_at: None,
             tty: None,
             backend: Backend::Unknown,
             handle: None,
@@ -147,6 +161,8 @@ impl Default for Session {
             git: None,
             done: None,
             snooze: None,
+            read_at: None,
+            unread: false,
         }
     }
 }
@@ -350,9 +366,14 @@ pub fn discover_checked() -> Result<Vec<Session>, String> {
         let context = reg.session_id.as_deref().and_then(|sid| {
             crate::core::context::for_session(&claude_home(), reg.cwd.as_deref(), sid)
         });
-        let prompted_at = reg.session_id.as_deref().and_then(|sid| {
-            crate::core::prompted::for_session(&claude_home(), reg.cwd.as_deref(), sid)
-        });
+        let marks = reg
+            .session_id
+            .as_deref()
+            .map(|sid| {
+                crate::core::prompted::marks_for_session(&claude_home(), reg.cwd.as_deref(), sid)
+            })
+            .unwrap_or_default();
+        let prompted_at = marks.prompted_at;
         let mut status = reg.status.unwrap_or_else(|| "unknown".into());
         let mut updated_at = reg.status_updated_at.or(reg.updated_at);
         // `busy` / `shell` also while only subagents or background shells run: the main
@@ -386,6 +407,8 @@ pub fn discover_checked() -> Result<Vec<Session>, String> {
             updated_at,
             background,
             prompted_at,
+            replied_at: marks.replied_at,
+            started_at: reg.started_at,
             title,
             tty: Some(tty),
             backend,
@@ -414,6 +437,8 @@ pub fn discover_checked() -> Result<Vec<Session>, String> {
             git: None,
             done: None,
             snooze: None,
+            read_at: None,
+            unread: false,
         });
     }
     crate::core::context::apply_native_1m(out.iter_mut().filter_map(|s| s.context.as_mut()));
@@ -482,6 +507,13 @@ fn harness_session(
     if p.harness == Harness::Codex && state.status == "busy" {
         codex_prompt_from_screen(&mut state, handle.as_deref().filter(|_| pane.is_some()));
     }
+    let updated_at = t.map(|t| t.mtime_ms).unwrap_or(p.start_ms);
+    // Codex / pi write no turn-end marker Fleet reads: an idle session whose transcript was
+    // last written after the last prompt finished its reply then.
+    let replied_at = (t.is_some()
+        && state.status == "idle"
+        && state.prompted_at.is_some_and(|at| updated_at > at))
+    .then_some(updated_at);
     Session {
         pid: p.pid,
         name_source: state.name.is_some().then(|| "user".to_string()),
@@ -490,8 +522,10 @@ fn harness_session(
         cwd: t.map(|t| t.cwd.clone()).or_else(|| p.cwd.clone()),
         status: state.status,
         waiting_for: state.waiting_for,
-        updated_at: Some(t.map(|t| t.mtime_ms).unwrap_or(p.start_ms)),
+        updated_at: Some(updated_at),
         prompted_at: state.prompted_at,
+        replied_at,
+        started_at: Some(p.start_ms),
         tty: Some(p.tty.clone()),
         backend,
         handle,

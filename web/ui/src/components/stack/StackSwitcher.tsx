@@ -3,8 +3,12 @@ import { useLocation } from 'wouter'
 
 import type { Session } from '@/api/types'
 import { StatusDot } from '@/components/StatusDot'
+import { UnreadDot } from '@/components/UnreadMark'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { useReadMarks } from '@/hooks/useUnread'
 import { isStackLead, sessionHref, statusLabel } from '@/lib/sessions'
+import { sessionKey } from '@/lib/shortcuts'
+import { isUnread } from '@/lib/unread'
 import { sessionTitle } from '@/lib/title'
 import { cn } from '@/lib/utils'
 
@@ -17,11 +21,15 @@ const same = (a: Session, b: Session) => a.host === b.host && a.session_id === b
  */
 export function StackSwitcher({ members, current, pane = false }: { members: Session[]; current: Session; pane?: boolean }) {
   const [, navigate] = useLocation()
+  const marks = useReadMarks()
+  // Another member has a reply not yet opened: the closed menu says so.
+  const othersUnread = members.some((m) => !same(m, current) && isUnread(m, marks.get(sessionKey(m))))
   const label = (s: Session, active = false) => (
     <>
       <StatusDot status={s.status} className="size-2" />
       {isStackLead(s) ? <CrownIcon aria-label="Lead" className="size-3 shrink-0 fill-current text-yellow-600 dark:text-yellow-300" /> : null}
       <span className={cn('min-w-0 truncate', active && 'font-medium')}>{sessionTitle(s)}</span>
+      {active ? null : <UnreadDot session={s} className="ml-auto size-2 ring-2" />}
     </>
   )
   return (
@@ -29,7 +37,7 @@ export function StackSwitcher({ members, current, pane = false }: { members: Ses
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          aria-label={`Switch stack member (${members.length} live)`}
+          aria-label={`Switch stack member (${members.length} live${othersUnread ? ', new replies' : ''})`}
           title="Switch to another session of this stack"
           className={cn(
             'flex min-w-0 max-w-[50%] shrink-0 items-center sm:max-w-56 gap-1.5 rounded-md border bg-background/60 px-2 text-xs text-foreground outline-none transition-colors hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring/50',
@@ -37,6 +45,7 @@ export function StackSwitcher({ members, current, pane = false }: { members: Ses
           )}
         >
           {label(current)}
+          {othersUnread ? <span aria-hidden className="size-2 shrink-0 rounded-full bg-primary ring-2 ring-primary/25" /> : null}
           <span className="shrink-0 text-dimmer tabular-nums">
             {members.findIndex((m) => same(m, current)) + 1}/{members.length}
           </span>

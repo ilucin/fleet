@@ -44,6 +44,7 @@ function fakeHost(self, sessions) {
     calls.push(['snooze', target, clear ? 'clear' : until]),
     { sessionId: target, title: 'one', cleared: clear, snooze: clear ? null : { at: 1, until } }
   );
+  cli.read = async ({ target }) => (calls.push(['read', target]), { sessionId: target, title: 'one', readAt: 1234 });
   cli.rename = async ({ target, title }) => {
     calls.push(['rename', target, title]);
     if (title === 'while waiting') return { ok: false, result: 'held', held: 'waiting', title, message: `${target} is waiting on you — nothing sent (--force overrides)` };
@@ -320,6 +321,22 @@ test('snooze is POST-only, takes a future until or clear, and runs fleet snooze 
   assert.equal(cleared.body.snooze, null);
   assert.deepEqual(remote.calls.at(-1), ['snooze', 'bbbbbbbb-0000-0000-0000-000000000002', 'clear']);
   assert.equal((await post(`${urls.laptop}/api/hosts/laptop/sessions/zzzzzzzzzz/snooze`, { until })).status, 404);
+});
+
+test('read is POST-only and runs fleet read on the session id, on the session\'s own host', async (t) => {
+  const { urls, lap, remote } = await startPair(t);
+  assert.equal((await get(`${urls.laptop}/api/hosts/laptop/sessions/aaaaaaaa/read`)).status, 405);
+  const local = await post(`${urls.laptop}/api/hosts/laptop/sessions/aaaaaaaa/read`, {});
+  assert.equal(local.status, 200);
+  assert.deepEqual(local.body, { ok: true, host: 'laptop', id: 'aaaaaaaa-0000-0000-0000-000000000001', readAt: 1234 });
+  assert.deepEqual(lap.calls.at(-1), ['read', 'aaaaaaaa-0000-0000-0000-000000000001']);
+  // Another host's session: its own server keeps the mark, so every device agrees.
+  const proxied = await post(`${urls.laptop}/api/hosts/workstation/sessions/bbbbbbbb/read`, {});
+  assert.equal(proxied.status, 200);
+  assert.equal(proxied.body.host, 'workstation');
+  assert.deepEqual(remote.calls.at(-1), ['read', 'bbbbbbbb-0000-0000-0000-000000000002']);
+  assert.ok(!lap.calls.some((c) => c[0] === 'read' && c[1].startsWith('bbbbbbbb')));
+  assert.equal((await post(`${urls.laptop}/api/hosts/laptop/sessions/zzzzzzzzzz/read`, {})).status, 404);
 });
 
 test('autoname runs on the target host and shows up in /api/health', async (t) => {

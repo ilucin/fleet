@@ -28,11 +28,14 @@ import { useBoardColumns, useGroups, useViewMode } from '@/hooks/useGroups'
 import { useSettings } from '@/hooks/useSettings'
 import { useNow } from '@/hooks/useNow'
 import { useSessionList } from '@/hooks/useSessionList'
+import { useReadMarks } from '@/hooks/useUnread'
 import { useStackDormant } from '@/hooks/useStackDormant'
 import { DEFAULT_SELECTION, selectionLabel } from '@/lib/hosts'
 import { pullIntent } from '@/lib/gestures'
 import { allSessions, stackRuns, findStatusFilter } from '@/lib/sessions'
 import { stackHome } from '@/lib/stacks'
+import { sessionKey } from '@/lib/shortcuts'
+import { unreadCount } from '@/lib/unread'
 import { cn } from '@/lib/utils'
 
 export function ListScreen() {
@@ -47,6 +50,9 @@ export function ListScreen() {
   const groups = useGroups(board)
   const { columns } = useBoardColumns(board, view.sessions, groups.groups, fleet, hostSet, query)
   const rowsRef = useRef<HTMLDivElement>(null)
+  // Sessions in view with a reply not yet opened: the header's loudest number.
+  const readMarks = useReadMarks()
+  const unreadN = unreadCount(view.sessions, readMarks, sessionKey)
   // A stack shows its inactive members too (the flat list only; the board has its own groups).
   const stackDormant = useStackDormant(board ? [] : view.sessions.filter((s) => s.stack?.id).map(stackHome))
   const entries = stackRuns(view.sessions, new Set(stackDormant.keys()))
@@ -83,6 +89,11 @@ export function ListScreen() {
           <h1 className="mr-1 shrink-0 text-xl font-bold tracking-tight sm:mr-0">Fleet</h1>
           {fleet ? (
             <div className="flex min-w-0 items-center gap-2 overflow-hidden text-xs text-muted-foreground tabular-nums" aria-label="Status summary">
+              {unreadN > 0 ? (
+                <span className="flex items-center gap-1 rounded-full bg-primary px-1.5 py-px font-bold text-primary-foreground" title={`${unreadN} with a reply you have not opened`}>
+                  {unreadN} new
+                </span>
+              ) : null}
               {summary.waiting > 0 ? (
                 <span className="flex items-center gap-1 font-semibold text-status-waiting">
                   <StatusDot status="waiting" className="size-2" />

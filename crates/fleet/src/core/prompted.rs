@@ -6,6 +6,10 @@
 //! This is `prompted_at` in `fleet list --json` — a calmer ordering key than
 //! `updated_at`, which moves on every status change (each turn start and end).
 //!
+//! The same scan finds when the session last *replied*: the timestamp of the last
+//! main-thread `system` entry of subtype `turn_duration`, which Claude Code writes when
+//! a turn ends. This is `replied_at`, what the unread mark compares (core::read).
+//!
 //! **Cost.** The first read scans the transcript's tail (256 KiB, widened to 2 MiB
 //! and 8 MiB until a prompt is found); later reads scan only the bytes appended
 //! since, so a busy session's growing transcript is never re-read.
@@ -18,18 +22,44 @@ use std::sync::{LazyLock, Mutex};
 
 const TAILS: [u64; 3] = [256 * 1024, 2 * 1024 * 1024, 8 * 1024 * 1024];
 
-/// (bytes scanned, up to the last full line; last prompt in ms).
-type Scanned = (u64, Option<i64>);
+/// What a transcript says about its last prompt and its last finished turn, in ms.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Marks {
+    pub prompted_at: Option<i64>,
+    pub replied_at: Option<i64>,
+}
+
+impl Marks {
+    /// Newer marks win; one missing keeps the older.
+    fn or(self, old: Marks) -> Marks {
+        Marks {
+            prompted_at: self.prompted_at.or(old.prompted_at),
+            replied_at: self.replied_at.or(old.replied_at),
+        }
+    }
+}
+
+/// (bytes scanned, up to the last full line; the marks found).
+type Scanned = (u64, Marks);
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, Scanned>>> = LazyLock::new(Default::default);
 
 /// `prompted_at` for a live Claude session, or None when its transcript holds no prompt.
 pub fn for_session(home: &Path, cwd: Option<&str>, session_id: &str) -> Option<i64> {
+    marks_for_session(home, cwd, session_id).prompted_at
+}
+
+/// `prompted_at` and `replied_at` for a live Claude session (each None when not found).
+pub fn marks_for_session(home: &Path, cwd: Option<&str>, session_id: &str) -> Marks {
+    read_marks(home, cwd, session_id).unwrap_or_default()
+}
+
+fn read_marks(home: &Path, cwd: Option<&str>, session_id: &str) -> Option<Marks> {
     let path = super::context::locate_transcript(home, cwd, session_id)?;
     let size = std::fs::metadata(&path).ok()?.len();
     let cached = CACHE.lock().ok().and_then(|c| c.get(&path).copied());
     let (scanned, found) = match cached {
-        Some((done, at)) if done == size => return at,
-        // Appended since: scan only the new lines, keep the old prompt if none is new.
+        Some((done, at)) if done == size => return Some(at),
+        // Appended since: scan only the new lines, keep the old marks where none is new.
         Some((done, at)) if done < size && size - done <= TAILS[2] => {
             let (end, new) = scan(&path, done, size, true)?;
             (end, new.or(at))
@@ -39,7 +69,7 @@ pub fn for_session(home: &Path, cwd: Option<&str>, session_id: &str) -> Option<i
     if let Ok(mut c) = CACHE.lock() {
         c.insert(path, (scanned, found));
     }
-    found
+    Some(found)
 }
 
 /// The last prompt in the transcript's tail, widening it until one is found.
@@ -49,14 +79,14 @@ fn from_tail(path: &Path, size: u64) -> Option<Scanned> {
         let start = size.saturating_sub(tail);
         let (e, found) = scan(path, start, size, start == 0)?;
         end = e;
-        if found.is_some() || start == 0 {
+        if found.prompted_at.is_some() || start == 0 {
             return Some((end, found));
         }
     }
-    Some((end, None))
+    Some((end, Marks::default()))
 }
 
-/// Scan `[start, size)`: (offset just past its last complete line, last prompt in it).
+/// Scan `[start, size)`: (offset just past its last complete line, the marks in it).
 /// Unless `aligned` (a file start, or where a previous scan ended), `start` is
 /// assumed to cut a line, which is skipped.
 fn scan(path: &Path, start: u64, size: u64, aligned: bool) -> Option<Scanned> {
@@ -72,7 +102,28 @@ fn scan(path: &Path, start: u64, size: u64, aligned: bool) -> Option<Scanned> {
     } else {
         &text[..]
     };
-    Some((start + whole as u64, last_prompt(body)))
+    let marks = Marks {
+        prompted_at: last_prompt(body),
+        replied_at: last_turn_end(body),
+    };
+    Some((start + whole as u64, marks))
+}
+
+/// The timestamp (ms) of the last main-thread `turn_duration` entry in `text`: when the
+/// last turn ended.
+fn last_turn_end(text: &str) -> Option<i64> {
+    text.lines().rev().find_map(|line| {
+        if !line.contains("\"turn_duration\"") {
+            return None;
+        }
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        if v["type"] != "system" || v["subtype"] != "turn_duration" || v["isSidechain"] == true {
+            return None;
+        }
+        chrono::DateTime::parse_from_rfc3339(v["timestamp"].as_str()?)
+            .ok()
+            .map(|t| t.timestamp_millis())
+    })
 }
 
 /// The timestamp (ms) of the last human prompt in `text`, newest first.
@@ -129,6 +180,11 @@ mod tests {
             .to_string()
     }
 
+    fn turn_end(at: &str) -> String {
+        serde_json::json!({"type": "system", "subtype": "turn_duration", "timestamp": at, "durationMs": 5})
+            .to_string()
+    }
+
     const T1: &str = "2026-10-25T10:00:00.000Z";
     const T2: &str = "2026-10-25T10:05:00.000Z";
     const T3: &str = "2026-10-25T10:09:00.000Z";
@@ -153,6 +209,22 @@ mod tests {
         // No origin (older Claude Code): a plain user entry still counts.
         assert_eq!(last_prompt(&user("old", T2, None)), Some(ms(T2)));
         assert_eq!(last_prompt(&assistant(T1)), None);
+    }
+
+    #[test]
+    fn the_last_turn_end_is_the_reply() {
+        let text = [
+            user("one", T1, Some("human")),
+            assistant(T1),
+            turn_end(T2),
+            user("two", T3, Some("human")),
+        ]
+        .join("\n");
+        assert_eq!(last_turn_end(&text), Some(ms(T2)));
+        assert_eq!(last_turn_end(&user("one", T1, Some("human"))), None);
+        // A subagent's turn does not count.
+        let side = serde_json::json!({"type": "system", "subtype": "turn_duration", "timestamp": T3, "isSidechain": true}).to_string();
+        assert_eq!(last_turn_end(&side), None);
     }
 
     #[test]
@@ -182,5 +254,11 @@ mod tests {
         assert_eq!(for_session(dir.path(), Some(cwd), sid), Some(ms(T1)));
         writeln!(f, "{}", &next[10..]).unwrap();
         assert_eq!(for_session(dir.path(), Some(cwd), sid), Some(ms(T3)));
+
+        // The turn ends: a reply, newer than the prompt; the prompt stands.
+        writeln!(f, "{}", turn_end("2026-10-25T10:10:00.000Z")).unwrap();
+        let m = marks_for_session(dir.path(), Some(cwd), sid);
+        assert_eq!(m.prompted_at, Some(ms(T3)));
+        assert_eq!(m.replied_at, Some(ms("2026-10-25T10:10:00.000Z")));
     }
 }

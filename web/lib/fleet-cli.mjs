@@ -167,6 +167,25 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
     return parseObject(stdout, 'fleet snooze');
   }
 
+  /**
+   * Mark one session read (the user opened it): `fleet --local read <target> --json`. Resolves
+   * { sessionId, title, readAt }; throws FleetCliError (`missing` when the binary predates `read`).
+   */
+  async function read({ target, timeoutMs: t = 15 * 1000 } = {}) {
+    const argv = ['--local', 'read', String(target), '--json'];
+    let stdout;
+    try {
+      ({ stdout } = await run(bin, argv, { timeout: t, env: { ...process.env, NO_COLOR: '1' } }));
+    } catch (err) {
+      const e = wrap(err, 'fleet read', t);
+      const why = String(err?.stderr ?? '').replace(/^Error:\s*/, '').trim();
+      if (why && !e.timedOut) e.message = why.split('\n')[0];
+      e.missing = !e.timedOut && /unrecognized subcommand|invalid subcommand/i.test(why);
+      throw e;
+    }
+    return parseObject(stdout, 'fleet read');
+  }
+
   function tryObject(text) {
     try {
       const v = JSON.parse(String(text ?? '').trim());
@@ -760,5 +779,6 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
     sleep,
     closeReason,
     snooze,
+    read,
   };
 }

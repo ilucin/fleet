@@ -177,7 +177,7 @@ table with spec counts is in [plain/README.md](../plain/README.md).
 | `fleet tmux …` | `core/tmux` |
 | ssh dispatch, `fleet exec`/`ssh`, web peers, proxying, shared hosts, relay | `core/hosts` |
 | Starting sessions (CLI and web), harnesses, models, `spawnDirs` | `core/spawn` |
-| `fleet done`, `ask-done`, `snooze` | `core/lifecycle` |
+| `fleet done`, `ask-done`, `snooze`, `read` (unread marks) | `core/lifecycle` |
 | Prompt queue | `core/queue` |
 | Session recovery, sleep, recently closed, `fleet restore` | `core/recovery` |
 | Session briefs | `core/briefs` |

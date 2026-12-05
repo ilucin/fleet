@@ -639,3 +639,65 @@ fn bridge_connect_and_link_alias_both_parse() {
         }
     }
 }
+
+// `fleet read` marks a session read; `list --json` stamps `read_at` and `unread` (a reply after
+// the mark, or never opened and a reply after the process started).
+#[test]
+fn read_marks_clear_unread() {
+    let env = common::Env::new();
+    let path = env.path("fleet.json");
+    std::fs::write(
+        &path,
+        r#"[{"pid":42,"session_id":"fixture-1","name":"a","cwd":"/tmp","status":"idle",
+             "backend":"tmux","handle":"%99","started_at":1000,"replied_at":2000},
+            {"pid":43,"session_id":"fixture-2","name":"b","cwd":"/tmp","status":"idle",
+             "backend":"tmux","handle":"%98","started_at":3000,"replied_at":2000},
+            {"pid":44,"session_id":"fixture-3","name":"c","cwd":"/tmp","status":"busy",
+             "backend":"tmux","handle":"%97","started_at":1000}]"#,
+    )
+    .unwrap();
+    let list = |env: &common::Env| -> serde_json::Value {
+        let out = env
+            .cmd()
+            .args(["list", "--json"])
+            .env("FLEET_FIXTURE", &path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", common::stderr(&out));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let unread = |v: &serde_json::Value, id: &str| -> serde_json::Value {
+        let row = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["session_id"] == id)
+            .unwrap();
+        row["unread"].clone()
+    };
+    let v = list(&env);
+    assert_eq!(unread(&v, "fixture-1"), true);
+    assert_eq!(unread(&v, "fixture-2"), false);
+    assert_eq!(unread(&v, "fixture-3"), false);
+
+    let out = env
+        .cmd()
+        .args(["read", "fixture-1", "--json"])
+        .env("FLEET_FIXTURE", &path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", common::stderr(&out));
+    let r: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["sessionId"], "fixture-1");
+    assert!(r["readAt"].as_i64().unwrap() > 2000);
+
+    let v = list(&env);
+    assert_eq!(unread(&v, "fixture-1"), false);
+    let row = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["session_id"] == "fixture-1")
+        .unwrap();
+    assert_eq!(row["read_at"], r["readAt"]);
+}

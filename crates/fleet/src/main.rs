@@ -242,6 +242,16 @@ enum Commands {
         json: bool,
     },
 
+    /// Mark a session read: the user has seen its replies so far. The web UI runs it when a
+    /// session is opened; `fleet list --json` carries `read_at` and `unread` (a reply since)
+    Read {
+        /// sessionId prefix, derived name, or pid
+        target: String,
+        /// `{ host, sessionId, title, readAt }`
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Close a session but keep it dormant: its agent ends (and its tmux window, or the tmux
     /// session when that was its only window), and `fleet restore <target>` resumes it later.
     /// The app calls this Deactivate, and the dormant list Inactive
@@ -2103,6 +2113,7 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
             reason,
             note,
         } => commands::close_reason(&session_id, &reason, note.as_deref())?,
+        Commands::Read { target, json } => commands::read(&target, json)?,
         Commands::Snooze {
             target,
             for_,

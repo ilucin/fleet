@@ -71,8 +71,8 @@ function spawnUsageOpts(body) {
   return { ctx: body?.ctx === 'auto' ? 'auto' : 'manual', noFallback: body?.noFallback === true };
 }
 
-const SESSION_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/(peek|messages|send|keys|answer|kill|sleep|snooze|rename|autoname)$/;
-const POST_ACTIONS = new Set(['send', 'keys', 'answer', 'kill', 'sleep', 'snooze', 'rename', 'autoname']);
+const SESSION_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/(peek|messages|send|keys|answer|kill|sleep|snooze|read|rename|autoname)$/;
+const POST_ACTIONS = new Set(['send', 'keys', 'answer', 'kill', 'sleep', 'snooze', 'read', 'rename', 'autoname']);
 
 const GROUP_ID_RE = /^[A-Za-z0-9._:-]{1,120}$/;
 const MEMBER_HOST_RE = /^[^/\s]{1,128}$/;
@@ -531,6 +531,24 @@ export function createApi({
         status: 200,
         body: { ...report, ok: true, host: config.self, id: session.session_id, name: session.name ?? null, terminal },
       };
+    }
+
+    if (action === 'read') {
+      // Opened in the UI: its replies so far are seen (`fleet read`, kept on this host).
+      if (typeof cli?.read !== 'function') throw new HttpError('read marks are not available on this server', 501);
+      const session = await resolveLocalSession(id);
+      if (!session.session_id || session.session_id.startsWith('pid-')) {
+        throw new HttpError('this session has no session id yet', 409);
+      }
+      let report;
+      try {
+        report = await cli.read({ target: session.session_id });
+      } catch (err) {
+        if (err?.missing) throw new HttpError("this host's fleet CLI has no `read` command — update fleet there", 501);
+        throw new HttpError(`read failed: ${err?.message ?? err}`, err?.timedOut ? 504 : 502);
+      }
+      refreshFleet();
+      return { status: 200, body: { ok: true, host: config.self, id: session.session_id, readAt: report?.readAt ?? null } };
     }
 
     if (action === 'snooze') {
@@ -1937,12 +1955,11 @@ export function createApi({
       const wantPost = POST_ACTIONS.has(action);
       if (req.method !== (wantPost ? 'POST' : 'GET')) throw new HttpError('method not allowed', 405);
       const id = decodeURIComponent(rawId);
-      return forHost({
-        req,
-        url,
-        host: decodeURIComponent(rawHost),
-        local: () => localSessionAction({ action, id, url, req }),
-      });
+      const host = decodeURIComponent(rawHost);
+      const r = await forHost({ req, url, host, local: () => localSessionAction({ action, id, url, req }) });
+      // A peer's session read: our merged snapshot shows it on the next build, not a minute later.
+      if (action === 'read' && host !== config.self && r?.status === 200) refreshFleet();
+      return r;
     }
 
     const s = SPAWN_ROUTE.exec(url.pathname);

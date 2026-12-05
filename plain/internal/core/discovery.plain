@@ -119,6 +119,16 @@ exported_concepts:
   - Codex and pi: the top-level `timestamp` of the last user message whose text does not start with `<` or `# AGENTS.md` (as §disc.first-prompt counts them), looked for in the last 512 KiB of the :Transcript:, then the last 8 MiB.
   - `prompted_at` is `null` when there is no such entry.
 
+> spec: §disc.replied-at
+- `replied_at` of a :Session: is when its model last finished a turn, in ms.
+  - Claude: the `timestamp` of the last main-thread `system` entry of subtype `turn_duration` in its :Transcript:, read from the same tail as §disc.prompted-at; sidechain entries never count.
+  - Codex and pi: the :Transcript:'s last write, when the :Session: is `idle`, has a `prompted_at`, and that write is after it.
+  - `replied_at` is `null` otherwise, so a :Session: that has not answered yet has none.
+  - `started_at` is when its agent process started, in ms: the registry `startedAt` for Claude, the process start for Codex and pi.
+
+  ***acceptance tests***
+  - A Claude :Transcript: holds a prompt at 10.00.00, a `turn_duration` at 10.00.40 and a new prompt at 10.05.00: `prompted_at` is 10.05.00 and `replied_at` 10.00.40.
+
 > spec: §disc.transcript-location
 - A Claude :Session:'s :Transcript: is `~/.claude/projects/<cwd with / and . as ->/<session id>.jsonl`.
   - When that file does not exist, the first project directory holding `<session id>.jsonl` is used.
@@ -361,13 +371,13 @@ exported_concepts:
 - `fleet list --json` prints a JSON array with one :ListRow: per :Session: of this :Host:, in discovery order.
   - `pid` (number), `session_id`, `name`, `name_source`, `cwd`, `tty`.
   - `status`: `busy`, `idle`, `waiting` or `unknown`; `waiting_for`.
-  - `updated_at`, `prompted_at`: ms since epoch or `null`.
+  - `updated_at`, `prompted_at`, `replied_at`, `started_at`: ms since epoch or `null`.
   - `background`, `context`.
   - `backend`: `tmux`, `iterm` or `unknown`; `handle`, `tab`, `tmux_session`.
   - `title` (the first prompt), `gen_title`, `display_title` (always a string).
   - `harness`: `claude`, `codex` or `pi`; `model`; `transcript` (Codex and pi only).
   - `origin`, `gh_identity`, `embed`, and `fallback` (present only when set).
-  - `git`: §disc.list-git; `stack`, `done`, `snooze`: their own modules.
+  - `git`: §disc.list-git; `stack`, `done`, `snooze`, `read_at`, `unread`: their own modules.
   - `host`: the name of this :Host: in the caller's :Config: (`self`), `local` without a :Config:.
   - A field without a value is `null`.
 

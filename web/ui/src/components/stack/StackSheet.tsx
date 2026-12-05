@@ -22,6 +22,7 @@ import { PeekDialog, type PeekTarget } from '@/components/PeekDialog'
 import { HostDot } from '@/components/HostBadge'
 import { Markdown } from '@/components/Markdown'
 import { StatusDot } from '@/components/StatusDot'
+import { UnreadBadge } from '@/components/UnreadMark'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -440,6 +441,7 @@ function Members({
                 >
                   {live ? <StatusDot status={status} className="size-2" /> : <span aria-label="closed" className="inline-block size-2 shrink-0 rounded-full border border-dimmer" />}
                   <span className={cn('min-w-0 flex-1 truncate text-sm', !live && 'text-muted-foreground')}>{title}</span>
+                  {live ? <UnreadBadge session={session} /> : null}
                   {elsewhere ? (
                     <span className="flex shrink-0 items-center gap-1 text-[0.6875rem] text-dimmer" title={`Runs on ${ref.host}`}>
                       <HostDot host={ref.host} />

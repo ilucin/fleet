@@ -41,6 +41,7 @@ import { Sidebar } from '@/components/desktop/Sidebar'
 import { TopBar } from '@/components/desktop/TopBar'
 import { NewSessionDialog } from '@/components/NewSessionDrawer'
 import { StatusDot } from '@/components/StatusDot'
+import { UnreadBadge } from '@/components/UnreadMark'
 import { Kbd } from '@/components/ui/kbd'
 import { useFleet } from '@/hooks/useFleet'
 import { focusPaletteLabel, toggleFocus, useFocus } from '@/hooks/useFocus'
@@ -911,6 +912,7 @@ function EmptyPane({ waitingSessions, onOpen }: { waitingSessions: Session[]; on
                 className="flex items-center gap-2 rounded-lg border border-status-waiting/35 bg-card px-3 py-2 text-left text-sm outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50"
               >
                 <StatusDot status={s.status} className="size-2" />
+                <UnreadBadge session={s} />
                 <span className="min-w-0 flex-1 truncate font-medium">{sessionTitle(s)}</span>
                 <span className="shrink-0 truncate text-xs text-status-waiting">{statusLabel(s)}</span>
               </button>
