@@ -13,7 +13,6 @@ spec id yet.
 plain/
   README.md            this file
   plain.config.json    what the plain tooling skips (the architecture fragment)
-  open-questions.md    where code and docs disagree or a decision is unclear
   internal/
     fleet.plain        import module: shared concepts, stack, test rules
     core/<module>.plain     the core: sessions, hosts, spawn, bridges, web server…
@@ -37,8 +36,8 @@ view. Until they are, Veranda and the embed view are described in `docs/unspecif
   `GET /api/fleet`, the session list in the :WebUi:.
 - Exact names stay exact: commands, flags, config keys, routes, file paths, status codes and
   messages are quoted in backticks as the code has them.
-- Where the code and the docs disagree, or a decision is unclear, the spec states what the code
-  does and the question goes to `open-questions.md` with the spec id.
+- The specs state what the code does. Where a doc disagrees with a spec, the spec wins and the
+  doc is fixed.
 
 ## Build contract
 
