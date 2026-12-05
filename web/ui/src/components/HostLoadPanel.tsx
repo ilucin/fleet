@@ -119,7 +119,7 @@ function HostCard({ host, loaded, onView }: { host: string; loaded: Loaded | und
     setBusy(`sleep:${id}`)
     try {
       await api.sleep(host, id)
-      toast.success(`Deactivated ${name} on ${host}`, { description: 'Resume it from Inactive sessions.' })
+      toast.success(`Paused ${name} on ${host}`, { description: 'Resume it from Paused sessions.' })
       await loadProcs()
     } catch (err) {
       toast.error(`${host}: ${(err as Error)?.message || 'could not deactivate'}`)
@@ -176,7 +176,7 @@ function HostCard({ host, loaded, onView }: { host: string; loaded: Loaded | und
       {v.enabled && !held && l?.cap ? <div className="text-sm text-status-waiting">{l.cap.reason} — new sessions wait.</div> : null}
       {l?.relief?.length ? (
         <div className="text-sm">
-          Deactivated or restarted to bring it back from critical:{' '}
+          Paused or restarted to bring it back from critical:{' '}
           {l.relief.map((d, i) => (
             <span key={`${d.id ?? d.name}-${d.at}`}>
               {i ? ', ' : ''}
@@ -277,7 +277,7 @@ function ProcessList({ host, procs, busy, onDeactivate }: { host: string; procs:
   return (
     <div className="space-y-2 rounded-lg border border-border/60 p-2 text-sm">
       <div className="text-xs text-dimmer">
-        Sessions use {gb(procs.sessionsMb)} of {gb(procs.totalMb)} resident memory. Deactivating one ends its agent and keeps it resumable.
+        Sessions use {gb(procs.sessionsMb)} of {gb(procs.totalMb)} resident memory. Pausing one ends its agent and keeps it resumable.
       </div>
       {procs.sessions.length ? (
         <ul className="divide-y divide-border/60">
@@ -303,7 +303,7 @@ function ProcessList({ host, procs, busy, onDeactivate }: { host: string; procs:
                     {busy === `sleep:${s.id}` ? <Loader2Icon className="animate-spin" /> : null} Sure?
                   </Button>
                 ) : (
-                  <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => setSure(s.id)} title="Deactivate: end its agent, keep it resumable">
+                  <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => setSure(s.id)} title="Pause: end its agent, keep it resumable">
                     <MoonIcon />
                   </Button>
                 )
@@ -413,7 +413,7 @@ function SettingsForm({ view, onSaved }: { view: HostLoadView; onSaved: (v: Host
       {view.defaults.relief != null ? (
         <label className="flex items-center gap-2 text-sm">
           <span className="min-w-0 flex-1">
-            Deactivate sessions while critical
+            Pause sessions while critical
             <span className="block text-xs text-dimmer">Heaviest first (with what they left running), an idle one before a working one of about the same weight, until it recovers; never the operator, a resident bot, a stack lead or one waiting on you. Once it has recovered they come back by themselves, one at a time.</span>
           </span>
           <Switch checked={form.relief !== false} onCheckedChange={(relief) => setForm({ ...form, relief })} />

@@ -1221,7 +1221,7 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
     }
     if (now() - (l.lastActive ?? l.createdAt) < keep * 60000) return;
     try {
-      await sleepSession(l.session, l.host || self);
+      await sleepSession(l.session, l.host || self, { reason: 'asleep', note: 'Veranda: a guest message wakes it' });
       l.asleep = true;
       await audit('sleep', l, { keep });
       log(`[veranda] ${l.id}: ${l.sessionName ?? l.session} asleep after ${keep} min idle`);

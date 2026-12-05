@@ -4,6 +4,7 @@ import { ChevronRightIcon, EyeIcon, HistoryIcon, Loader2Icon, PlayIcon } from 'l
 import type { ClosedView } from '@/api/types'
 import { ArmButton } from '@/components/DormantSection'
 import { HostBadge } from '@/components/HostBadge'
+import { ReasonBadge } from '@/components/ReasonBadge'
 import { PeekDialog, type PeekTarget } from '@/components/PeekDialog'
 import { Button } from '@/components/ui/button'
 import { useDormant } from '@/hooks/useDormant'
@@ -100,7 +101,10 @@ function ClosedRow({
           <HostBadge host={host} />
         </div>
         {titles && titles !== v.name ? <p className="line-clamp-2 text-xs break-words text-muted-foreground">{titles}</p> : null}
-        <p className="mt-0.5 truncate text-[0.6875rem] text-dimmer tabular-nums">{closedMeta(v, now)}</p>
+        <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+          <ReasonBadge view={v} closed className="shrink-0" />
+          <p className="min-w-0 truncate text-[0.6875rem] text-dimmer tabular-nums">{closedMeta(v, now)}</p>
+        </div>
       </div>
       <div className="mt-1.5 flex items-center justify-end gap-1">
         <Button type="button" variant="ghost" size={size} onClick={onPeek} className="mr-auto text-muted-foreground" title="Read its conversation without resuming it">

@@ -25,7 +25,7 @@
 //! Nothing in here prints. The file is a contract like `groups.json`: unknown keys survive a
 //! rewrite, at every level.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -51,6 +51,14 @@ pub const REFRESH_SECS: i64 = 600;
 pub const DEFAULT_KEEP_CLOSED_DAYS: f64 = 7.0;
 /// At most this many closed entries are kept (the newest).
 pub const MAX_CLOSED: usize = 50;
+/// What a closer may record ([`mark_closing`], `fleet sleep --reason`): `paused` (Pause in the
+/// app, `fleet sleep`), `asleep` (a connection's idle sleep — its next event wakes it), `relief`
+/// (load relief — back when the host recovers), `closed` (Close in the app: done), `auto`
+/// (Fleet closed it — a merged PR, a bot run). Derived, never recorded: `reboot` (dormant, not
+/// slept) and `exited` (closed with nothing recorded: `/exit`, a crash, an unknown kill).
+pub const REASONS: [&str; 5] = ["paused", "asleep", "relief", "closed", "auto"];
+/// How long a reason recorded for a live session waits for it to end (a close records first).
+const PENDING_REASON_SECS: i64 = 120;
 /// Shortest session-id prefix a restore target may be.
 const MIN_ID_PREFIX: usize = 4;
 /// Flags replayed on resume without a value.
@@ -65,6 +73,17 @@ const VALUE_FLAGS: [&str; 5] = [
 ];
 
 // ------------------------------------------------------------------ the file
+
+/// Why a session left the live list ([`REASONS`]), with a short note (`PR #12 merged`, `Slack:
+/// a mention wakes it`) and when it was recorded.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Reason {
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub at: Option<String>,
+}
 
 /// One Claude session, as much as resuming it needs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -346,6 +365,10 @@ pub struct Snapshot {
     pub dormant: Dormant,
     /// What ended within a boot, for [`keep_closed_secs`] (see [`Closed`]).
     pub closed: Closed,
+    /// Why each dormant or closed session ended, by session id (see [`Reason`]); a reason
+    /// recorded for a live session waits [`PENDING_REASON_SECS`] for it to end.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub reasons: BTreeMap<String, Reason>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -902,6 +925,18 @@ pub fn step(
                 .retain(|d| d.session_id != c.session_id);
             stored.dormant.iterm.push(c);
         }
+        // What was lingering when the boot ended is dormant now, not ended on its own.
+        let moved: HashSet<String> = stored
+            .dormant
+            .tmux
+            .iter()
+            .flat_map(TmuxSnap::claudes)
+            .chain(stored.dormant.iterm.iter())
+            .map(|c| c.session_id.clone())
+            .collect();
+        stored
+            .reasons
+            .retain(|id, r| !(r.reason == "exited" && moved.contains(id)));
         // A session recorded in a dormant tmux pane is restored with it, not on its own.
         let in_tmux: HashSet<String> = stored
             .dormant
@@ -951,6 +986,17 @@ pub fn step(
         .tmux
         .retain(|t| !(live_names.contains(&t.name) && t.claudes().next().is_none()));
 
+    let pending_ids = live_ids.clone();
+    let newly_closed: Vec<String> = closed
+        .iter()
+        .flat_map(|c| match c {
+            Taken::Tmux(t) => t
+                .claudes()
+                .map(|c| c.session_id.clone())
+                .collect::<Vec<_>>(),
+            Taken::Claude(c) => vec![c.session_id.clone()],
+        })
+        .collect();
     if keep > 0 {
         for c in closed {
             match c {
@@ -966,6 +1012,65 @@ pub fn step(
         stored.closed.tmux.clear();
         stored.closed.claude.clear();
     }
+
+    // Gone with nothing on record (no Close, no sleep, no Fleet close): it ended on its own.
+    // Recorded when first missed, so entries from before reasons existed stay `unknown`.
+    let gone: Vec<String> = stored
+        .tmux
+        .iter()
+        .flat_map(|t| {
+            let whole = t.gone_at.is_some();
+            t.claudes()
+                .filter(move |c| whole || c.gone_at.is_some())
+                .map(|c| c.session_id.clone())
+        })
+        .chain(
+            stored
+                .iterm
+                .iter()
+                .filter(|c| c.gone_at.is_some())
+                .map(|c| c.session_id.clone()),
+        )
+        .chain(newly_closed)
+        .collect();
+    for id in gone {
+        stored.reasons.entry(id).or_insert_with(|| Reason {
+            reason: "exited".into(),
+            note: None,
+            at: Some(iso(now)),
+        });
+    }
+    // Reasons go with their entries: kept while the session is dormant, closed or lingering,
+    // and for a live one only just recorded (its close is under way).
+    let mut listed = dormant_ids(&stored);
+    listed.extend(stored.closed.ids());
+    listed.extend(
+        stored
+            .tmux
+            .iter()
+            .flat_map(|t| t.claudes())
+            .chain(stored.iterm.iter())
+            .filter(|c| c.gone_at.is_some())
+            .map(|c| c.session_id.clone()),
+    );
+    listed.extend(
+        stored
+            .tmux
+            .iter()
+            .filter(|t| t.gone_at.is_some())
+            .flat_map(|t| t.claudes())
+            .map(|c| c.session_id.clone()),
+    );
+    stored.reasons.retain(|id, r| {
+        if listed.contains(id) {
+            return true;
+        }
+        let fresh =
+            r.at.as_deref()
+                .and_then(|a| age(a, now))
+                .is_some_and(|a| a <= PENDING_REASON_SECS);
+        fresh && pending_ids.contains(id)
+    });
 
     stored.version = VERSION;
     stored.host = host.to_string();
@@ -1230,6 +1335,22 @@ pub struct DormantView {
     pub sessions: Vec<DormantSession>,
     /// Put to sleep on purpose (`fleet sleep`) rather than left by a reboot; `--all` skips it.
     pub slept: bool,
+    /// Why it ended ([`REASONS`], `exited`, `reboot`, or `unknown` for entries from before
+    /// reasons were recorded).
+    pub reason: String,
+    /// The closer's note (`PR #12 merged`, `Slack: a mention wakes it`), when it left one.
+    pub reason_note: Option<String>,
+}
+
+/// The reason recorded for the first of `ids` that has one, else `fallback`.
+fn reason_of<'a>(
+    s: &Snapshot,
+    mut ids: impl Iterator<Item = &'a str>,
+    fallback: &str,
+) -> (String, Option<String>) {
+    ids.find_map(|id| s.reasons.get(id))
+        .map(|r| (r.reason.clone(), r.note.clone()))
+        .unwrap_or_else(|| (fallback.to_string(), None))
 }
 
 fn session_view(c: &ClaudeSnap) -> DormantSession {
@@ -1247,30 +1368,48 @@ pub fn dormant_views(s: &Snapshot) -> Vec<DormantView> {
         .dormant
         .tmux
         .iter()
-        .map(|t| DormantView {
-            kind: "tmux",
-            target: t.name.clone(),
-            name: t.name.clone(),
-            since: t.since.clone(),
-            windows: t.windows.len(),
-            panes: t.pane_count(),
-            sessions: t.claudes().map(session_view).collect(),
-            slept: t.slept,
+        .map(|t| {
+            let (reason, reason_note) = reason_of(
+                s,
+                t.claudes().map(|c| c.session_id.as_str()),
+                if t.slept { "unknown" } else { "reboot" },
+            );
+            DormantView {
+                kind: "tmux",
+                target: t.name.clone(),
+                name: t.name.clone(),
+                since: t.since.clone(),
+                windows: t.windows.len(),
+                panes: t.pane_count(),
+                sessions: t.claudes().map(session_view).collect(),
+                slept: t.slept,
+                reason,
+                reason_note,
+            }
         })
         .collect();
     let mut claude: Vec<DormantView> = s
         .dormant
         .iterm
         .iter()
-        .map(|c| DormantView {
-            kind: "claude",
-            target: c.session_id.clone(),
-            name: c.label(),
-            since: c.since.clone(),
-            windows: 1,
-            panes: 1,
-            sessions: vec![session_view(c)],
-            slept: c.slept,
+        .map(|c| {
+            let (reason, reason_note) = reason_of(
+                s,
+                std::iter::once(c.session_id.as_str()),
+                if c.slept { "unknown" } else { "reboot" },
+            );
+            DormantView {
+                kind: "claude",
+                target: c.session_id.clone(),
+                name: c.label(),
+                since: c.since.clone(),
+                windows: 1,
+                panes: 1,
+                sessions: vec![session_view(c)],
+                slept: c.slept,
+                reason,
+                reason_note,
+            }
         })
         .collect();
     let newest = |a: &DormantView, b: &DormantView| b.since.cmp(&a.since);
@@ -1362,33 +1501,45 @@ pub fn closed_views(s: &Snapshot) -> Vec<ClosedView> {
     let mut out: Vec<ClosedView> = c
         .tmux
         .iter()
-        .map(|t| ClosedView {
-            view: DormantView {
-                kind: "tmux",
-                target: t.name.clone(),
-                name: t.name.clone(),
-                since: t.closed_at.clone(),
-                windows: t.windows.len(),
-                panes: t.pane_count(),
-                sessions: t.claudes().map(session_view).collect(),
-                slept: false,
-            },
-            closed_at: t.closed_at.clone(),
-            tmux_session: None,
+        .map(|t| {
+            let (reason, reason_note) =
+                reason_of(s, t.claudes().map(|c| c.session_id.as_str()), "unknown");
+            ClosedView {
+                view: DormantView {
+                    kind: "tmux",
+                    target: t.name.clone(),
+                    name: t.name.clone(),
+                    since: t.closed_at.clone(),
+                    windows: t.windows.len(),
+                    panes: t.pane_count(),
+                    sessions: t.claudes().map(session_view).collect(),
+                    slept: false,
+                    reason,
+                    reason_note,
+                },
+                closed_at: t.closed_at.clone(),
+                tmux_session: None,
+            }
         })
-        .chain(c.claude.iter().map(|c| ClosedView {
-            view: DormantView {
-                kind: "claude",
-                target: c.session_id.clone(),
-                name: c.label(),
-                since: c.closed_at.clone(),
-                windows: 1,
-                panes: 1,
-                sessions: vec![session_view(c)],
-                slept: false,
-            },
-            closed_at: c.closed_at.clone(),
-            tmux_session: c.tmux_session.clone(),
+        .chain(c.claude.iter().map(|c| {
+            let (reason, reason_note) =
+                reason_of(s, std::iter::once(c.session_id.as_str()), "unknown");
+            ClosedView {
+                view: DormantView {
+                    kind: "claude",
+                    target: c.session_id.clone(),
+                    name: c.label(),
+                    since: c.closed_at.clone(),
+                    windows: 1,
+                    panes: 1,
+                    sessions: vec![session_view(c)],
+                    slept: false,
+                    reason,
+                    reason_note,
+                },
+                closed_at: c.closed_at.clone(),
+                tmux_session: c.tmux_session.clone(),
+            }
         }))
         .collect();
     out.sort_by(|a, b| b.closed_at.cmp(&a.closed_at));
@@ -2019,9 +2170,33 @@ fn remove_closed(snap: &mut Snapshot, target: &Target) -> bool {
 /// still lingering (`goneAt`) or already closed — into `dormant`, marked `slept`: a whole
 /// tmux session when it went down with it, else the lone Claude session. A session id that
 /// is live again is never put to sleep (exit 3 then, like a missing one).
-pub fn put_to_sleep(session_id: &str) -> Result<DormantView> {
+pub fn put_to_sleep(session_id: &str, why: &Reason) -> Result<DormantView> {
     let now = iso(Utc::now());
-    update(|snap| sleep_in(snap, session_id, &now))?
+    let why = Reason {
+        at: Some(now.clone()),
+        ..why.clone()
+    };
+    update(|snap| sleep_in(snap, session_id, &now, &why))?
+}
+
+/// Record why `session_id` is about to end (Close in the app: `closed`; Fleet closing it:
+/// `auto`), before it is killed: the snapshot keeps it with the closed entry it becomes.
+pub fn mark_closing(session_id: &str, reason: &str, note: Option<&str>) -> Result<()> {
+    if !REASONS.contains(&reason) {
+        return Err(Error::Other(format!(
+            "reason must be one of {}",
+            REASONS.join(", ")
+        )));
+    }
+    let r = Reason {
+        reason: reason.to_string(),
+        note: note.map(str::to_string).filter(|n| !n.trim().is_empty()),
+        at: Some(iso(Utc::now())),
+    };
+    update(|snap| {
+        snap.reasons.insert(session_id.to_string(), r);
+        Ok((true, ()))
+    })
 }
 
 /// The body of [`put_to_sleep`] on a loaded snapshot, `now` stamped as `since`.
@@ -2029,6 +2204,7 @@ fn sleep_in(
     snap: &mut Snapshot,
     session_id: &str,
     now: &str,
+    why: &Reason,
 ) -> Result<(bool, Result<DormantView>)> {
     {
         let entries = closed_entries(snap);
@@ -2079,6 +2255,9 @@ fn sleep_in(
                 t.since = Some(now.to_string());
                 t.slept = true;
                 let ids: HashSet<String> = t.claudes().map(|c| c.session_id.clone()).collect();
+                for id in &ids {
+                    snap.reasons.insert(id.clone(), why.clone());
+                }
                 snap.dormant.iterm.retain(|c| !ids.contains(&c.session_id));
                 snap.dormant.tmux.retain(|d| d.name != t.name);
                 snap.closed.drop_ids(&ids);
@@ -2093,6 +2272,7 @@ fn sleep_in(
                 fresh(&mut c);
                 c.since = Some(now.to_string());
                 c.slept = true;
+                snap.reasons.insert(id.clone(), why.clone());
                 snap.dormant.iterm.retain(|d| d.session_id != id);
                 snap.closed.drop_ids(&HashSet::from([id]));
                 snap.dormant.iterm.push(c);
@@ -2490,6 +2670,151 @@ mod tests {
         Live { tmux: t, iterm: i }
     }
 
+    fn reason(r: &str, note: Option<&str>, secs: i64) -> Reason {
+        Reason {
+            reason: r.into(),
+            note: note.map(str::to_string),
+            at: Some(iso(at(secs))),
+        }
+    }
+
+    #[test]
+    fn a_close_reason_recorded_before_the_kill_goes_with_the_closed_entry() {
+        let s = transition(
+            Snapshot::default(),
+            live(
+                vec![tmux("api", &["aaaa1111"]), tmux("web", &["bbbb2222"])],
+                vec![],
+            ),
+            Some("boot1"),
+            "laptop",
+            at(0),
+        );
+        // Close in the app records first, then kills; `web` ends with nothing recorded.
+        let mut s = s;
+        s.reasons
+            .insert("aaaa1111".into(), reason("auto", Some("PR #12 merged"), 10));
+        let s = transition(s, Live::default(), Some("boot1"), "laptop", at(20));
+        let views = closed_views(&s);
+        let api = views.iter().find(|v| v.view.target == "api").unwrap();
+        assert_eq!(
+            (api.view.reason.as_str(), api.view.reason_note.as_deref()),
+            ("auto", Some("PR #12 merged"))
+        );
+        let web = views.iter().find(|v| v.view.target == "web").unwrap();
+        assert_eq!(
+            (web.view.reason.as_str(), web.view.reason_note.clone()),
+            ("exited", None)
+        );
+        // Past the grace period it is stored closed, and keeps its reason.
+        let s = transition(
+            s,
+            Live::default(),
+            Some("boot1"),
+            "laptop",
+            at(20 + GRACE_SECS + 5),
+        );
+        assert_eq!(s.closed.tmux.len(), 2);
+        assert_eq!(
+            closed_views(&s)
+                .iter()
+                .find(|v| v.view.target == "api")
+                .unwrap()
+                .view
+                .reason,
+            "auto"
+        );
+    }
+
+    #[test]
+    fn entries_from_before_reasons_are_unknown() {
+        let mut s = Snapshot::default();
+        s.closed.claude.push(ClaudeSnap {
+            closed_at: Some(iso(at(0))),
+            ..claude("old11111")
+        });
+        s.dormant.iterm.push(ClaudeSnap {
+            slept: true,
+            since: Some(iso(at(0))),
+            ..claude("old22222")
+        });
+        assert_eq!(closed_views(&s)[0].view.reason, "unknown");
+        assert_eq!(dormant_views(&s)[0].reason, "unknown");
+    }
+
+    #[test]
+    fn a_reason_for_a_live_session_that_never_ended_is_dropped() {
+        let mut s = transition(
+            Snapshot::default(),
+            live(vec![tmux("api", &["aaaa1111"])], vec![]),
+            Some("boot1"),
+            "laptop",
+            at(0),
+        );
+        s.reasons
+            .insert("aaaa1111".into(), reason("closed", None, 0));
+        let still = live(vec![tmux("api", &["aaaa1111"])], vec![]);
+        let s = transition(s, still.clone(), Some("boot1"), "laptop", at(60));
+        assert!(
+            s.reasons.contains_key("aaaa1111"),
+            "a close may still be under way"
+        );
+        let s = transition(
+            s,
+            still,
+            Some("boot1"),
+            "laptop",
+            at(PENDING_REASON_SECS + 10),
+        );
+        assert!(
+            s.reasons.is_empty(),
+            "it never ended: a later /exit is not a Close"
+        );
+    }
+
+    #[test]
+    fn dormant_views_say_paused_asleep_or_reboot() {
+        let s = transition(
+            Snapshot::default(),
+            live(
+                vec![tmux("api", &["aaaa1111"]), tmux("web", &["bbbb2222"])],
+                vec![],
+            ),
+            Some("boot1"),
+            "laptop",
+            at(0),
+        );
+        let mut s = transition(
+            s,
+            live(vec![tmux("web", &["bbbb2222"])], vec![]),
+            Some("boot1"),
+            "laptop",
+            at(5),
+        );
+        let (_, view) = sleep_in(
+            &mut s,
+            "aaaa1111",
+            &iso(at(6)),
+            &reason("asleep", Some("Slack: a mention wakes it"), 6),
+        )
+        .unwrap();
+        let view = view.unwrap();
+        assert_eq!(
+            (view.reason.as_str(), view.reason_note.as_deref()),
+            ("asleep", Some("Slack: a mention wakes it"))
+        );
+        // A reboot leaves `web` dormant with nothing recorded.
+        let s = transition(s, Live::default(), Some("boot2"), "laptop", at(100));
+        let views = dormant_views(&s);
+        let web = views.iter().find(|v| v.target == "web").unwrap();
+        assert_eq!(web.reason, "reboot");
+        assert_eq!(
+            views.iter().find(|v| v.target == "api").unwrap().reason,
+            "asleep",
+            "kept across the reboot"
+        );
+    }
+
     #[test]
     fn sleep_keeps_a_whole_tmux_session_dormant_until_restored() {
         let s = transition(
@@ -2501,7 +2826,16 @@ mod tests {
         );
         // `fleet sleep` killed it: the tmux session went with it and lingers.
         let mut s = transition(s, Live::default(), Some("boot1"), "laptop", at(5));
-        let (changed, view) = sleep_in(&mut s, "aaaa1111", &iso(at(6))).unwrap();
+        let (changed, view) = sleep_in(
+            &mut s,
+            "aaaa1111",
+            &iso(at(6)),
+            &Reason {
+                reason: "paused".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let view = view.unwrap();
         assert!(changed);
         assert_eq!(
@@ -2543,7 +2877,16 @@ mod tests {
             "laptop",
             at(5),
         );
-        let (_, view) = sleep_in(&mut s, "aaaa1111", &iso(at(6))).unwrap();
+        let (_, view) = sleep_in(
+            &mut s,
+            "aaaa1111",
+            &iso(at(6)),
+            &Reason {
+                reason: "paused".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let view = view.unwrap();
         assert_eq!((view.kind, view.target.as_str()), ("claude", "aaaa1111"));
         assert_eq!(s.dormant.iterm[0].tmux_session.as_deref(), Some("work"));
@@ -2567,7 +2910,16 @@ mod tests {
             "laptop",
             at(0),
         );
-        let (changed, view) = sleep_in(&mut s, "aaaa1111", &iso(at(1))).unwrap();
+        let (changed, view) = sleep_in(
+            &mut s,
+            "aaaa1111",
+            &iso(at(1)),
+            &Reason {
+                reason: "paused".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(!changed && view.is_err() && s.dormant.is_empty());
     }
 

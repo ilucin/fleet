@@ -361,7 +361,24 @@ pub fn snooze(
 }
 
 /// `fleet sleep`: end a session but keep it dormant (see [`crate::core::sleep`]).
-pub fn sleep(target: &str, json: bool, if_idle: bool) -> Result<()> {
+pub fn sleep(
+    target: &str,
+    json: bool,
+    if_idle: bool,
+    reason: &str,
+    note: Option<&str>,
+) -> Result<()> {
+    if !crate::core::snapshot::REASONS.contains(&reason) {
+        return Err(Error::Other(format!(
+            "--reason must be one of {}",
+            crate::core::snapshot::REASONS.join(", ")
+        )));
+    }
+    let why = crate::core::snapshot::Reason {
+        reason: reason.to_string(),
+        note: note.map(str::to_string).filter(|n| !n.trim().is_empty()),
+        at: None,
+    };
     let s = discovery::resolve(target).map_err(Error::Other)?;
     if if_idle && let Some(held) = crate::core::sleep::holds(&s) {
         if json {
@@ -377,7 +394,7 @@ pub fn sleep(target: &str, json: bool, if_idle: bool) -> Result<()> {
         }
         return Ok(());
     }
-    let r = crate::core::sleep::sleep(&s)?;
+    let r = crate::core::sleep::sleep(&s, &why)?;
     if json {
         let mut v = serde_json::to_value(&r)?;
         v["host"] = serde_json::Value::String(host_label());
@@ -395,6 +412,13 @@ pub fn sleep(target: &str, json: bool, if_idle: bool) -> Result<()> {
         crate::core::tools::shq_min(target)
     );
     Ok(())
+}
+
+/// `fleet close-reason <session-id> --reason closed|auto [--note …]` (hidden): record why a
+/// live session is about to be closed, before the closer kills it (see
+/// [`crate::core::snapshot::mark_closing`]).
+pub fn close_reason(session_id: &str, reason: &str, note: Option<&str>) -> Result<()> {
+    crate::core::snapshot::mark_closing(session_id, reason, note)
 }
 
 pub use crate::core::title::{

@@ -90,6 +90,25 @@ fn ago(iso: Option<&str>) -> String {
         .unwrap_or_default()
 }
 
+/// How a reason reads in the lists: `paused`, `asleep (Slack: a mention wakes it)`, `by you`,
+/// `auto (PR #12 merged)`, `ended on its own`.
+pub fn reason_label(reason: &str, note: Option<&str>) -> String {
+    let word = match reason {
+        "paused" => "paused",
+        "asleep" => "asleep",
+        "relief" => "load relief",
+        "reboot" => "reboot",
+        "closed" => "by you",
+        "auto" => "auto",
+        "exited" => "ended on its own",
+        other => other,
+    };
+    match note.filter(|n| !n.is_empty()) {
+        Some(n) => format!("{word} ({n})"),
+        None => word.to_string(),
+    }
+}
+
 /// The dormant list, one entry per line with its Claude sessions under it.
 pub fn render(views: &[DormantView]) -> String {
     let w = views
@@ -116,8 +135,8 @@ pub fn render(views: &[DormantView]) -> String {
             crate::cli::tmux::pad(&shape, 7),
             crate::cli::tmux::pad(&claude, 9),
             format!(
-                "{} {}",
-                if v.slept { "asleep" } else { "since" },
+                "{} · {}",
+                reason_label(&v.reason, v.reason_note.as_deref()),
                 ago(v.since.as_deref())
             )
             .dimmed()
@@ -218,7 +237,12 @@ pub fn render_closed(views: &[ClosedView]) -> String {
             crate::cli::tmux::pad(&v.name, w),
             cwd,
             shape.dimmed(),
-            format!("closed {}", ago(c.closed_at.as_deref())).dimmed()
+            format!(
+                "closed {} · {}",
+                ago(c.closed_at.as_deref()),
+                reason_label(&v.reason, v.reason_note.as_deref())
+            )
+            .dimmed()
         ));
         if v.kind == "tmux" {
             for s in &v.sessions {

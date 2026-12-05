@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { ApiError } from '@/api/client'
 import type { ClosedView, DormantView, StackView } from '@/api/types'
-import { byActivity, closedCount, closedMeta, dormantCount, dormantErrorMessage, dormantIndex, dormantMember, dormantMeta, dormantMissing, dormantTitles, hasEntries, hostDormant, matchesDormantMember, restoreSummary, searchDormant, shownInStacks, stackDormant } from '@/lib/dormant'
+import { byActivity, closedCount, closedMeta, dormantCount, dormantErrorMessage, dormantIndex, dormantMember, dormantMeta, dormantMissing, dormantTitles, hasEntries, hostDormant, matchesDormantMember, reasonInfo, restoreSummary, searchDormant, shownInStacks, stackDormant } from '@/lib/dormant'
 
 const NOW = Date.parse('2026-10-04T12:00:00Z')
 const tmux: DormantView = {
@@ -155,4 +155,17 @@ describe('shownInStacks', () => {
     expect(shownInStacks(v(['a']), 'other', shown)).toBe(false)
     expect(shownInStacks(v([]), 'ws', shown)).toBe(false)
   })
+})
+
+it('reasonInfo: paused / asleep / reboot for Paused, by you / auto / ended on its own for Closed', () => {
+  expect(reasonInfo({ reason: 'paused' }, false).label).toBe('paused')
+  expect(reasonInfo({ reason: 'asleep', reasonNote: 'Slack: a mention wakes it' }, false).label).toBe('asleep · Slack: a mention wakes it')
+  expect(reasonInfo({ reason: 'relief' }, false).tone).toBe('asleep')
+  expect(reasonInfo({ reason: 'closed' }, true).label).toBe('by you')
+  expect(reasonInfo({ reason: 'auto', reasonNote: 'PR #12 merged' }, true).label).toBe('auto · PR #12 merged')
+  expect(reasonInfo({ reason: 'exited' }, true)).toMatchObject({ label: 'ended on its own', tone: 'warn' })
+  // Servers that predate reasons: slept → paused, else reboot; closed → unknown.
+  expect(reasonInfo({ slept: true }, false).label).toBe('paused')
+  expect(reasonInfo({}, false).label).toBe('reboot')
+  expect(reasonInfo({}, true).label).toBe('unknown')
 })

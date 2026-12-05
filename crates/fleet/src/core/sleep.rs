@@ -120,7 +120,9 @@ pub fn holds(s: &Session) -> Option<String> {
 
 /// Put `s` to sleep: record it, end it, take its tmux window/session down, and move it into
 /// the dormant list.
-pub fn sleep(s: &Session) -> Result<Slept> {
+/// `why`: the reason recorded with it ([`snapshot::REASONS`]: `paused` for Pause, `asleep` for a
+/// connection's idle sleep, `relief` for load relief).
+pub fn sleep(s: &Session, why: &snapshot::Reason) -> Result<Slept> {
     let session_id = s
         .session_id
         .clone()
@@ -170,7 +172,7 @@ pub fn sleep(s: &Session) -> Result<Slept> {
         return Err(Error::Other(format!("{title} is still running")));
     }
     snapshot::refresh()?;
-    let dormant = snapshot::put_to_sleep(&session_id)?;
+    let dormant = snapshot::put_to_sleep(&session_id, why)?;
     Ok(Slept {
         session_id,
         title,

@@ -363,7 +363,7 @@ export function searchPr(item) {
   return { repo: m[1], number: item.number, updatedAt: item.updated_at ?? null };
 }
 
-export function createGithubBridge({ settings = {}, self = null, gh, listSessions, send, spawn = null, sleep = null, restore = null, defaultKeep = () => 0, file, now = Date.now, log = () => {}, tickMs = TICK_MS }) {
+export function createGithubBridge({ settings = {}, self = null, gh, listSessions, send, spawn = null, sleep = null, close = null, restore = null, defaultKeep = () => 0, file, now = Date.now, log = () => {}, tickMs = TICK_MS }) {
   let state = { since: null, links: [], ended: [], started: [], handled: {}, held: [] };
   let loaded = false;
   let saving = Promise.resolve();
@@ -851,7 +851,7 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
     }
     if (now() - (l.lastActive ?? l.createdAt) < keep * 60_000) return;
     try {
-      await sleep(l.session, l.host);
+      await sleep(l.session, l.host, { reason: 'asleep', note: 'GitHub: the next review event wakes it' });
       l.asleep = true;
       await save();
       log(`[github] ${l.id}: ${l.sessionName ?? l.session} asleep after ${keep} min idle`);
@@ -872,12 +872,14 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
     return Boolean(l.startedBy) && (l.endReason === 'merged' || l.endReason === 'closed') && !l.retired;
   }
 
-  /** Its PR is done: the session it started sleeps once idle (a gone session needs nothing). */
+  /** Its PR is done: the session it started closes once idle (`auto`, under Closed); a gone session needs nothing. */
   async function retire(l, s) {
     if (s && (s.status !== 'idle' || now() - (l.endedAt ?? 0) < RETIRE_GRACE_MS)) return;
-    if (s && sleep) {
+    if (s && (close || sleep)) {
       try {
-        await sleep(l.session, l.host);
+        const note = `PR #${l.number} ${l.endReason}`;
+        if (close) await close(l.session, l.host, note);
+        else await sleep(l.session, l.host, { reason: 'auto', note });
         log(`[github] ${l.id}: ${l.sessionName ?? l.session} closed, its PR is ${l.endReason}`);
       } catch (err) {
         log(`[github] ${l.id}: close failed: ${err?.message ?? err}`);

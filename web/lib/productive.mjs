@@ -851,7 +851,7 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
     }
     if (now() - (l.lastActive ?? l.createdAt) < keep * 60_000) return;
     try {
-      await sleep(l.session, l.host);
+      await sleep(l.session, l.host, { reason: 'asleep', note: 'Productive: the next comment wakes it' });
       l.asleep = true;
       await save();
       log(`[productive] ${l.id}: ${l.sessionName ?? l.session} asleep after ${keep} min idle`);

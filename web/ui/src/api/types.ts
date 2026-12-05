@@ -1468,6 +1468,14 @@ export interface DormantView {
   sessions: DormantSession[]
   /** Put to sleep on purpose (Sleep in the app, `fleet sleep`), not left by a reboot: Resume all skips it. */
   slept?: boolean
+  /**
+   * Why it ended (servers / CLIs that record it): paused (Pause in the app), asleep (a connection's
+   * idle sleep — its next event wakes it), relief (load relief), reboot; closed (Close in the app),
+   * auto (Fleet closed it: a merged PR, a bot run), exited (it ended on its own: /exit, a crash).
+   */
+  reason?: string
+  /** The closer's note: `PR #12 merged`, `Slack: a mention wakes it`. */
+  reasonNote?: string | null
 }
 
 /**

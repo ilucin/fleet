@@ -1551,7 +1551,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     if (now() - (l.lastActive ?? l.createdAt) < keep * 60_000) return;
     busy.add(l.id);
     try {
-      await sleepSession(l.session, l.host || self);
+      await sleepSession(l.session, l.host || self, { reason: 'asleep', note: 'Slack: a mention wakes it' });
       l.asleep = true;
       await save();
       log(`[slack] ${l.id}: ${l.sessionName ?? l.session} asleep after ${keep} min idle`);

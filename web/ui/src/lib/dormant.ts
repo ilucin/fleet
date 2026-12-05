@@ -17,6 +17,41 @@ export function hostDormant(host: string, r: { dormant?: unknown; closed?: unkno
   return { host, views: Array.isArray(r.dormant) ? (r.dormant as DormantView[]) : [], closed: Array.isArray(r.closed) ? (r.closed as ClosedView[]) : [] }
 }
 
+/** How a reason shows on a Paused / Closed row: a short label, its tone, and the longer why. */
+export interface ReasonInfo {
+  label: string
+  tone: 'paused' | 'asleep' | 'muted' | 'done' | 'auto' | 'warn'
+  title: string
+}
+
+/**
+ * The badge of a Paused (`closed: false`) or Closed entry from its `reason` / `reasonNote`
+ * (entries from servers that predate them: slept → paused, else reboot; closed → unknown).
+ */
+export function reasonInfo(v: Pick<DormantView, 'reason' | 'reasonNote' | 'slept'>, closed: boolean): ReasonInfo {
+  const note = v.reasonNote?.trim() || ''
+  const reason = v.reason || (closed ? 'unknown' : v.slept ? 'paused' : 'reboot')
+  const withNote = (label: string) => (note ? `${label} · ${note}` : label)
+  switch (reason) {
+    case 'paused':
+      return { label: 'paused', tone: 'paused', title: 'You paused it: resume it when you get back to it' }
+    case 'asleep':
+      return { label: withNote('asleep'), tone: 'asleep', title: `Its connection put it to sleep after idling${note ? ` — ${note}` : ''}` }
+    case 'relief':
+      return { label: withNote('load relief'), tone: 'asleep', title: 'Stopped while the host was overloaded; it comes back when the host recovers' }
+    case 'reboot':
+      return { label: 'reboot', tone: 'muted', title: 'Stopped by a reboot' }
+    case 'closed':
+      return { label: 'by you', tone: 'done', title: 'You closed it' }
+    case 'auto':
+      return { label: withNote('auto'), tone: 'auto', title: `Fleet closed it${note ? ` — ${note}` : ''}` }
+    case 'exited':
+      return { label: 'ended on its own', tone: 'warn', title: 'Nothing in Fleet closed it: /exit, a crash, or a kill outside Fleet' }
+    default:
+      return { label: reason, tone: 'muted', title: closed ? 'Closed before Fleet recorded why' : reason }
+  }
+}
+
 /** Whether a host has anything for the Dormant or Recently closed section. */
 export const hasEntries = (h: HostDormant) => h.views.length > 0 || h.closed.length > 0
 

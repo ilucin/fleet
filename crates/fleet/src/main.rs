@@ -258,6 +258,25 @@ enum Commands {
         /// running and the answer says why (`held`) — what a connection's idle sleep uses
         #[arg(long)]
         if_idle: bool,
+        /// Why, kept with the dormant entry: paused (default: Pause in the app), asleep (a
+        /// connection's idle sleep), relief (load relief), closed, auto
+        #[arg(long, default_value = "paused")]
+        reason: String,
+        /// A short note kept with the reason (`Slack: a mention wakes it`)
+        #[arg(long)]
+        note: Option<String>,
+    },
+
+    /// Record why a live session is about to be closed (closed: by the user; auto: by Fleet),
+    /// before the closer kills it — kept with its closed entry
+    #[command(hide = true)]
+    CloseReason {
+        /// The full session id
+        session_id: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        note: Option<String>,
     },
 
     /// Rename a session: Claude's own /rename (the title), then its tmux session follows
@@ -2065,7 +2084,14 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
             target,
             json,
             if_idle,
-        } => commands::sleep(&target, json, if_idle)?,
+            reason,
+            note,
+        } => commands::sleep(&target, json, if_idle, &reason, note.as_deref())?,
+        Commands::CloseReason {
+            session_id,
+            reason,
+            note,
+        } => commands::close_reason(&session_id, &reason, note.as_deref())?,
         Commands::Snooze {
             target,
             for_,

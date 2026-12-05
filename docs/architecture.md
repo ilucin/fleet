@@ -568,8 +568,8 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 | POST | `/api/hosts/:host/schedule/:id/cancel` | → `{ host, id, output }`: `fleet --local schedule cancel <id>` |
 | POST | `/api/hosts/:host/repos/sync` · `/repos/service` | `{ names? }` → `fleet --local repos sync --json` (409 while one runs); `{ install }` → `fleet --local repos install-service [--uninstall]` |
 | POST | `/api/hosts/:host/sessions/:id/snooze` | `{ until }` (epoch ms, in the future; the browser resolves "tomorrow 9:00" in its own time zone) or `{ clear: true }` → `fleet --local snooze <id> (--until <ms> \| --clear) --json` → `{ host, id, name, sessionId, title, cleared, snooze: { at, until } \| null }`; 400 bad `until`, 501 when the host's CLI has no `snooze` ([Snooze](cli.md#snooze)) |
-| POST | `/api/hosts/:host/sessions/:id/sleep` | `{ ifIdle? }` → `fleet --local sleep <id> --json [--if-idle]` (ends it, keeps it dormant), then closes its iTerm tab if it had one. `ifIdle: true` and something waits on it (busy, background agents/shells, a `CronCreate` / `ScheduleWakeup` of its own): 409 `{ error, held, host, id, name }`, and it keeps running |
-| POST | `/api/hosts/:host/sessions/:id/kill` | `{}` → SIGTERM (then SIGKILL) Claude, then kill its tmux session (or just its window when the session has others) / close its iTerm tab |
+| POST | `/api/hosts/:host/sessions/:id/sleep` | `{ ifIdle?, reason?: paused\|asleep\|relief, note? }` (default `paused`) → `fleet --local sleep <id> --json [--if-idle]` (ends it, keeps it dormant), then closes its iTerm tab if it had one. `ifIdle: true` and something waits on it (busy, background agents/shells, a `CronCreate` / `ScheduleWakeup` of its own): 409 `{ error, held, host, id, name }`, and it keeps running |
+| POST | `/api/hosts/:host/sessions/:id/kill` | `{ reason?: closed\|auto, note? }` (default `closed`; recorded with `fleet close-reason` first) → SIGTERM (then SIGKILL) Claude, then kill its tmux session (or just its window when the session has others) / close its iTerm tab |
 | GET | `/api/groups` | the Board view's groups: `{ enabled, host, intervalMinutes, running, updatedAt, lastRun, groups: [{ id, label, description, source, members: [{ host, id, dormant? }] }] }` (`dormant: true` only on a member that is dormant on its host; never set from stored groups, so the UI also cross-references `GET …/dormant`); served by the grouping host, proxied by every other server (`enabled: false` when nobody runs it) |
 | GET | `/api/inbox` | the [inbox](#inbox): `{ enabled, host, error?, updatedAt, brief: { text, at, model } \| null, settings: { scanMinutes, workHours, workDays, model, briefModel, briefMinutes, comms, language, scanRules, slackMinutes, slackModel, slackRules, defaultScanRules }, usage: { today, week, month: { scan, brief, total: { runs, input, output, cacheRead, cacheWrite, costUsd } }, runs: [{ kind, at, model, ok, costUsd, turns, durationMs, input, output, cacheRead, cacheWrite }] }, sources: { github?, productive?, sessions?, slack?, comms? : { at, ok, error, count, nextAt?, running? } }, items: [{ id, source, kind, section, title, ask, url, href, from, at, firstSeen, effort, meta }] }` — served by `inbox.host`, proxied by every other server (`enabled: false` when none is set, or with `error` when that host has no token for any source) |
 | GET | `/api/github` | [GitHub connections](#github-connections): `{ enabled, host, login, since, lastPollAt, lastSweepAt, sweepError, error, spawn, links: [GhLink], ended: [GhLink] }` — GhLink = `{ id, host, session, sessionName, repo, number, url, title, login, task, keep \| null (minutes), createdAt, startedBy: { login, at } \| null, pending, waking, delivered, asleep, heldSince, endedAt, endReason, retired }` (`heldSince`: ms since its resume waits for a host under heavy load, else null) (`endReason`: `merged`, `closed`, `unlinked`; `retired`: a session the bridge started was put to sleep after its PR ended); served by `github.host`, proxied by the others (`enabled: false` when none is set); with `github.bridges`: `links` / `ended` of every bridge, each with its `bridge`, and `bridges: [{ host, enabled, error?, login }]`. Connect and comment go to the bridge of the session's host, disconnect to `body.bridge` (default `github.host`) |
@@ -2190,3 +2190,17 @@ Brief bodies carry `codeUrl` (for `gitRoot`, else `absCwd`) and each worktree it
 `/code/<host>/?folder=<path>`, relative, so it resolves against whichever server the browser uses;
 `null` when `web.code` is off on the answering server. The UI opens it at `#/code/:host/:id[/root/:root]`:
 the iframe beside the session's chat, a checkout switcher, and the VS Code app link.
+
+
+### Why a session ended (close reasons)
+
+Every dormant or closed entry carries `reason` and `reasonNote` (`fleet restore --json`, GET
+…/dormant). The snapshot keeps them by session id (`reasons`). Whoever ends a session records why:
+`fleet sleep --reason` (Pause in the app `paused`; a connection's idle sleep `asleep`, note: what
+wakes it; load relief `relief`), and before a kill `fleet close-reason <id> --reason closed|auto
+[--note]` (hidden; the web `kill` route runs it: Close in the app is `closed`, a caller that sends
+`{ reason: "auto", note }` — a GitHub session whose PR merged, `PR #12 merged` — is `auto`; a bot's
+cleanup records `auto` itself). A reason recorded for a live session waits 120 s for it to end, then
+goes. Derived, never recorded: `reboot` (dormant, not slept) and `exited` (closed with nothing on
+record: `/exit`, a crash, a kill outside Fleet). The web UI's **Paused** list (was Inactive) shows
+paused, asleep, relief and reboot entries; **Closed** shows by you, auto and ended on its own.

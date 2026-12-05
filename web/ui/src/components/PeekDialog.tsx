@@ -4,6 +4,7 @@ import { EyeIcon, PlayIcon, XIcon } from 'lucide-react'
 import { api, isAbortError } from '@/api/client'
 import type { DormantMessagesResponse, DormantView, Message } from '@/api/types'
 import { HostBadge } from '@/components/HostBadge'
+import { ReasonBadge } from '@/components/ReasonBadge'
 import { ChatView } from '@/components/session/ChatView'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -14,7 +15,7 @@ import { sinceMs } from '@/lib/dormant'
 import { relTime, shortCwd } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-/** What Peek opens: one dormant (Inactive) or recently closed entry of a host. */
+/** What Peek opens: one paused (dormant) or recently closed entry of a host. */
 export interface PeekTarget {
   host: string
   view: DormantView
@@ -98,7 +99,7 @@ function PeekBody({ target, onClose, onResume, desktop }: { target: PeekTarget; 
   const title = session?.title || session?.name || v.name
   const ago = relTime(sinceMs(data?.since ?? (v as { closedAt?: string | null }).closedAt ?? v.since), now)
   const cwd = data?.cwd ?? session?.cwd ?? null
-  const meta = [closed ? 'closed' : v.slept ? 'deactivated' : 'stopped by a reboot', ago, cwd ? shortCwd(cwd) : null].filter(Boolean).join(' · ')
+  const meta = [closed ? 'closed' : 'paused', ago, cwd ? shortCwd(cwd) : null].filter(Boolean).join(' · ')
 
   return (
     <>
@@ -111,7 +112,10 @@ function PeekBody({ target, onClose, onResume, desktop }: { target: PeekTarget; 
             </DialogTitle>
             <HostBadge host={host} />
           </div>
-          <DialogDescription className="truncate text-xs text-dimmer tabular-nums">Peek · read-only · {meta}</DialogDescription>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <ReasonBadge view={v} closed={closed} className="shrink-0" />
+            <DialogDescription className="min-w-0 truncate text-xs text-dimmer tabular-nums">Peek · read-only · {meta}</DialogDescription>
+          </div>
           {sessions.length > 1 ? (
             <div className="mt-2 flex flex-wrap gap-1" role="tablist" aria-label="Claude sessions in this tmux session">
               {sessions.map((s, i) => (

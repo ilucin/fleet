@@ -108,14 +108,32 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
   }
 
   /**
+   * Record why a live session is about to be closed, before the kill: `fleet --local close-reason
+   * <id> --reason closed|auto [--note …]` (kept with its closed entry). Throws FleetCliError
+   * (`missing` on a CLI that predates it).
+   */
+  async function closeReason({ sessionId, reason, note = null, timeoutMs: t = 10 * 1000 } = {}) {
+    const argv = ['--local', 'close-reason', String(sessionId), `--reason=${reason}`, ...(note ? [`--note=${note}`] : [])];
+    try {
+      await run(bin, argv, { timeout: t, env: { ...process.env, NO_COLOR: '1' } });
+    } catch (err) {
+      const e = wrap(err, 'fleet close-reason', t);
+      const why = String(err?.stderr ?? '').replace(/^Error:\s*/, '').trim();
+      if (why && !e.timedOut) e.message = why.split('\n')[0];
+      e.missing = !e.timedOut && /unrecognized subcommand|invalid subcommand/i.test(why);
+      throw e;
+    }
+  }
+
+  /**
    * Put one session to sleep: `fleet --local sleep <target> --json` — its agent ends, its tmux
    * window (or session) goes, and it stays in the dormant list until restored. Resolves
    * { sessionId, title, process, terminal, dormant: DormantView, … }; throws FleetCliError
    * (`missing` when the binary predates `sleep`). `ifIdle`: only when nothing waits on it — else it
    * keeps running and the answer is { sessionId, title, held: why }.
    */
-  async function sleep({ target, ifIdle = false, timeoutMs: t = 30 * 1000 } = {}) {
-    const argv = ['--local', 'sleep', String(target), '--json', ...(ifIdle ? ['--if-idle'] : [])];
+  async function sleep({ target, ifIdle = false, reason = null, note = null, timeoutMs: t = 30 * 1000 } = {}) {
+    const argv = ['--local', 'sleep', String(target), '--json', ...(ifIdle ? ['--if-idle'] : []), ...(reason ? [`--reason=${reason}`] : []), ...(note ? [`--note=${note}`] : [])];
     let stdout;
     try {
       ({ stdout } = await run(bin, argv, { timeout: t, env: { ...process.env, NO_COLOR: '1' } }));
@@ -741,6 +759,7 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
     stackSync,
     restore,
     sleep,
+    closeReason,
     snooze,
   };
 }

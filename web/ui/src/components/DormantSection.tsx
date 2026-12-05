@@ -3,6 +3,7 @@ import { ChevronRightIcon, EyeIcon, Loader2Icon, MoonIcon, PlayIcon } from 'luci
 
 import type { DormantView } from '@/api/types'
 import { HostBadge } from '@/components/HostBadge'
+import { ReasonBadge } from '@/components/ReasonBadge'
 import { PeekDialog, type PeekTarget } from '@/components/PeekDialog'
 import { Button } from '@/components/ui/button'
 import { useDormant } from '@/hooks/useDormant'
@@ -99,17 +100,17 @@ export function DormantSection({
   // A search shows its matches without having to expand the section.
   const expanded = open || !!query.trim()
   return (
-    <section aria-label="Inactive sessions" className={cn('flex flex-col gap-2', className)}>
+    <section aria-label="Paused sessions" className={cn('flex flex-col gap-2', className)}>
       <button
         type="button"
         aria-expanded={expanded}
         onClick={() => setOpen((o) => !o)}
-        title="Stopped by a reboot, or deactivated"
+        title="Not done yet: paused by you, asleep until their connection wakes them, or stopped by a reboot"
         className="flex min-h-8 items-center gap-1.5 rounded-md px-1 text-left text-xs font-semibold text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         <ChevronRightIcon className={cn('size-3.5 transition-transform', expanded && 'rotate-90')} />
         <MoonIcon className="size-3.5" />
-        Inactive
+        Paused
         <span className="font-normal text-dimmer tabular-nums">· {total}</span>
       </button>
       {expanded ? (
@@ -190,7 +191,10 @@ function DormantRow({
           <HostBadge host={host} />
         </div>
         {titles && titles !== v.name ? <p className="line-clamp-2 text-xs break-words text-muted-foreground">{titles}</p> : null}
-        <p className="mt-0.5 truncate text-[0.6875rem] text-dimmer tabular-nums">{dormantMeta(v, now)}</p>
+        <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+          <ReasonBadge view={v} closed={false} className="shrink-0" />
+          <p className="min-w-0 truncate text-[0.6875rem] text-dimmer tabular-nums">{dormantMeta(v, now)}</p>
+        </div>
       </div>
       <div className="mt-1.5 flex items-center justify-end gap-1">
         <Button type="button" variant="ghost" size={size} onClick={onPeek} className="mr-auto text-muted-foreground" title="Read its conversation without resuming it">

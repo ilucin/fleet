@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils'
 
 /**
  * Sessions snoozed until a time (`fleet snooze`), every host in one list, soonest back first:
- * they keep running, out of the way. Collapsed until expanded, like Inactive and Closed; a search
+ * they keep running, out of the way. Collapsed until expanded, like Paused and Closed; a search
  * shows its matches expanded. Each row is a normal session row (opens the session) with its
  * snooze time; Snooze in the session's details changes or ends it. Nothing when none.
  * `sessions`: the snoozed sessions to show (`useSessionList().snoozed`). `selectedKey`: the

@@ -35,10 +35,11 @@ function fakeHost(self, sessions) {
       return autoNamer.lastRun;
     },
   };
-  cli.sleep = async ({ target }) => (
-    calls.push(['sleep', target]),
+  cli.sleep = async ({ target, reason, note }) => (
+    calls.push(['sleep', target, reason, note]),
     { sessionId: target, title: 'one', process: 'terminated', terminal: 'tmux-session-killed', dormant: { kind: 'tmux', target: 'one', slept: true }, dryRun: false }
   );
+  cli.closeReason = async ({ sessionId, reason, note }) => void calls.push(['closeReason', sessionId, reason, note]);
   cli.snooze = async ({ target, until, clear }) => (
     calls.push(['snooze', target, clear ? 'clear' : until]),
     { sessionId: target, title: 'one', cleared: clear, snooze: clear ? null : { at: 1, until } }
@@ -294,10 +295,10 @@ test('sleep is POST-only, runs fleet sleep on the session id and reports the dor
   assert.equal(local.body.id, 'aaaaaaaa-0000-0000-0000-000000000001');
   assert.equal(local.body.terminal, 'tmux-session-killed');
   assert.deepEqual(local.body.dormant, { kind: 'tmux', target: 'one', slept: true });
-  assert.deepEqual(lap.calls.at(-1), ['sleep', 'aaaaaaaa-0000-0000-0000-000000000001']);
+  assert.deepEqual(lap.calls.at(-1), ['sleep', 'aaaaaaaa-0000-0000-0000-000000000001', 'paused', null]);
   const proxied = await post(`${urls.laptop}/api/hosts/workstation/sessions/bbbbbbbb/sleep`, {});
   assert.equal(proxied.body.host, 'workstation');
-  assert.deepEqual(remote.calls.at(-1), ['sleep', 'bbbbbbbb-0000-0000-0000-000000000002']);
+  assert.deepEqual(remote.calls.at(-1), ['sleep', 'bbbbbbbb-0000-0000-0000-000000000002', 'paused', null]);
   assert.equal((await post(`${urls.laptop}/api/hosts/laptop/sessions/zzzzzzzzzz/sleep`, {})).status, 404);
 });
 
@@ -1068,4 +1069,19 @@ test('dormant messages: a closed or dormant session reads its transcript without
   assert.equal((await get('')).status, 400);
   const post = await api({ method: 'POST', headers: {} }, new URL('http://x/api/hosts/solo/dormant/messages?local=1&session=aaa')).catch((e) => e);
   assert.equal(post.status, 405);
+});
+
+test('kill / sleep record why: Close is `closed` unless the caller says `auto`; Pause is `paused`; a bad reason is a 400', async (t) => {
+  const { urls, lap } = await startPair(t);
+  await post(`${urls.laptop}/api/hosts/laptop/sessions/aaaaaaaa/kill`, {});
+  const id = 'aaaaaaaa-0000-0000-0000-000000000001';
+  assert.deepEqual(lap.calls.slice(-2), [['closeReason', id, 'closed', null], ['kill', id]]);
+  await post(`${urls.laptop}/api/hosts/laptop/sessions/aaaaaaaa/kill`, { reason: 'auto', note: 'PR #12\nmerged' });
+  assert.deepEqual(lap.calls.slice(-2), [['closeReason', id, 'auto', 'PR #12 merged'], ['kill', id]]);
+  assert.equal((await post(`${urls.laptop}/api/hosts/laptop/sessions/aaaaaaaa/kill`, { reason: 'paused' })).status, 400);
+  await post(`${urls.laptop}/api/hosts/laptop/sessions/aaaaaaaa/sleep`, {});
+  assert.deepEqual(lap.calls.at(-1), ['sleep', id, 'paused', null]);
+  await post(`${urls.laptop}/api/hosts/laptop/sessions/aaaaaaaa/sleep`, { reason: 'asleep', note: 'Slack: a mention wakes it' });
+  assert.deepEqual(lap.calls.at(-1), ['sleep', id, 'asleep', 'Slack: a mention wakes it']);
+  assert.equal((await post(`${urls.laptop}/api/hosts/laptop/sessions/aaaaaaaa/sleep`, { reason: 'closed' })).status, 400);
 });

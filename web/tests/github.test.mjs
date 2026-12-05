@@ -143,7 +143,7 @@ function fakeGithub() {
 
 const overloaded = () => Object.assign(new Error('shed is under heavy load (memory pressure critical) — new sessions wait until it recovers'), { status: 409, overloaded: true });
 
-function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.parse('2026-01-01T00:00:00Z'), extra = {}, dir: reuse = null } = {}) {
+function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.parse('2026-01-01T00:00:00Z'), extra = {}, dir: reuse = null, close = null } = {}) {
   const dir = reuse ?? fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-github-'));
   let busyHost = false;
   const gh = fakeGithub();
@@ -175,6 +175,13 @@ function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.pa
       const i = sessions.findIndex((s) => s.session_id === id);
       if (i >= 0) sessions.splice(i, 1);
     },
+    close: close
+      ? async (id, host, note) => {
+          await close(id, host, note);
+          const i = sessions.findIndex((s) => s.session_id === id);
+          if (i >= 0) sessions.splice(i, 1);
+        }
+      : null,
     restore: async (args) => {
       restored.push(args);
       if (busyHost) throw overloaded();
@@ -727,4 +734,23 @@ test('without github.spawn there is no sweep', async () => {
   s.advance(SWEEP);
   await s.tick();
   assert.equal(s.gh.searches.length, 0);
+});
+
+test('retire with close: a session it started is closed as auto ("PR #n merged"), not put to sleep', async () => {
+  const closed = [];
+  const s = setup({ close: async (id, host, note) => void closed.push({ id, note }) });
+  await s.bridge.tick();
+  const pr = s.gh.pr(10, { requested: true });
+  pr.requests.push({ id: 'R1', at: s.at(1000), actor: 'alex' });
+  s.gh.notify(10, 'review_requested');
+  await s.tick();
+  await s.tick();
+  pr.state = 'MERGED';
+  s.advance(16 * 60_000);
+  s.idle();
+  await s.tick();
+  s.advance(10 * 60_000);
+  await s.tick();
+  assert.deepEqual(closed, [{ id: SID, note: 'PR #10 merged' }]);
+  assert.deepEqual(s.slept, []);
 });

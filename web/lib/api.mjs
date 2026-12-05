@@ -418,6 +418,15 @@ export function createApi({
     return { status: 200, body: withEditors({ ...(await buildFleet()), snapshotAt: Date.now() }) };
   }
 
+  /** `{ reason?, note? }` of a kill / sleep body: a reason from `allowed` (else `fallback`), a one-line note. */
+  function closeWhy(body, allowed, fallback) {
+    const reason = body?.reason == null ? fallback : String(body.reason);
+    if (!allowed.includes(reason)) throw new HttpError(`reason must be one of ${allowed.join(', ')}`, 400);
+    const raw = body?.note == null ? '' : String(body.note);
+    const note = raw.replace(/[\0\r\n]+/g, ' ').trim().slice(0, 200) || null;
+    return { reason, note };
+  }
+
   async function resolveLocalSession(id) {
     const host = await fleet.localHost();
     if (!host.ok) throw new HttpError(`session discovery failed: ${host.error}`, 503);
@@ -467,7 +476,13 @@ export function createApi({
     const body = await readJsonBody(req);
     if (action === 'kill') {
       if (!killer) throw new HttpError('kill is not available on this server', 501);
+      const { reason, note } = closeWhy(body, ['closed', 'auto'], 'closed');
       const session = await resolveLocalSession(id);
+      // Why it closes goes on record first (Close in the app: `closed`; Fleet: `auto`): what is
+      // gone without one shows as ended on its own. Best effort: never blocks the close.
+      if (session.session_id && !session.session_id.startsWith('pid-') && typeof cli?.closeReason === 'function') {
+        await cli.closeReason({ sessionId: session.session_id, reason, note }).catch(() => {});
+      }
       const result = await killer.kill(session);
       refreshFleet();
       // The StackBrief marks it closed; best effort (logged by lib/stacks.mjs), never fails the kill.
@@ -485,9 +500,10 @@ export function createApi({
       if (!session.session_id || session.session_id.startsWith('pid-')) {
         throw new HttpError('this session has no session id yet — nothing to resume it from', 409);
       }
+      const { reason, note } = closeWhy(body, ['paused', 'asleep', 'relief'], 'paused');
       let report;
       try {
-        report = await cli.sleep({ target: session.session_id, ifIdle: body?.ifIdle === true });
+        report = await cli.sleep({ target: session.session_id, ifIdle: body?.ifIdle === true, reason, note });
       } catch (err) {
         if (err?.missing) throw new HttpError("this host's fleet CLI has no `sleep` command — update fleet there", 501);
         throw new HttpError(`sleep failed: ${err?.message ?? err}`, err?.timedOut ? 504 : 502);

@@ -96,8 +96,9 @@ export function DetailsPanel(p: DetailsPanelProps & { variant: 'drawer' | 'panel
     }
   }
 
-  // Close: two taps. The first arms (for 5s) and offers Deactivate beside Close; Close kills
-  // Claude + its terminal, Deactivate does the same but keeps it under Inactive to resume.
+  // Close: two taps. The first arms (for 5s) and offers Pause beside Close; Close kills
+  // Claude + its terminal (done: under Closed, by you), Pause does the same but keeps it under
+  // Paused to resume.
   const [armed, setArmed] = useState(false)
   const [closing, setClosing] = useState(false)
   const armTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -140,12 +141,12 @@ export function DetailsPanel(p: DetailsPanelProps & { variant: 'drawer' | 'panel
     setSleeping(true)
     try {
       const res = await api.sleep(p.host, p.id)
-      toast.success(`Deactivated ${res.name || res.title || p.id.slice(0, 8)}`, { description: 'Resume it from Inactive' })
+      toast.success(`Paused ${res.name || res.title || p.id.slice(0, 8)}`, { description: 'Resume it from Paused' })
       dormant.refresh()
       onOpenChange(false)
       p.onClosed()
     } catch (err) {
-      toast.error('Deactivate failed', { description: sessionErrorMessage(err) })
+      toast.error('Pause failed', { description: sessionErrorMessage(err) })
       setSleeping(false)
       setArmed(false)
     }
@@ -212,21 +213,21 @@ export function DetailsPanel(p: DetailsPanelProps & { variant: 'drawer' | 'panel
                 <Button
                   variant="outline"
                   size="sm"
-                  aria-label="Deactivate session"
-                  title={`Deactivate: ends ${harnessLabel(s?.harness)} and its ${s?.backend === 'iterm' ? 'iTerm tab' : 'tmux window'}, keeps it under Inactive to resume later`}
+                  aria-label="Pause session"
+                  title={`Pause: ends ${harnessLabel(s?.harness)} and its ${s?.backend === 'iterm' ? 'iTerm tab' : 'tmux window'}, keeps it under Paused to resume later`}
                   disabled={closing || sleeping}
                   onClick={() => void deactivateSession()}
                   className="h-8 rounded-lg px-2.5"
                 >
                   {sleeping ? <Loader2Icon className="animate-spin" /> : <MoonIcon />}
-                  Deactivate
+                  Pause
                 </Button>
               ) : null}
               <Button
                 variant="destructive"
                 size={armed ? 'sm' : 'icon'}
                 aria-label={armed ? 'Confirm close session' : 'Close session'}
-                title={`Close session: ends ${harnessLabel(s?.harness)} and its ${s?.backend === 'iterm' ? 'iTerm tab' : 'tmux window'}${armed ? '' : ` (${panel ? 'click' : 'tap'} twice; or Deactivate to keep it)`}`}
+                title={`Close session: ends ${harnessLabel(s?.harness)} and its ${s?.backend === 'iterm' ? 'iTerm tab' : 'tmux window'}${armed ? '' : ` (${panel ? 'click' : 'tap'} twice; or Pause to keep it)`}`}
                 disabled={closing || sleeping}
                 onClick={closeSession}
                 className={cn(

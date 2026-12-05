@@ -255,9 +255,9 @@ class SleepHeld extends Error {
 }
 // Put a linked session to sleep on its host (every connection's `keep`) — only when nothing waits
 // on it: otherwise it throws SleepHeld (`held`), and the bridge counts the session as active.
-async function sleepLinked(sessionId, host) {
+async function sleepLinked(sessionId, host, { reason = 'asleep', note = null } = {}) {
   if (!host || host === config.self) {
-    const r = await cli.sleep({ target: sessionId, ifIdle: true });
+    const r = await cli.sleep({ target: sessionId, ifIdle: true, reason, note });
     if (r?.held) throw new SleepHeld(r.held);
     return r;
   }
@@ -266,11 +266,26 @@ async function sleepLinked(sessionId, host) {
   const r = await proxyToPeer(peerUrl, {
     method: 'POST',
     pathname: `/api/hosts/${encodeURIComponent(host)}/sessions/${encodeURIComponent(sessionId)}/sleep`,
-    body: JSON.stringify({ ifIdle: true }),
+    body: JSON.stringify({ ifIdle: true, reason, ...(note ? { note } : {}) }),
     timeoutMs: 45000,
   });
   if (r.status === 409 && r.body?.held) throw new SleepHeld(r.body.held);
   if (r.status !== 200) throw new Error(r.body?.error ?? `HTTP ${r.status} from ${host}`);
+  return r.body;
+}
+// Close a linked session for good on its host (a connection's work is over: its PR merged),
+// recorded as `auto` with `note` — it shows under Closed, not Paused.
+async function closeLinked(sessionId, host, note = null) {
+  const r = await proxyToPeer(host && host !== config.self ? config.peers[host] : (() => {
+    const loopback = loopbackFor(config.bind);
+    return `http://${loopback.includes(':') ? `[${loopback}]` : loopback}:${config.port}`;
+  })(), {
+    method: 'POST',
+    pathname: `/api/hosts/${encodeURIComponent(host || config.self)}/sessions/${encodeURIComponent(sessionId)}/kill`,
+    body: JSON.stringify({ reason: 'auto', ...(note ? { note } : {}) }),
+    timeoutMs: 45000,
+  });
+  if (r.status !== 200) throw new Error(r.body?.error ?? `HTTP ${r.status} from ${host || config.self}`);
   return r.body;
 }
 /** A restore the host refused because it is under heavy load: `overloaded`, so a bridge waits instead of giving up. */
@@ -399,6 +414,7 @@ const github = config.github.enabled
         return r.body;
       },
       sleep: sleepLinked,
+      close: closeLinked,
       restore: restoreLinked,
       defaultKeep: () => config.connections?.keep ?? 0,
       file: path.join(fleetStateDir(process.env), 'github-links.json'),
@@ -520,7 +536,7 @@ const relief = createRelief({
   // the session left running (a dev server, a watcher, its process group) goes too: the memory
   // relief came for is theirs as much as the agent's.
   sleepSession: async (s, pids = []) => {
-    await cli.sleep({ target: s.session_id });
+    await cli.sleep({ target: s.session_id, reason: 'relief', note: 'back when the host recovers' });
     if (s.backend === 'iterm') await killer.closeTab?.(s).catch(() => {});
     for (const pid of pids) {
       if (pid === s.pid || pid <= 1 || pid === process.pid) continue;

@@ -1611,6 +1611,12 @@ fn cleanup(
             else {
                 continue;
             };
+            for a in &agents {
+                if let Some(id) = a.session_id.as_deref() {
+                    let note = format!("bot {}: {why}", j.name);
+                    let _ = crate::core::snapshot::mark_closing(id, "auto", Some(&note));
+                }
+            }
             match crate::core::tmux::kill_session(&s.tmux_session) {
                 Ok(()) => {
                     s.closed_at = Some(now_ms);
