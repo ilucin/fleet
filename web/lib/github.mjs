@@ -721,6 +721,7 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
       takeOver.sessionName = s.name ?? s.title ?? r?.name ?? null;
       takeOver.asleep = false;
       takeOver.wakeTries = 0;
+      takeOver.host = self; // the new session runs on the bridge's host
       takeOver.lastActive = now();
       takeOver.intro = linkPrompt(takeOver, pr, { resumed: true });
       await save();
@@ -818,7 +819,10 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
         }
       }
     }
-    if (!spawn || (l.host && l.host !== self)) return; // a new session starts only here
+    // Two counted failures first (a refused try under heavy load does not count), then a new
+    // session on this (the bridge's) host takes over, wherever the old one ran.
+    if (restore && l.wakeTries < WAKE_TRIES) return;
+    if (!spawn) return;
     try {
       const pr = prCache.get(prKey(l.repo, l.number)) ?? (await readPr(l.repo, l.number));
       await startSession(pr, { takeOver: l });

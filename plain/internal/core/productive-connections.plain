@@ -129,7 +129,8 @@ requires:
 > spec: §pc.wake
 - A :TaskConnection: whose events are ready and whose :Host: lists no :Session: for it is woken by §slack.wake, at most once every 3 minutes.
   - Each try counts; the restore is tried while the tries are 2 or fewer.
-  - When the restore does not bring the :Session: back, a new :Session: on the :Bridge:'s own :Host: takes it over in the same try, read the task first; one on another :Host: is never taken over.
+  - When the second counted try does not bring the :Session: back, a new :Session: on the :Bridge:'s own :Host: takes it over in that try, read the task first; after the first failed try it waits for the next.
+  - A :TaskConnection: whose :Session: ran on another :Host: is taken over the same way: it moves to the :Bridge:'s own :Host:.
   - A refusal for heavy load does not count and sets `heldSince` until the :Session: is back.
 
 > spec: §pc.session-start

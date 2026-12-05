@@ -758,6 +758,7 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
       takeOver.sessionName = s.name ?? s.title ?? r?.name ?? null;
       takeOver.asleep = false;
       takeOver.wakeTries = 0;
+      takeOver.host = self; // the new session runs on the bridge's host
       takeOver.lastActive = now();
       takeOver.intro = linkPrompt(takeOver, task, { resumed: true });
       await save();
@@ -819,7 +820,10 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
         }
       }
     }
-    if (!spawn || (l.host && l.host !== self)) return; // a new session starts only here
+    // Two counted failures first (a refused try under heavy load does not count), then a new
+    // session on this (the bridge's) host takes over, wherever the old one ran.
+    if (restore && l.wakeTries < WAKE_TRIES) return;
+    if (!spawn) return;
     try {
       const t = taskCache.get(l.taskId) ?? (await readTask(l.taskId));
       await startSession(t, { takeOver: l });

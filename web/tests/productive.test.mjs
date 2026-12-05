@@ -463,6 +463,33 @@ test('a session on another host: linked through its host, typed into there, left
   assert.equal(r.taskId, '8');
 });
 
+test('a session on another host that cannot be restored: two counted tries, then a new session on the bridge host takes over', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.pr.task(8);
+  s.remote.laptop.push({ session_id: 'far-1', handle: '%3', status: 'idle', name: 'far' });
+  await s.bridge.link({ url: '8', pane: '%3', host: 'laptop' });
+  await s.tick();
+  assert.equal(s.sent.length, 1);
+  s.remote.laptop.splice(0); // the peer answers, the session is gone
+  s.pr.comment(8, ALEX, `<p>${mention(ME, 'Bo Bott')} still on it?</p>`, s.at(1000));
+  s.pr.notify(8, { mention: true });
+  for (let i = 0; i < 5 && !s.restored.length; i++) await s.tick(); // past the batching quiet
+  assert.deepEqual(s.restored, [['far-1'], ['--closed', 'far-1']]);
+  assert.equal(s.spawned.length, 0, 'one failed try: no takeover yet');
+  await s.tick(3 * 60_000);
+  assert.equal(s.restored.length, 4);
+  assert.equal(s.spawned.length, 1, 'the second failed try: taken over');
+  const l = (await s.bridge.status()).links[0];
+  assert.equal(l.host, 'shed');
+  assert.equal(l.session, SID);
+  await s.tick();
+  assert.equal(s.sent.at(-1).host, 'shed');
+  s.idle();
+  await s.tick();
+  assert.match(s.sent.at(-1).text, /still on it\?/);
+});
+
 test('person: an account that is also a person — its own comments wake the session, only what the bridge posted does not', async () => {
   const s = setup({ spawnCfg: null, person: true });
   await s.bridge.tick();

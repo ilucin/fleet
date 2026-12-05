@@ -129,14 +129,14 @@ requires:
 > spec: §ghc.wake
 - A :PrConnection: with something to deliver whose :Host: lists no :Session: for it is woken by §slack.wake, at most once every 3 minutes.
   - Each try counts; the restore is tried while the tries are 2 or fewer.
-  - When the restore does not bring the :Session: back, a new :Session: takes the :PrConnection: over in the same try (§ghc.takeover).
+  - When the second counted try does not bring the :Session: back, a new :Session: takes the :PrConnection: over in that try (§ghc.takeover); after the first failed try it waits for the next.
   - A :Host: that does not answer is left alone that round.
   - A refusal for heavy load does not count and sets `heldSince` until the :Session: is back.
 
 > spec: §ghc.takeover
 - A takeover starts a new :Session: on the :Bridge:'s own :Host: (§ghc.session-start) and moves the :PrConnection: to it, keeping its id.
   - The new intro adds that it takes over from a gone session and must read the PR first (`gh pr view --comments`), including what the account already wrote.
-  - A :PrConnection: whose :Session: runs on another :Host: is never taken over.
+  - A :PrConnection: whose :Session: ran on another :Host: is taken over the same way: it moves to the :Bridge:'s own :Host:.
 
 > spec: §ghc.session-start
 - The GitHub :Bridge: starts a :Session: through this :Host:'s `POST /api/hosts/:host/spawn` with no prompt, named `review-<repo name>-<n>` (other than `A–Z a–z 0–9 _ -` → `-`, cut to 40).

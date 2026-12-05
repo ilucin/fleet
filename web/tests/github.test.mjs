@@ -143,7 +143,7 @@ function fakeGithub() {
 
 const overloaded = () => Object.assign(new Error('shed is under heavy load (memory pressure critical) — new sessions wait until it recovers'), { status: 409, overloaded: true });
 
-function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.parse('2026-01-01T00:00:00Z'), extra = {}, dir: reuse = null, close = null } = {}) {
+function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.parse('2026-01-01T00:00:00Z'), extra = {}, dir: reuse = null, close = null, restoreFails = false } = {}) {
   const dir = reuse ?? fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-github-'));
   let busyHost = false;
   const gh = fakeGithub();
@@ -185,7 +185,7 @@ function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.pa
     restore: async (args) => {
       restored.push(args);
       if (busyHost) throw overloaded();
-      if (args[0] === '--closed') {
+      if (args[0] === '--closed' || restoreFails) {
         const e = new Error('no match');
         e.exitCode = 3;
         throw e;
@@ -469,6 +469,35 @@ test('an idle session sleeps after keep; the next event resumes it and is delive
   assert.equal(s.sent[1].session, SID);
   assert.match(s.sent[1].text, /@alex mentioned you in a PR comment/);
   assert.deepEqual(s.gh.reactions, [`repos/${REPO}/issues/comments/300/reactions`]);
+});
+
+test('a session on another host that cannot be restored: two counted tries, then a new session on the bridge host takes over', async () => {
+  const s = setup({ restoreFails: true });
+  await s.bridge.tick();
+  s.sessions.push({ session_id: SID, handle: '%1', name: 'mine', status: 'idle' });
+  const pr = s.gh.pr(11);
+  const l = await s.bridge.link({ url: `${REPO}#11`, pane: '%1', host: 'peer' });
+  assert.equal(l.host, 'peer');
+  await s.tick();
+  assert.equal(s.sent.length, 1);
+  s.sessions.splice(0); // gone from its host
+  pr.comments.push({ id: 302, body: '@mak are you there?', at: s.at(), author: user('alex') });
+  s.gh.notify(11, 'mention');
+  await s.tick();
+  assert.deepEqual(s.restored, [[SID], ['--closed', SID]]);
+  assert.equal(s.spawned.length, 0, 'one failed try: no takeover yet');
+  s.advance(3 * 60_000);
+  await s.tick();
+  assert.equal(s.restored.length, 4);
+  assert.equal(s.spawned.length, 1, 'the second failed try: taken over');
+  const st = (await s.bridge.status()).links[0];
+  assert.equal(st.host, 'shed');
+  assert.equal(st.session, SID);
+  await s.tick();
+  assert.match(s.sent[1].text, /This session is connected/, 'the new session gets the intro first');
+  s.idle();
+  await s.tick();
+  assert.match(s.sent.at(-1).text, /are you there\?/);
 });
 
 test('a resume refused under heavy load waits — it never counts, no new session takes over — and resumes once the host recovers', async () => {
