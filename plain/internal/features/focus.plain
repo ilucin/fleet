@@ -1,0 +1,100 @@
+---
+description: "Focus mode: a toggle in the :WebUi: that runs the :User:'s own focus commands (`web.focus.*`) on the machine they sit at, the state that the toggle shows, and the focus route."
+key: focus
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :FocusSettings: is the :Config: key `web.focus` of one :Host:, read by its :WebServer: at start: `{ host, start, stop, status, minutes }`.
+  - `host`: the :Host: whose :WebServer: the toggle asks: the machine the :User: sits at, set the same on every machine.
+  - `start`, `stop`: the shell commands that turn focus on and off; `status`: an optional command that tells whether it is on.
+  - `minutes`: a focus session's default length.
+
+- :FocusCommand: is one of `start`, `stop` and `status`, run by a :WebServer: as `/bin/sh -c <command>` with `NO_COLOR=1` and a 30-second limit.
+
+- :FocusRecord: is the end time of the focus session a :WebServer: started itself, kept in memory only.
+
+- :FocusStatus: is the JSON a focus route answers: `{ host, active, remainingMs, endsAt, apps, stale }`.
+  - `active`: whether focus is on; `endsAt`: when it ends in epoch ms, `null` when off or unknown.
+  - `remainingMs`: `endsAt` minus now, at least 0; 0 when off or the end is unknown.
+  - `apps` is always `[]` and `stale` always `false`.
+
+- :FocusToggle: is the Focus mode control of the :WebUi:.
+
+***functional specs***
+
+> spec: §focus.config
+- :FocusSettings: are checked when the :WebServer: starts; a bad value stops it.
+  - Not an object: `config.web.focus must be an object { host, start, stop, status, minutes }`.
+  - `host` not a non-blank string: `config.web.focus.host must be a host name`.
+  - `start`, `stop` or `status` not a non-blank string: `config.web.focus.<key> must be a shell command`.
+  - `minutes` not a whole number from 1 to 600: `config.web.focus.minutes must be a whole number from 1 to 600`.
+  - `host` and the commands are trimmed; `minutes` defaults to 60.
+  - The `focus` feature switch off clears `host` and the commands (§feat.off-normalized).
+
+> spec: §focus.minutes-placeholder
+- Every `{minutes}` in `start` is replaced with the session's length in whole minutes before it runs; the rest of the command runs as written.
+
+> spec: §focus.status
+- A :WebServer: tells whether focus is on from `status` when it has one, else from its :FocusRecord:.
+  - `status` exiting 0 means on, any other exit code off.
+  - `status` printing a JSON object with a boolean `active` wins over the exit code; its `endsAt` (epoch ms), else now plus its `remainingMs`, is the end.
+  - Output that starts with `{` but is not such JSON leaves the exit code to decide.
+  - When `status` says on without an end, the end is the :FocusRecord:'s; when it says off, the :FocusRecord: is cleared.
+  - Without `status`, focus is on while the :FocusRecord: lies in the future.
+
+  ***acceptance tests***
+  - `status` exits 0 printing `{"active": true, "remainingMs": 60000}` at 10.00: the :FocusStatus: has `active: true` and `endsAt` 10.01. Printing `on` with exit 0 gives `active: true` and `endsAt: null`.
+
+> spec: §focus.start
+- Starting focus runs `start` only when focus is off, then records the end and answers the new :FocusStatus:.
+  - The length is the request's `minutes`, else :FocusSettings: `minutes`.
+  - The :FocusRecord: becomes now plus the length.
+  - When focus is already on, nothing runs and the current :FocusStatus: is answered.
+
+> spec: §focus.stop
+- Stopping focus runs `stop` only when focus is on, clears the :FocusRecord: and answers the new :FocusStatus:; when focus is already off, nothing runs.
+
+  ***acceptance tests***
+  - Without `status`, `start` `dnd on {minutes}` and `minutes` 30: a start runs `dnd on 30` and answers `active: true` with `endsAt` 30 minutes ahead; a second start runs nothing; 31 minutes later the status is off without any command; a stop then runs nothing.
+
+> spec: §focus.restart
+- A :WebServer: that restarts forgets its :FocusRecord:.
+  - Without `status`, focus then reads as off.
+  - With `status` saying on, it reads as on with `endsAt` `null`.
+
+> spec: §focus.route
+- `GET /api/hosts/:host/focus` answers that :Host:'s :FocusStatus:; `POST` with `{ on, minutes? }` starts (`on: true`) or stops focus there and answers the new one.
+  - It is answered on that :Host:, or proxied to it as the hosts module says, with a 45-second limit.
+  - `on` that is not a boolean answers 400 `on must be true or false`.
+  - `minutes` that is not a whole number from 1 to 600 answers 400 `minutes must be a whole number from 1 to 600`.
+  - Any other method answers 405.
+
+> spec: §focus.route-errors
+- The focus route answers a :FocusCommand: problem with an error, and changes no state.
+  - A :WebServer: without both `start` and `stop` answers 501 `focus mode has no start and stop commands on this host (web.focus.start, web.focus.stop)`.
+  - A missing `/bin/sh` answers 501 `/bin/sh not found on this host`.
+  - A command that exits non-zero answers 502 with its stderr, else `focus command failed (exit <code>): <command>`.
+  - A command that runs over 30 seconds answers 504 `focus command timed out: <command>`.
+
+> spec: §focus.settings-host
+- `GET /api/settings` carries `focus: { host }`, the :FocusSettings: `host` of the :WebServer: the :WebUi: loaded from, `null` when unset.
+
+> spec: §focus.toggle
+- The :FocusToggle: drives the focus of the `focus.host` that `GET /api/settings` names, and is hidden when that is `null`.
+  - It asks `GET /api/hosts/<focus host>/focus` at once and every 30 seconds.
+  - A 501 hides it; polling goes on, and the next answer that succeeds shows it again.
+  - A click sends `POST` with `on` the opposite of the last :FocusStatus: and no `minutes`, then shows the answer.
+  - It shows `Focus on` or `Focus off` after a change, and `Focus: <message>` after a failure.
+  - It is disabled while a change is in flight.
+
+  ***acceptance tests***
+  - `focus.host` is `laptop`, whose server is restarting: the toggle's poll gets 501 and it disappears; 30 seconds later the poll answers `active: false` and the toggle is back, off.
+
+> spec: §focus.toggle-places
+- The :FocusToggle: appears in three places, each showing the minutes left when on with a known end (rounded up, at least `1m`).
+  - The desktop top bar: a moon button, filled while on, with `42m` beside it; its tooltip says `Focus on — 42m left on <host> (click to stop)`, `Focus on on <host> (click to stop)`, or `Focus mode on <host>: runs your focus command there`.
+  - The phone's ⋯ menu: `Focus mode`, or `Focus on · 42m` while on.
+  - The command palette: `Stop focus mode (42m left)` while on with a known end, else `Start focus mode`, which still stops focus that is on.
