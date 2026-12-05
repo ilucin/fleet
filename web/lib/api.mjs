@@ -2873,10 +2873,11 @@ export function createApi({
     const userPrompt = check.prompt.trim();
     // Without a task of its own it only learns the PR and waits for yours.
     const prompt = userPrompt ? `${worktree.contextLine} ${userPrompt}` : prWaitPrompt(worktree.url || prUrl(ref), worktree.path);
-    const dir = prSessionDir(worktree.path);
     const nameGiven = check.nameGiven !== false || !config.autoName?.enabled;
     let result;
     try {
+      // The same allow-list as every other spawn: a worktree outside the spawn dirs is refused.
+      const dir = await resolveAllowedDir(prSessionDir(worktree.path), spawnRoots(config));
       result = await spawner.spawn({ name: check.name, dir, prompt, nameGiven, model: check.model, harness: check.harness, ghIdentity: check.ghIdentity, force: body?.ignoreLoad === true, ...spawnUsageOpts(body) });
     } catch (err) {
       if (err?.status) throw statusHttpError(err);

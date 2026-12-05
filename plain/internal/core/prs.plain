@@ -261,6 +261,7 @@ exported_concepts:
   - A `spawn: false` :Host: answers 403 first; the other fields are checked as for `POST /api/hosts/:host/spawn` (400) before the checkout.
   - A checkout answer without an absolute `path` or a `contextLine` answers 502 `fleet pr checkout returned no worktree path — update fleet on this host`.
   - The session starts in the deepest :SpawnDir: (hidden ones included) that holds the worktree and is not the worktree itself, else in the worktree.
+  - That directory must pass the allow-list of §spawn.web-allow-list (with its 400 answers), so a worktree outside every :SpawnDir: starts nothing.
   - Its first prompt is `contextLine` and the trimmed `prompt`; without a prompt it is `Working on PR <url> in worktree <path>. Check it out and wait for further instructions.`
 
   ***acceptance tests***
