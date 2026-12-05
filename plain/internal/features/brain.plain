@@ -1,0 +1,206 @@
+---
+description: "The Brain: one folder of markdown notes on a :Host: (`web.brain`), browsed and searched in the :WebUi:'s Brain explorer, also through a :Peer:, and offered as `brain:` references by the composer's autocomplete."
+key: brain
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :BrainSettings: is the :Config: key `web.brain` of one :Host:, read by its :WebServer: at start: `{ root, name, searchCmd, exclude }`. `web.notes` is its old name.
+
+- :BrainRoot: is the folder of notes a :WebServer: serves, from :BrainSettings: `root`; a :Host: without one has no Brain.
+
+- :NotePath: is how a note is named in every request and answer: a path relative to the :BrainRoot:, with `/` between segments.
+
+- :NoteEntry: is one file the explorer lists: `{ path, kind, size, mtime, title?, encrypted? }`.
+  - `path`: its :NotePath:; `mtime`: epoch ms.
+  - `kind`: `markdown` (`.md`, `.markdown`, `.mdx`, `.mdown`, `.mkd`), `image` (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.svg`, `.bmp`, `.ico`) or `text`.
+  - `text` extensions: `.txt .json .jsonl .yaml .yml .toml .csv .tsv .sh .bash .zsh .fish .js .mjs .ts .py .rb .sql .ini .conf .xml .html .css .lua .rs .go`.
+  - `title` and `encrypted` are set for a markdown file only.
+
+- :NoteTitle: is the title of a markdown note: its frontmatter `title`, else its first `# ` heading without `*`, `_` and backticks, else its file name without the extension.
+
+- :AgeBlock: is a block of text from `-----BEGIN AGE ENCRYPTED FILE-----` to `-----END AGE ENCRYPTED FILE-----`, or to the end of the file when the end line is missing.
+
+- :NoteQuery: is a search text cut into terms: words and `"quoted phrases"`, lowercased, duplicates dropped; a term `#<tag>` (letters, digits, `_`, `/`, `-`) is a tag term.
+
+- :BrainExplorer: is the :WebUi: screen at `#/brain[/<host>[/<note path>]]` that browses, searches and reads the :BrainRoot: of any :Host: that has one.
+
+***functional specs***
+
+> spec: §brain.config
+- :BrainSettings: are read from `web.brain`, or from `web.notes` when `web.brain` is absent or `null`.
+  - Without a `root` there, the :BrainRoot: is `brain_root:` of `~/.brainrc` when that line names an absolute or `~/` path (quotes removed) and the folder exists.
+  - `root` is trimmed and `~` expanded; it must be absolute or start with `~`.
+  - `name` defaults to `Brain`.
+  - `searchCmd` is an argv array, or a string split on spaces; its first word is `~` expanded.
+  - `exclude` entries are trimmed and lose leading and trailing `/`.
+  - The `brain` feature switch off means no :BrainRoot: (§feat.off-normalized).
+
+  ***acceptance tests***
+  - With no `web.brain`, `web.notes` `{ "name": "Notes" }` and `~/.brainrc` holding `brain_root: ~/brain` (an existing folder), the :WebServer: serves `$HOME/brain` named `Notes`; with that folder missing, it has no Brain.
+
+> spec: §brain.config-errors
+- Bad :BrainSettings: stop the :WebServer: at start; `<key>` is `brain` or `notes`, whichever was read.
+  - Not an object: `config.web.<key> must be an object { root, name, searchCmd, exclude }`.
+  - `root` not a non-blank string: `config.web.<key>.root must be a non-empty string`.
+  - `root` relative: `config.web.<key>.root must be absolute or start with ~: <root>`.
+  - `name` not a non-blank string: `config.web.<key>.name must be a non-empty string`.
+  - `searchCmd` empty or holding a non-string: `config.web.<key>.searchCmd must be an argv array of strings, e.g. ["rg", "-n", "-i", "-F", "{query}"]`.
+  - `exclude` not an array of non-blank strings: `config.web.<key>.exclude must be an array of names or root-relative paths`.
+
+> spec: §brain.advertised
+- A :Host: with a :BrainRoot: says so to the :WebUi:.
+  - Its entry in `GET /api/fleet` carries `notes: { name }`; without one there is no `notes`.
+  - `GET /api/settings` carries `notes: { enabled: true, name }`, else `notes: { enabled: false }`.
+
+> spec: §brain.routes
+- `GET /api/hosts/:host/notes/tree|search|file|raw` serve a :Host:'s :BrainRoot:, answered on that :Host: or proxied to it as the hosts module says; `raw` is streamed through.
+  - Any other method answers 405.
+  - Every JSON answer starts with `host`, the :Host: that answered.
+  - A :Host: without a :BrainRoot: answers 501 `notes are not configured on this host (web.notes.root)`.
+  - A :BrainRoot: that does not exist answers 503 `notes root is missing: <root, ~ for $HOME>`.
+
+> spec: §brain.tree
+- `notes/tree` answers `{ host, name, root, rootAbs, searchEngine, files, truncated, scannedAt, editorUrl }`.
+  - `root`: the :BrainRoot: with `$HOME` written `~`; `rootAbs`: the absolute path.
+  - `searchEngine`: `command` with a `searchCmd`, else `builtin`.
+  - `files`: :NoteEntry: items, each folder's entries in name order, depth first, at most 5000 and 16 folder levels deep.
+  - `truncated`: `true` when the list stopped at 5000.
+  - `scannedAt`: when the list was made, epoch ms; a list is reused for 3 seconds.
+  - `editorUrl`: the editor link of `rootAbs`, built by the :WebServer: that received the request.
+
+> spec: §brain.hidden
+- The explorer never lists, serves or searches these, under the :BrainRoot:.
+  - Any file or folder whose name starts with `.`.
+  - `node_modules` and `__pycache__`.
+  - An `exclude` entry: a name that matches any segment, or a :NotePath:.
+  - A path the root's `.gitignore` ignores, by its simple patterns: `name`, `name/` (folders only), `/anchored`, `*`, `?` and `**`.
+  - A `.gitignore` line with `!`, `[`, `]` or `\` is skipped.
+  - A file whose extension is not a :NoteEntry: kind.
+
+> spec: §brain.symlinks
+- A symlinked folder under the :BrainRoot: is never followed.
+  - A symlinked file is listed when its real path is inside the :BrainRoot:'s real path, and skipped otherwise.
+
+> spec: §brain.path-rules
+- A requested :NotePath: is served only when it is plain and listed.
+  - Surrounding spaces and a leading `./` are dropped.
+  - Empty, over 1024 characters, starting with `/`, holding a NUL or `\`, or with a `..` segment or a segment starting with `.`: 400 `bad path`.
+  - Not in the current list (after one fresh scan): 404 `not found: <path>`.
+  - A real path outside the :BrainRoot:'s real path: 403 `outside the notes root`.
+  - A secret store under `$HOME` (§access.sandbox-secrets): 403 `not served (secrets)`.
+
+  ***acceptance tests***
+  - With `exclude` `["drafts"]`: `notes/file?path=../x.md` answers 400, `?path=.obsidian/a.md` 400, `?path=drafts/a.md` 404, `?path=link.md` (a symlink to `/etc/hosts`) 404, and `?path=daily/today.md` the note.
+
+> spec: §brain.age
+- Every :AgeBlock: is replaced by `[encrypted]` in every answer, and its text is never searched.
+  - A note that had one is marked `encrypted: true`.
+
+> spec: §brain.file
+- `notes/file?path=<note path>` answers one markdown or text note: `{ host, path, abs, kind, size, mtime, title, encrypted, meta, body, bodyLine, text, editorUrl }`.
+  - `abs`: the :BrainRoot: joined with the :NotePath:; `editorUrl`: its editor link, built by the :WebServer: that received the request.
+  - `title`: the :NoteTitle: of a markdown note, the file name of a text note.
+  - `text`: the whole file after §brain.age.
+  - A markdown note's frontmatter (between `---` lines at the top) is split off: `meta` holds `[key, value]` pairs, `body` the rest, `bodyLine` the body's first line number.
+  - A text note has `meta` `[]` and `body` equal to `text`.
+  - An image answers 400 `an image — use notes/raw`.
+  - A note over 2 MB (2097152 bytes) answers 413 `too large to preview (<size> bytes, max 2097152)`.
+
+> spec: §brain.frontmatter
+- `meta` reads frontmatter lines as `key: value`, `key: [a, b]` and `key:` followed by `- item` lines.
+  - A list value is an array; matching quotes around a value are removed; an empty list is left out.
+  - Its `tags` or `tag` entries are a note's tags, lowercased and without `#`.
+
+  ***acceptance tests***
+  - A note `---\ntitle: "Plan"\ntags: [Work, #q3]\n---\n# Heading\nText` answers `title` `Plan`, `meta` `[["title", "Plan"], ["tags", ["Work", "#q3"]]]`, `body` `# Heading\nText`, `bodyLine` 5, and has the tags `work` and `q3`.
+
+> spec: §brain.raw
+- `notes/raw?path=<note path>` streams an image with its content type, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'`.
+  - Any other kind answers 400 `only images are served raw`.
+
+> spec: §brain.search
+- `notes/search?q=<query>&limit=<n>` answers `{ host, q, engine, fallback?, results, total, ms }`.
+  - `q` is trimmed and cut at 200 characters; it makes a :NoteQuery: of at most 8 terms.
+  - `limit` defaults to 50 and is clamped to 1–200.
+  - Each result: `{ path, kind, title, mtime, score, matches: [{ line, text, ranges }], more }`; `ranges` are `[start, end)` character offsets of the terms in `text`.
+  - A query without terms answers `engine` `builtin`, no results, `total` 0.
+
+> spec: §brain.search-builtin
+- Without a `searchCmd`, the :WebServer: searches the listed markdown and text notes of up to 2 MB.
+  - A note matches when every term is in its :NotePath:, :NoteTitle: or text; a tag term also matches its tags.
+  - Each term adds 12 for a tag, 8 for the title, 6 for the file name (else 3 for the path), and 0.5 per text occurrence up to 20.
+  - Each matching heading line adds 2, for up to 3 headings.
+  - Results come by score, highest first, then newest `mtime`; `total` counts every match before `limit`.
+  - A result shows its first 3 matching lines and counts the rest in `more`.
+  - A line over 180 characters is cut to 180 around its first match, with `…` on each cut side.
+
+  ***acceptance tests***
+  - Notes `ideas.md` (`# Ideas`, then `ideas for q3`) and `log.md` (the word `ideas` once): the query `ideas` ranks `ideas.md` first, on its title, file name and heading; the query `ideas "q3"` returns only `ideas.md`.
+
+> spec: §brain.search-command
+- With a `searchCmd`, the :WebServer: runs it in the :BrainRoot: with a 10-second limit.
+  - An argument `{args}` becomes one argument per word of `q`; `{query}` inside any argument is replaced with `q`; without either, `q` is appended.
+  - Its output is read as `grep -n` lines (path, line number and text, joined by colons), or as a path line followed by indented match lines.
+  - A path is relative to the :BrainRoot: or absolute inside it; one that is not a listed :NoteEntry: is dropped.
+  - A match in an encrypted note that looks like age armour is dropped.
+  - Results keep the command's order, `score` 0, up to `limit`; `total` is their count.
+  - Exit code 1 with no output means no results.
+  - Any other failure answers the built-in search with `fallback` `search command failed: <first line of the error, at most 200 characters>`.
+
+  ***acceptance tests***
+  - `searchCmd` `rg -n -i -F {query}` and `q` `release plan` run `rg -n -i -F "release plan"` in the :BrainRoot:; its output line for `.git/x.md` is dropped, and its line for `work/plan.md`, line 12, `the release plan`, gives one result with line 12.
+
+> spec: §brain.explorer-entry
+- The :WebUi: offers the :BrainExplorer: (Brain, in the module navigation) while at least one :Host: of `GET /api/fleet` carries `notes`.
+  - `#/notes…`, the old route, opens the :BrainExplorer: too.
+  - The :Host: shown is the URL's, else the one last opened (kept in the browser as `fleet.notesHost`), else the first.
+  - With more than one such :Host:, a host picker switches between them.
+  - Without any, it shows `No notes configured` and how to set `web.brain.root`.
+
+> spec: §brain.explorer-browse
+- The :BrainExplorer: shows the folder tree of the :Host:'s :BrainRoot: and its most recently modified markdown notes.
+  - The tree is fetched again every 30 seconds while shown.
+  - Recent: the 12 newest markdown notes; the phone shows 5.
+  - Open folders are kept per :Host: in the browser; opening a note opens its folders.
+  - A 501 shows `No brain configured on <host>`.
+  - When `truncated`, it says `Only the first <n> files are listed.`.
+
+> spec: §brain.explorer-search
+- Typing in the search field searches the :Host:'s :BrainRoot: 180 ms after the last key, with `limit` 60, and lists the results with their matches marked.
+  - Enter opens the first result; Esc clears the field.
+  - The query is kept when the :User: opens a note and comes back.
+
+> spec: §brain.note-view
+- Opening a note shows its title, :Host:, :NotePath: and modification time, then its frontmatter as a key–value grid and its rendered body.
+  - Source switches a markdown note to its text with line numbers, and Rendered back.
+  - An encrypted note shows `Encrypted content is not shown here.`.
+  - The terms of the active search are marked; a note opened from a result scrolls to the first mark.
+  - Copy path copies `abs`; Open in VS Code (or Cursor) follows `editorUrl` when there is one.
+  - Send to session lists the :Session: items on the same :Host: and opens the picked one with `abs` in its composer, unsent.
+  - A :NotePath: that is not listed shows `<path> is not in <name> (moved, excluded or hidden).`.
+
+> spec: §brain.note-links
+- In a rendered note, `[[wiki]]` links and relative links to another note open that note in the :BrainExplorer:; images load through `notes/raw`.
+  - A relative link resolves against the note's folder; one starting with `/` against the :BrainRoot:.
+  - A wiki link tries the :BrainRoot: first, then the note's folder.
+  - The extension may be left out, and the match ignores case without it.
+  - A wiki link without `/` that matched nothing picks a note with that file name: the one sharing the most folders with the current note, then the shortest path.
+  - A link to no listed note shows `No note at <link>`.
+
+  ***acceptance tests***
+  - In `projects/fleet/plan.md`, with notes `projects/todo.md` and `archive/todo.md` and no `todo.md` at the root or beside it, `[[todo]]` opens `projects/todo.md`; `[spec](../shared/spec.md)` opens `projects/shared/spec.md`.
+
+> spec: §brain.complete
+- The composer's `brain` completions (the chat module's complete route) list the markdown notes under the :BrainRoot: of the :Session:'s :Host:: `{ available, notes: [{ ref, path, title? }], truncated }`.
+  - `path`: the :NotePath: of each `.md` file, walked 12 folder levels deep, sorted bytewise.
+  - The walk skips names starting with `.` and the folders `node_modules`, `__pycache__`, `target`, `dist`, `build` and `vendor`.
+  - It lists at most 5000; `truncated` is `true` when it reached 5000.
+  - `ref`: the file name without `.md`; when two notes share it, the :NotePath: without `.md`.
+  - `title`: the frontmatter `title`, else the first `# ` heading, cut at 240 characters; absent without either.
+  - Without a :BrainRoot:, or when the folder is missing, it answers `available: false` and no notes.
+
+  ***acceptance tests***
+  - A :BrainRoot: with `inbox.md` (`# Inbox`), `work/todo.md` and `home/todo.md` answers refs `home/todo`, `inbox` (title `Inbox`) and `work/todo`; typing `brain:inb` in the composer and pressing Tab inserts `brain:inbox `.
