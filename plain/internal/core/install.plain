@@ -1,0 +1,113 @@
+---
+description: "Putting Fleet on a machine and keeping it current, beyond `fleet init`, `fleet install` and `fleet web …`: the Claude Code skill (`fleet skill`), `scripts/deploy.sh` and its \"web server up\" line, the web server's dev script, the feature guide built from demo data (`scripts/guide/`), and the copy of the architecture viewer (`scripts/sync-arch-viewer.sh`)."
+key: install
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :FleetSkill: is the Claude Code skill `crates/fleet/SKILL.md`, embedded in the :FleetCli: when it is built, that tells an agent session how to see and steer the fleet with `fleet`.
+  - Its frontmatter names it `fleet` and says when to use it.
+
+- :SkillFile: is where the :FleetSkill: is installed: `~/.claude/skills/fleet/SKILL.md`.
+
+- :DeployScript: is `scripts/deploy.sh`: it deploys the `main` branch on the machine it runs on, from that machine's own checkout of the repo.
+
+- :FeatureGuide: is one HTML page that tours what Fleet does, with a screenshot of each screen, built by `scripts/guide/build.sh` into `scripts/guide/out/` (not committed).
+
+- :DemoApi: is `scripts/guide/mock.mjs`: a stand-in :WebServer: with invented data that the :FeatureGuide:'s screenshots are taken against.
+
+- :ArchViewerCopy: is the folder `web/arch-viewer`: a copy of the architecture viewer, made from the repo where the viewer is developed (its folder `app/viewer/`), with the commit it came from in `web/arch-viewer/SOURCE`.
+
+***functional specs***
+
+> spec: §install.skill-show
+- `fleet skill show` prints the :FleetSkill: as built into this binary.
+
+> spec: §install.skill-install
+- `fleet skill install [--force]` writes the :FleetSkill: to the :SkillFile:, creating its directory, and prints `Installed: <path>`.
+  - A :SkillFile: with the same content is left alone and prints `Already up to date: <path>`.
+  - A :SkillFile: with other content fails with `<path> already exists (use --force to overwrite)`, unless `--force`.
+
+  ***acceptance tests***
+  - After an upgrade of the :FleetCli:, `fleet skill install` fails naming `--force`; `fleet skill install --force` prints `Installed: ~/.claude/skills/fleet/SKILL.md` with the home directory written out, and `fleet skill show` then matches the file.
+
+> spec: §install.deploy-guards
+- The :DeployScript: refuses to deploy, with exit 1 and nothing changed:
+  - From a checkout with uncommitted changes to tracked files: `deploy: uncommitted changes in <repo> — refusing (commit, stash or deploy from a clean checkout)`.
+  - From a checkout not on `main`: `deploy: <repo> is on '<branch>', not main`.
+
+> spec: §install.deploy-steps
+- The :DeployScript: runs these steps in order and stops at the first that fails, each announced as a `deploy: <step>` line:
+  - `git pull --ff-only`, then `at <commit one-liner>`.
+  - `cargo build --release --locked -p fleet`.
+  - It copies the binary to `~/.local/bin/.fleet.new` and renames it over `~/.local/bin/fleet`, then prints `installed <fleet --version>`.
+  - `fleet web build --dir <repo>/web --install`.
+  - It puts `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` and `/usr/local/bin` in front of `PATH` first.
+
+> spec: §install.deploy-sign
+- On macOS, when the keychain holds a code-signing identity named `$FLEET_CODESIGN_IDENTITY` (default `local-codesign`), the :DeployScript: signs the new binary with it under the identifier `dev.fleet.cli`.
+  - A signature that fails prints `could not sign as <identity> (keychain locked?), installing it ad-hoc signed` and the deploy goes on.
+  - Success prints `signed as <identity>`.
+
+> spec: §install.deploy-skill
+- When a :SkillFile: exists and differs from the new binary's `fleet skill show`, the :DeployScript: runs `fleet --local skill install --force` and prints `refreshed the fleet skill`.
+  - A machine without a :SkillFile: is left without one.
+
+> spec: §install.deploy-restart
+- The :DeployScript: restarts the :WebServer: through the first of these that exists:
+  - The launchd agent `fleet.web`: `launchctl kickstart -k gui/<uid>/fleet.web`.
+  - The enabled systemd user unit `fleet-web`: `systemctl --user restart fleet-web`.
+  - A tmux session `fleet-web`: its pane is respawned running `fleet web serve --dir <repo>/web` in a loop that restarts it 2 seconds after it exits.
+  - None: it prints `no fleet.web launchd agent, fleet-web systemd user unit or fleet-web tmux session — restart the web server yourself` and exits 0.
+
+> spec: §install.deploy-ready
+- After the restart, the :DeployScript: asks `http://127.0.0.1:<port>/api/health` once a second, `<port>` being `fleet config get web.port` or `7777`.
+  - An answer prints `deploy: web server up on :<port>` and the script exits 0; this line is the sign that a deploy is live.
+  - No answer within 30 tries fails with `deploy: the web server did not answer on :<port> within 30s`, exit 1.
+
+  ***acceptance tests***
+  - On a host whose clean `main` checkout is one commit behind and runs the `fleet.web` agent, `ssh workstation '~/Code/project/scripts/deploy.sh'` pulls, builds, installs, restarts the agent and ends with `deploy: web server up on :7777`.
+
+> spec: §install.dev-server
+- `web/bin/dev.sh [port]` (also `npm run dev` in `web/`) runs the :WebServer: in the foreground on `[port]`, else `$FLEET_WEB_PORT`, else 7799, bound to `$FLEET_WEB_BIND`, else `127.0.0.1`.
+  - It prints the :Config: path and the port, then the URL.
+  - `npm start` in `web/` runs `node server.mjs`; `npm test` runs `node --test tests/`.
+
+> spec: §install.guide-build
+- `scripts/guide/build.sh [shot…]` builds the :FeatureGuide::
+  - It builds the :WebUi: (`npm ci` only when `web/ui/node_modules` is missing), starts the :DemoApi: on `$GUIDE_PORT` (default 7799) and takes the screenshots.
+  - It converts them to WebP into `out/img/`: names starting `m-` 640 pixels wide, the rest 1600.
+  - It writes `out/fleet-guide.html` from `scripts/guide/guide.html`, with its `SETUP_URL` placeholder (in double braces) replaced by `$FLEET_GUIDE_SETUP_URL`, else the repo's `docs/setup.md` on GitHub.
+  - Shot names given as arguments take only those shots; the other images in `out/img/` stay.
+  - A missing `node`, `magick`, `tmux` or `cargo` fails with `guide: <bin> not found`.
+  - A page that names an image that was not taken fails with `guide: missing img/<name>.webp`, exit 1.
+  - On exit it stops the :DemoApi:, removes its tmux session and any Chrome it started, and deletes its temporary directory.
+
+> spec: §install.guide-demo-api
+- The :DemoApi: serves the built :WebUi: and answers the :HttpApi: routes the :WebUi: calls with invented data only: company `Acme`, user `demo`, hosts `laptop`, `workstation` and `devbox`.
+  - A write answers `{ ok: true }` and changes nothing.
+  - A route it does not know answers 404 `{"error":"not found"}`.
+  - `/demo/fixture.json` answers the same fleet as `fleet list --json` rows.
+
+> spec: §install.guide-shots
+- `scripts/guide/shoot.mjs` takes each screenshot of its list in a headless Chrome driven over the DevTools protocol (`$CHROME`, else Google Chrome).
+  - Desktop shots (`d-…`) are 1440×900 at 2× scale; mobile shots (`m-…`) are 390×844 at 3× with touch and an iPhone user agent.
+  - Chrome runs with `--use-mock-keychain` and `--password-store=basic` and a throwaway profile, and is closed at the end.
+  - A shot that fails prints `FAIL <name> <error>`, the other shots are still taken, and the run exits 1.
+
+> spec: §install.guide-tui
+- The `tui` shot runs `fleet watch` in a throwaway tmux session `fleet-test-guide` of 132×34, with `FLEET_FIXTURE` set to the :DemoApi:'s fixture, so it drives nothing.
+  - After 3 seconds the pane is captured with its colours, turned into HTML and shot cropped to the drawing.
+
+> spec: §install.arch-viewer-sync
+- `scripts/sync-arch-viewer.sh <checkout | viewer folder>` copies `index.mjs`, `layout.js`, `template.html`, `README.md` and `package.json` of the viewer into the :ArchViewerCopy:.
+  - A checkout argument means its `app/viewer/` folder.
+  - It refuses a source that lacks one of those files (`sync-arch-viewer: <src> has no <file>`) or has uncommitted changes in the viewer folder, exit 1.
+  - It writes `SOURCE` with the repo's URL, the folder's path, the last commit that touched the folder and its date.
+  - It prints `sync-arch-viewer: web/arch-viewer at <12-char commit> (<date>) from <path>` and the changed files.
+  - Without exactly one argument it prints its usage and exits 2.
+
+> spec: §install.arch-viewer-copy
+- The files of the :ArchViewerCopy: change only through `scripts/sync-arch-viewer.sh`; a change to the viewer is made at its source first.

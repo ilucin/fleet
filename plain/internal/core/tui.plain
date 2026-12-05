@@ -61,7 +61,7 @@ requires:
 
 > spec: §tui.row-narrow
 - A three-line :RowItem: (`narrow`) shows:
-  - Line 1: the prefix, the :DisplayTitle:, and on the right the status word and the age; the title keeps at least 14 columns before cells are dropped.
+  - Line 1: the prefix, the :DisplayTitle:, and on the right the context cell (only when some row has a context), the status word and the age; the title keeps at least 14 columns before cells are dropped.
   - Line 2: the terminal label, and on the right the location (§tui.location).
   - Line 3: the first prompt across the whole width.
   - Under 40 columns of :InnerWidth:, the status word moves from line 1 to the right of line 2, in place of the location.
