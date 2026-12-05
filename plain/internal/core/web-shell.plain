@@ -1,0 +1,381 @@
+---
+description: "The web UI's shell and navigation: hash routes, the phone and desktop layouts, the session list with its search, filters and rows, the desktop top bar, host rail, board flyout, command palette and keyboard shortcuts, the scratchpad, Settings with its General and Status sections, what each browser keeps, and the polling of `/api/fleet`."
+key: shell
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :HashRoute: is the part of the :WebUi:'s URL after `#`, such as `/s/<host>/<session id>`; it alone names the open screen, so no server-side fallback is needed.
+
+- :ModKey: is the modifier of every :WebUi: shortcut: ⌘ on an Apple platform (`Mac`, `iPhone`, `iPad`, `iPod` in the platform or user agent), Ctrl elsewhere.
+
+- :DesktopApp: is Fleet.app, the desktop window around the :WebUi:; it marks the page with `data-shell="desktop"` on `<html>`.
+
+- :DesktopLayout: is the :WebUi: in a viewport at least 1024 px wide: a top bar, then the session list or the Board on the left and a pane for the open screen.
+
+- :PhoneLayout: is the :WebUi: in a viewport under 1024 px wide: one full screen per :HashRoute:.
+
+- :ViewerPrefs: is what one browser keeps in its localStorage under `fleet.*` keys: its choices and its last fleet list; other browsers and the :WebServer: never see them.
+
+- :FleetPoll: is the one loop of the :WebUi: that reads `GET /api/fleet`; every view of sessions and hosts reads its last answer.
+
+- :SessionList: is the list of live :Session: items the :WebUi: shows: the list screen on a phone, the sidebar on a desktop.
+  - It has a search field, a kind toggle, a status filter and a :HostSelection:.
+
+- :HostSelection: is which hosts the session views show, kept in :ViewerPrefs: as `fleet.hostFilter`.
+  - `mine`, `shared` or `all` (a scope), or `h:<name>,<name>` (named hosts).
+
+- :ModuleNav: is the one ordered list of the :WebUi:'s modules, the screens and panels beside the :SessionList:; every menu of modules reads it.
+
+- :CommandPalette: is the desktop dialog that jumps to any :Session: or runs an action, opened with :ModKey:+K.
+
+- :ShortcutsDialog: is the desktop dialog titled `Keyboard shortcuts` that lists every shortcut by area.
+
+- :HostRail: is the row of host chips in the desktop top bar; it is also the :HostSelection: control there.
+
+- :Scratchpad: is one plain-text buffer per browser for copy, tweak and copy again, kept in :ViewerPrefs: as `fleet.scratchpad`.
+
+- :ListCursor: is the desktop keyboard cursor on the :SessionList: or the Board: one :Session:, keyed `<host>/<session id>`.
+
+***functional specs***
+
+> spec: §shell.hash-routes
+- The :WebUi: routes on the :HashRoute:, the same in both layouts, so a link opens the same screen on a phone and a desktop.
+  - `#/` is the :SessionList:; `#/s/<host>/<session id>` is that :Session:'s screen.
+  - `#/settings[/<section>]` is Settings (§shell.settings-sections).
+  - `#/usage`, `#/connections`, `#/inbox`, `#/bots`, `#/operator`, `#/prs…`, `#/tasks…`, `#/memos[/<id>]`, `#/brain…`, `#/arch[/<host>/<id>]` belong to their modules.
+  - `#/review/<host>/<id>[/root/<root>]`, `#/review/pr/<host>/<owner>/<repo>/<n>[/from/<host>/<id>]` and `#/code/<host>/<id>[/root/<root>]` belong to their modules too.
+  - The PWA starts at `/#/`.
+
+> spec: §shell.route-aliases
+- Old route names still open their screens: `#/jobs` opens the Bots screen and `#/notes…` the Brain explorer, as `#/bots` and `#/brain…` do.
+
+> spec: §shell.unknown-route
+- Any other :HashRoute: is replaced by `#/`, without a new history entry.
+
+  ***acceptance tests***
+  - Opening `/#/nowhere` shows the :SessionList: at `/#/`, and Back leaves the app instead of returning to `#/nowhere`.
+
+> spec: §shell.layout
+- The :WebUi: is in the :DesktopLayout: while the viewport is at least 1024 px wide, else in the :PhoneLayout:.
+  - Crossing the width swaps the layout at once and keeps the :HashRoute:, so an open :Session: stays open.
+
+> spec: §shell.desktop-pane
+- In the :DesktopLayout:, `#/s/…`, Settings, Usage, Connections, Bots, Inbox, Operator, Memos, PRs, Tasks and the Brain open in the pane beside the :SessionList:.
+  - `#/` leaves the pane empty (§shell.empty-pane).
+  - The diff reviewer (`#/review/…`), the code view (`#/code/…`) and an architecture map (`#/arch…`) take the whole window, without the top bar.
+
+> spec: §shell.new-window
+- A ⌘-click, Ctrl-click or middle click on anything that navigates opens its :HashRoute: in a new window: a browser tab, or a new window of the :DesktopApp:.
+  - It applies to links and to buttons whose click navigates; only the first navigation in the same task takes the click.
+
+> spec: §shell.pwa
+- The :WebUi: installs as a PWA: name `Fleet — Claude sessions`, short name `Fleet`, `start_url` `/#/`, scope `/`, `standalone`, portrait.
+  - Icons: `icon-192.png`, `icon-512.png` (also maskable), `apple-touch-icon.png` (180 px) and `favicon.svg`.
+  - It registers no service worker: every screen needs the :WebServer:.
+
+> spec: §shell.viewport
+- On a phone the :WebUi: follows the visible viewport, so a bottom composer or drawer stays above the software keyboard.
+  - On a touch screen (coarse pointer) pinch zoom is blocked; a desktop keeps its zoom.
+  - A file dropped outside a drop zone never navigates the page away.
+
+> spec: §shell.toasts
+- Toasts show bottom right in the :DesktopLayout: and top centre in the :PhoneLayout:.
+
+> spec: §shell.api-errors
+- A failed :HttpApi: call from the :WebUi: reports the `error` of its body, else `HTTP <status>`; no answer at all reports `network unreachable`.
+  - A 401 carrying `x-fleet-auth: login` sends the page to `/login`.
+
+> spec: §shell.fleet-poll
+- The :FleetPoll: asks `GET /api/fleet` every 5 s; a request starts only after the previous one settles.
+  - The first request always runs; after it, a hidden page asks nothing.
+  - The page becoming visible again (`visibilitychange`, `pageshow`) asks at once.
+  - Refresh (after a spawn, a close, a rename, `Refresh now`) cancels a request in flight and asks at once, also in a hidden page.
+  - A failed request keeps the last answer on screen.
+
+> spec: §shell.fleet-cache
+- Each `GET /api/fleet` answer is kept in :ViewerPrefs: as `fleet.snapshot` with its `snapshotAt`, so a reload paints the last list before the first answer.
+  - A kept answer older than 6 hours is not used.
+
+> spec: §shell.closed-hidden
+- A :Session: closed from the :WebUi: leaves every view at once and stays out of `GET /api/fleet` answers for 20 s.
+
+> spec: §shell.settings-load
+- The :WebUi: reads `GET /api/settings` once at start and runs with defaults until, or unless, it answers.
+  - The defaults: no features active, quick replies `Continue`, `Yes`, `No`, `1`, `2`.
+  - Against a server that sends no `features`, the Inbox and VS Code links are offered, and the Operator and Memos follow that server's own `enabled`.
+
+> spec: §shell.freshness
+- The :SessionList:'s freshness reads `loading…` before the first answer, `offline — retrying` after a failed request, `refreshing…` while one runs, else `updated <age> ago`.
+  - Ages read `<n>s`, `<n>m`, `<n>h` under 48 hours, else `<n>d`.
+
+> spec: §shell.prefs
+- :ViewerPrefs: written by the shell: `fleet.theme`, `fleet.palette`, `fleet.chatFont`, `fleet.chatHideNotes`, `fleet.sendDelay`, `fleet.view`, `fleet.filter`, `fleet.hostFilter`.
+  - Also `fleet.sidebarWidth`, `fleet.flyoutWidth`, `fleet.snapshot`, `fleet.scratchpad` and `fleet.scratchpad.rect`.
+  - A missing or unknown stored value counts as the default.
+  - Blocked or full storage never breaks the :WebUi:: the choice holds until the page reloads.
+
+> spec: §shell.text-size
+- The text size (`fleet.chatFont`: `13` Small, `15` Default, `17` Large) scales the whole :WebUi:.
+  - Small sets the root font size to `86.667%` and Large to `113.333%`; Default sets none.
+  - It applies before the first paint.
+
+> spec: §shell.theme-mode
+- The mode is `system`, `dark` or `light`; `fleet.theme` holds `dark` or `light`, and `system` removes it.
+  - `system` is light only while the OS prefers light, else dark.
+  - It applies before the first paint, and the browser's theme colour is the palette's page background in that mode.
+
+> spec: §shell.palette
+- The palettes are `suite` (Suite), `graphite` (Graphite), `earth` (Earth) and `dusk` (Dusk); every one has a light and a dark mode.
+  - Picking the server's default palette (§api.theme) removes `fleet.palette`, so that browser follows the :Config: again; another pick is stored.
+  - Page backgrounds, dark then light: Suite `#17181a` / `#fbfbfa`, Graphite `#0b0c0e` / `#ffffff`, Earth `#1a1512` / `#f7f2ea`, Dusk `#121119` / `#faf9fc`.
+
+> spec: §shell.list-order
+- The :SessionList: shows every :Host:'s :Session: items in one list, most recent prompt first (`prompted_at`, else `updated_at`).
+  - A :Session: back from a snooze comes first; snoozed ones are left out (lifecycle module).
+  - Voice operator sessions are never listed.
+  - Members of one session stack are kept together (stacks module).
+
+> spec: §shell.list-hold
+- In the :DesktopLayout:, the :SessionList: keeps its order while the mouse is over it; the new order lands when the mouse leaves.
+  - :Session: items new meanwhile go on top.
+
+> spec: §shell.search
+- The search keeps the :Session: items whose display title, name, generated title, first prompt, cwd, tmux session or host contains the text, ignoring case.
+  - Its placeholder is `Search name, title, cwd…` on a phone and `Search` on a desktop; an ✕ clears it.
+
+> spec: §shell.kind-toggle
+- The kind toggle switches between `Sessions` and the set-aside kinds `Bots`, `Slack`, `Veranda`, `GitHub`, `Productive` and `Apps`, each with its count.
+  - A kind is offered only while it has :Session: items on the shown hosts, or is picked; the search does not change which kinds show.
+  - The status picked under `Sessions` comes back on returning from a kind.
+  - The choice is kept in `fleet.filter`, with the status filter; default `all`.
+
+> spec: §shell.status-filter
+- Under `Sessions`, the status filter offers `All`, `Needs you` (`waiting`), `Busy` and `Idle`, each with its count; it is disabled while a kind is picked.
+  - Its button shows the status's name while it is not `All`.
+
+> spec: §shell.host-filter-store
+- The :HostSelection: is stored as `mine`, `shared`, `all` or `h:` followed by the names, comma-separated.
+  - The values `*` and empty read as `mine`; a bare host name reads as that one host.
+  - A set of hosts that equals a whole scope is stored as that scope.
+
+> spec: §shell.host-menu
+- On a phone, the host filter is a menu offered while the fleet has more than one :Host:.
+  - `Mine`, `Shared` and `All hosts` head it only when a shared :Host: exists.
+  - Then a checkbox per :Host:, own hosts first, with its session count or `!` while unreachable; the last checked host cannot be unchecked.
+  - Its button reads nothing for `mine`, `Shared`, `All hosts`, the names of up to two hosts joined by ` + `, else `<n> hosts`.
+
+> spec: §shell.status-summary
+- The phone list header counts the :Session: items `waiting`, `busy` and `idle` on hosts that are not shared, snoozed ones left out; the waiting count shows only above 0.
+
+> spec: §shell.session-row
+- A :SessionList: row shows a status dot and the display title, then the first prompt, then a line of chips, the cwd, the context meter, the age and the host.
+  - The first prompt is its first non-empty line, cut at 240 characters with `…`; it is left out when the title is just its slug.
+  - The status dot's tooltip is `needs you`, `working`, `idle` or `unknown`, with ` · <waiting for>` or ` · <background work>`.
+  - The cwd shows `~` for the home directory and keeps its last 45 characters behind `…`.
+  - A harness other than `claude` shows its name; a fallback start adds ` · fallback`; a :Backend: other than `tmux` shows its name.
+  - Clicking the row opens `#/s/<host>/<session id>`.
+
+> spec: §shell.host-colour
+- Each :Host: has one of 4 colours wherever its name or mark is drawn: by its place among the host names sorted, while there are at most 4.
+  - With more hosts, the colour comes from a hash of the name.
+  - A shared :Host: is drawn dashed, its mark a hollow diamond; an own host's mark is a filled dot.
+
+> spec: §shell.context-meter
+- A :Session: with `context` shows a small bar and its percentage, rounded: dim under 60 %, amber from 60 to 85 %, red above 85 %.
+  - Its tooltip reads `Context <used> / <window> · <pct>%` and the model, tokens as `950`, `124k` or `1.3M`.
+
+> spec: §shell.background-work
+- A :Session: whose `background` is set wears a chip with its agents' and shells' counts, else its waiting agents' count; the tooltip reads `Runs <n> agents, <n> shells, <n> waiting`.
+
+> spec: §shell.title-editor
+- On a :SessionList: row or a Board card, the session module's title editor (§sessui.title-edit) opens from the pencil shown on hover (desktop).
+  - It also opens with :ModKey:+E or F2 on the :ListCursor:'s row or card, and with a touch held 550 ms.
+  - A tap on a row or card still opens the :Session:; a held touch does not.
+  - A title that is empty, holds a line break or exceeds 64 characters is refused with the toast `A title can’t be empty`, `One line only` or `At most 64 characters`.
+  - Saving works as §sessui.title-save says.
+
+  ***acceptance tests***
+  - The :User: holds a finger on row `fix-login` for 600 ms, types `Login bug`, and taps away. The row reads `Login bug` at once, and the :Session: does not open.
+
+> spec: §shell.list-states
+- A failed :FleetPoll: shows `Refresh failed: <error> — showing last known data`, or `Could not reach fleet web: <error>` with nothing yet to show.
+  - With no answer and no kept one, placeholder rows show.
+  - An empty list reads `Nothing matches.` when sessions exist, else `No Claude sessions running.`.
+  - The desktop list reads `No sessions from the reachable hosts.` instead when a shown :Host: is unreachable.
+  - On a phone each unreachable shown :Host: adds `<host> unreachable: <error>`, else `no response`.
+
+> spec: §shell.phone-header
+- The phone :SessionList: header holds `Fleet`, the status counts, a warning button and the ⋯ menu.
+  - The warning button shows while the :FleetPoll: fails or a shown :Host: is unreachable, and opens `#/settings`.
+  - The ⋯ menu lists the work modules of the :ModuleNav: but Operator, a separator, Focus mode, then Usage limits and Settings.
+
+> spec: §shell.phone-filters
+- On a phone the kind toggle, the status and host filters sit in a drawer under the search field, closed at first.
+  - A swipe down on the header or the handle opens it; a swipe up closes it; a tap on the handle toggles it.
+  - A swipe counts from 24 px of vertical travel; a mostly horizontal move is ignored.
+  - Closed, the handle shows the active filters (`Needs you · Shared`) and an ✕ that resets them to `all` and `mine`.
+
+> spec: §shell.phone-actions
+- The phone :SessionList: has round buttons at the bottom right: the memo record button, `Talk to the operator` while the operator is on, and `New session`.
+  - `New session` opens the New session form as a drawer.
+
+> spec: §shell.swipe-back
+- On a phone, Settings and every module screen go back on a swipe right, with the thresholds and exceptions of §sessui.swipe-back.
+
+> spec: §shell.view-toggle
+- The List / Board toggle picks the view of the :SessionList:, kept in `fleet.view`; default `list`.
+  - In the :DesktopLayout:, switching to Board closes the open :Session:, and switching to List opens the first one.
+
+> spec: §shell.top-bar
+- The desktop top bar holds `Fleet`, the kind toggle with the status filter, the search with its shortcut, the List / Board toggle and the :HostRail:.
+  - At its right: the work modules, then Focus, Usage limits and Settings, then a round `New session` button.
+  - While the :FleetPoll: fails, its freshness text shows in red.
+
+> spec: §shell.host-rail
+- The :HostRail: has a chip per :Host:, own hosts in one group and shared ones in a dashed group; a chip shows the host's mark and session count.
+  - An unreachable :Host:'s chip shows `!` in red.
+  - A shared :Host:'s chip carries a dot while any of its :Session: items waits.
+  - A click shows the host's whole group (`mine` or `shared`); :ModKey:-click shows only that host, and again its group; Shift-click adds or removes it.
+  - Right-click or ⌥-click opens the host's card (§shell.host-card).
+
+  ***acceptance tests***
+  - With `laptop`, `workstation` and shared `shed`, ⌘-click on `workstation` shows only its sessions; Shift-click on `laptop` adds them and stores `mine`; a plain click on `shed` stores `shared`.
+
+> spec: §shell.host-card
+- A host card shows the name, `this server` for :ThisHost:, `shared shed`, `Connected` or `Unreachable`, the session count and `checked <age> ago`.
+  - An unreachable :Host:'s card shows its error, else `no response`.
+  - `Open terminal` opens `fleet://shell?host=<host>` in a :DesktopApp: that sets `data-host-shell="iterm"`.
+  - Elsewhere `Copy tmux command` copies `fleet -H <host> new`.
+
+> spec: §shell.sidebar
+- The desktop :SessionList: is a sidebar, 360 px wide by default, resized by dragging its edge between 280 and 560 px; kept in `fleet.sidebarWidth`.
+  - ← and → on the focused edge change it by 24 px; a double-click resets it.
+  - The open :Session:'s row is highlighted, the :ListCursor:'s row ringed and scrolled into view.
+
+> spec: §shell.empty-pane
+- With nothing open, the desktop pane reads `No session open` and `Pick one from the list, or use the keyboard.`, with key hints.
+  - The hints: ↑ ↓ move, Enter open, search, new session, jump and all shortcuts, each with its keys.
+  - Under `Needs you` it lists up to 6 waiting :Session: items, most recently active first; a click opens one with its composer focused.
+
+> spec: §shell.board-flyout
+- On the desktop Board, an open :Session: is a flyout over the Board's right edge; the Board keeps its layout and stays clickable.
+  - Its default width is 55 % of the Board; dragging its left edge resizes it, at least 420 px, at most the Board less 240 px.
+  - ← and → on the focused edge change it by 32 px, with Shift by 128 px; a double-click resets it; kept in `fleet.flyoutWidth`, `0` for the default.
+  - Its ✕ or Esc closes it to `#/`.
+
+> spec: §shell.board-card
+- A Board card shows the status dot, the display title (editable as §shell.title-editor says), the host, the first prompt or the done note, the status label, the context meter and the age.
+
+> spec: §shell.list-cursor
+- The :ListCursor: walks the shown :Session: items in screen order: the list top to bottom, or the Board column by column.
+  - ↓ and ↑ move it one step, stopping at the ends; from no cursor, ↓ starts at the first and ↑ at the last.
+  - Opening a :Session: moves the cursor onto it.
+  - Enter opens the cursor's :Session: and focuses its composer; with no cursor and nothing open it opens the first.
+  - In the desktop search field, ↓ and ↑ move the cursor, Enter opens the cursor's :Session:, else the first, with its composer focused.
+  - There the first Esc clears the text and the next leaves the field; :ModKey:+F again opens the browser's own find.
+
+> spec: §shell.document-title
+- In the :DesktopLayout:, the page title is `(<waiting>) <title> · Fleet`, without the count when nothing waits and without the title when nothing is open.
+
+> spec: §shell.module-nav
+- The :ModuleNav: lists, in order: Inbox, Operator, Pull requests, Tasks, Voice memos, Scratchpad, Architecture, Brain, Connections, Bots, then Usage limits and Settings.
+  - Inbox and Operator are marked `Beta`; Inbox, Operator and Voice memos show only while their features are active.
+  - Architecture shows only when a :Host: has architectures; Brain only when a :Host: has a brain.
+  - A module's button is highlighted while its route, or a route under it, is open.
+  - Its tooltip names its shortcut, as `Pull requests (⌘⇧P)`; the top bar has no Scratchpad button.
+
+> spec: §shell.shortcut-keys
+- In the :DesktopLayout:, :ModKey: shortcuts run these actions; on macOS Ctrl combos run none.
+  - :ModKey:+K command palette; :ModKey:+/ or :ModKey:+? shortcuts help; :ModKey:+Shift+O new session; :ModKey:+F search.
+  - :ModKey:+B List / Board; :ModKey:+E rename; :ModKey:+Shift+E Brain; :ModKey:+Shift+S :Scratchpad:; :ModKey:+Backspace close.
+  - With :ModKey:+Shift: I Inbox, K Operator, M Voice memos, P Pull requests, Y Tasks, L Bots, U Usage limits.
+  - :ModKey:+, Settings.
+  - :ModKey:+N is new session only in the :DesktopApp:, whose menu sends it.
+  - A key is matched by its physical key when the layout does not print the Latin letter or `/`.
+
+> spec: §shell.shortcut-context
+- :ModKey: shortcuts work in fields too, except :ModKey:+Backspace, which there stays the field's own.
+  - Outside a field: ↓ / ↑ move the :ListCursor: unless a scrollable pane has focus; ⌥↓ / ⌥↑ move it from anywhere.
+  - Outside a field: Enter opens (§shell.list-cursor), F2 renames, Esc goes back.
+  - In a field, Esc leaves it.
+  - While an IME composes, no shortcut runs; Enter on a focused link or button stays its own.
+
+> spec: §shell.shortcut-dialogs
+- While a dialog or drawer is open, only :ModKey:+K runs, and :ModKey:+/ closes the :ShortcutsDialog: when it is the only one open.
+  - In the diff reviewer and the code view only new session, Esc, the palette, help, Brain and :Scratchpad: run.
+
+> spec: §shell.module-shortcuts
+- A module shortcut opens its module, and again goes back to `#/`.
+  - Inbox, Operator and Voice memos open only while their features are active.
+  - Esc goes back to `#/` from an open :Session: or module; from the diff reviewer or code view it returns to their :Session:, from a PR review to the PR.
+
+> spec: §shell.close-shortcut
+- :ModKey:+Backspace closes the open :Session:, else the :ListCursor:'s, in two presses within 3 s.
+  - The first toasts `Press <keys> again to close “<title>”` (`⌘⌫` on macOS); the second sends `POST /api/hosts/:host/sessions/:id/kill`.
+  - Success toasts `Closed <name>` with the terminal's outcome, refreshes after 2.5 s, and goes to `#/` if it was open; a failure toasts `Close failed`.
+
+  ***acceptance tests***
+  - With `fix-login` open, the :User: presses ⌘⌫: a toast asks to press again. Pressing ⌘⌫ 1 s later closes it, the pane goes to `#/`, and the row is gone.
+
+> spec: §shell.app-events
+- The page listens for the :DesktopApp:'s window events.
+  - `fleet:command` with detail `new` opens New session, unless a dialog is open.
+  - `fleet:error` with `{ title, message, command? }` shows an error toast for 10 s; with a command it offers `Copy command`.
+
+> spec: §shell.palette-sessions
+- The :CommandPalette: lists every :Session: of every :Host:, ignoring the list's filters, most recently active first.
+  - A row shows the status dot, title, cwd, status label, host, and `open` for the open one; choosing it opens that :Session:.
+  - Its placeholder reads `Jump to a session or run an action…`; nothing found reads `No matches.`.
+
+> spec: §shell.palette-match
+- A palette item matches when every word of the query is in its label, keywords or value, ignoring case.
+  - An item with a field starting with the query ranks first, one with a word starting with the first term next.
+
+> spec: §shell.palette-actions
+- The palette's `Actions` offer `New session…`, `List view` or `Board view (grouped)`, `Scratchpad`, the modules (`Pull requests…`, `Bots…`, `Settings…`, …), `Refresh now` and `Keyboard shortcuts`.
+  - With a :Session: open: `Review changes (diff)`, `Rename session…`, its stack, `Attach in iTerm` or `Copy attach command`, and its editor link.
+  - On the Board with grouping on: `Regroup now`.
+  - Then a `Brain` group of up to 300 notes of the first brain, newest first.
+  - Then `Filter` (`Show: <status>`) and `Theme` (`Theme: <palette>`, `Mode: system`, `Mode: dark`, `Mode: light`).
+  - Each item with a shortcut shows it.
+
+> spec: §shell.shortcuts-dialog
+- The :ShortcutsDialog: lists the shortcuts under `Sessions`, `Session`, `Layout` and `Modules (again: back to the sessions)`, with this browser's keys.
+  - Keys read ⌘ ⇧ ⌥ ⌫ on macOS, `Ctrl`, `Shift`, `Alt`, `Backspace` elsewhere; :ModKey:+N is listed only in the :DesktopApp:.
+  - Settings → General → Keyboard shortcuts → `Show` opens it.
+
+> spec: §shell.scratchpad
+- The :Scratchpad: is saved 300 ms after typing stops, and at once on blur, close or leaving the page; an empty buffer removes the key.
+  - An edit in another tab shows here unless this one has unsaved typing.
+  - `Copy all` copies it; `Clear` empties it with `Undo` in a toast; Esc closes it and returns focus where it was.
+  - The footer reads `<n> chars · <n> lines · saved`, or `saving…`.
+  - :ModKey:+Shift+S opens it focused, closes it when focused, and focuses it when open elsewhere.
+
+> spec: §shell.scratchpad-panel
+- On a desktop the :Scratchpad: floats over the app without a backdrop, moved by its header and resized from its corner; on a phone it is a drawer.
+  - Its default is 440 × 380 px at the bottom right; it is at least 280 × 180 px and stays inside the window.
+  - Its place and size are kept in `fleet.scratchpad.rect`.
+
+> spec: §shell.settings-sections
+- Settings has these sections, in order: General, Features, Models, Start directories, Git repos, Architectures, Session stacks, Inbox, Slack, Host load, Usage limits, Status.
+  - Their routes: `general`, `features`, `models`, `start-dirs`, `repos`, `architectures`, `stacks`, `inbox`, `slack`, `load`, `usage`, `status`.
+  - Each section other than General and Status belongs to its module.
+
+> spec: §shell.settings-nav
+- On a phone, `#/settings` lists the sections with a hint each; a section opens as its own screen titled with its name.
+  - Back from a section goes to `#/settings`; from the list it goes back in history, or to `#/` when there is none.
+  - On a desktop, Settings opens in the pane with the sections beside it, General by default; ✕ or Esc goes to `#/`.
+  - An unknown section shows the list on a phone and General on a desktop.
+
+> spec: §shell.settings-general
+- Settings → General holds this browser's :ViewerPrefs: and ends with `Saved in this browser; every session uses them.`.
+  - Appearance: `Text size` (Small, Default, Large), `Theme` (a swatch per palette in the current mode), `Mode` (System, Dark, Light).
+  - Chat: `Progress notes` (on by default) and `Send delay` (Off, 3 s, 5 s; default 3 s), as the chat module says.
+  - On a desktop, Keyboard: `Keyboard shortcuts` with `Show`.
+
+> spec: §shell.settings-status
+- Settings → Status shows `Session list` with its freshness (§shell.freshness), then each :Host: with `<n> sessions` or `unreachable: <error>` in red.
+  - A folded `Viewport diagnostics` lists the viewport measures and a switch that outlines the app's height.
