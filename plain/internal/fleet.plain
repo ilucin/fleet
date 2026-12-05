@@ -1,0 +1,73 @@
+---
+description: Shared concepts, stack and test rules that every Fleet module imports.
+---
+
+***definitions***
+
+- :User: is the person who owns the fleet: the one who runs the :FleetCli:, opens the :WebUi: and reads what the sessions report.
+
+- :Host: is a machine named in the :Config: under `hosts.<name>`. Every command and every web request targets one :Host:.
+  - Name: the key under `hosts`.
+  - `ssh`: the ssh destination the :FleetCli: reaches it by (`null` for :ThisHost:).
+  - `web`: the URL of its :WebServer: (a :Host: without one is no :Peer:).
+  - `shared`: `true` for a shared shed where other people's sessions run too; default `false`.
+
+- :ThisHost: is the :Host: the :Config: names in `self`. Without a :Config:, :ThisHost: is the single :Host: `local`.
+
+- :Peer: is a :Host: other than :ThisHost: that has a `web` URL. A :WebServer: merges its own :Session: rows with each :Peer:'s.
+
+- :Config: is the JSON file of one machine, at `$FLEET_CONFIG`, else `${XDG_CONFIG_HOME:-~/.config}/fleet/config.json`. It says which :Host: this machine is, how to reach the others, and how each feature behaves.
+
+- :FleetCli: is the `fleet` binary. It owns the :Config:, finds and drives :Session: items, and dispatches a command for another :Host: over ssh.
+
+- :WebServer: is the Fleet web server that runs on every :Host: (default port 7777). It serves the :WebUi:, the :HttpApi: and its own :Session: items, and proxies requests for a :Peer: to that :Peer:.
+
+- :WebUi: is the browser app (desktop and phone, installable as a PWA) that a :WebServer: serves.
+
+- :HttpApi: is the JSON HTTP API of a :WebServer:, under `/api/`.
+
+- :JsonContract: is a JSON shape other programs read: every `--json` output of the :FleetCli:, the :Config: file shape and the :HttpApi:.
+
+- :Harness: is the coding agent a :Session: runs: `claude` (Claude Code), `codex` (Codex) or `pi` (pi).
+
+- :Backend: is the terminal that hosts a :Session:: `tmux` (a tmux pane), `iterm` (an iTerm tab, macOS only) or `unknown`. A :Session: on `unknown` is listed but cannot be driven.
+
+- :Session: is one live, interactive agent session on one :Host:, found by discovery.
+  - Session id: the :Harness:'s own session id (a Codex session before its first prompt has none).
+  - Pid, cwd, :Harness:, :Backend: and the handle that drives it (a tmux pane id such as `%87`, or an iTerm session id).
+  - Status: `busy`, `idle` or `waiting`, and what it waits for.
+  - Display title: the one title every view shows.
+
+- :Transcript: is the JSONL file in which a :Harness: records a :Session:'s conversation (Claude Code: `~/.claude/projects/<encoded cwd>/<session id>.jsonl`).
+
+- :TmuxSession: is a tmux session on a :Host:, whether or not a :Session: runs in it.
+
+- :Target: is the text a command names a :Session: by: a title, a name, a session-id prefix or a pid.
+
+***implementation reqs***
+
+- :Implementation: is a Rust workspace (`crates/fleet`: the :FleetCli: and its library) and a Node web app (`web/`).
+
+- The library's `core` holds all discovery, backend, config and host logic and prints nothing; the CLI (`cli`), the dashboard (`tui`) and the :WebServer: are views on it.
+
+- The :WebServer: (`web/server.mjs`, `web/lib/`) runs on Node 22 or newer, uses only `node:` built-ins and needs no build step.
+
+- The :WebUi: is a React app in `web/ui/` (Vite build into `web/ui/dist`); npm dependencies live only there.
+
+- A :JsonContract: only grows: adding a field is allowed; renaming, removing or retyping one is a breaking change that bumps the version and is documented in `docs/`.
+
+- The :FleetCli: writes the :Config: through its raw JSON, so keys it does not know are kept; the :WebServer: only reads the :Config:.
+
+- `~` in a path from the :Config: is expanded when the path is used.
+
+- Binaries (`tmux`, `gh`, `node`, `claude`) are found on `PATH`, then in `/opt/homebrew/bin` and `/usr/local/bin`, unless the :Config: names one.
+
+***test reqs***
+
+- :ConformanceTests: never touch a real home directory, a real :Config: or a live :Session:: they point `HOME`, `FLEET_CONFIG` and `FLEET_FIXTURE` into a temporary directory with fixtures.
+
+- :ConformanceTests: that change real tmux use throwaway tmux sessions named `fleet-test-*` and remove them afterwards.
+
+- :ConformanceTests: of the :WebServer: use no network and mock child processes.
+
+- Rust tests run with `cargo test` from the repo root; :WebServer: tests with `node --test tests/` in `web/`; :WebUi: tests with `npm test` in `web/ui/`.
