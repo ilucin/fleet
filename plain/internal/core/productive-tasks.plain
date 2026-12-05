@@ -1,0 +1,210 @@
+---
+description: "The user's open Productive tasks: `fleet tasks` (columns, cache, the `tasks` config and its token), `fleet task show|status|spawn|schedule` (moving a task between workflow statuses, a session on it now or on its start date), and the web Tasks screen with its routes."
+key: tasks
+import:
+  - internal/fleet
+requires:
+  - internal/core/spawn
+  - internal/core/prs
+---
+
+***definitions***
+
+- :TasksSettings: is :Config: `tasks` of one :Host:: whose tasks `fleet tasks` reads and how long its cache lasts. Read leniently.
+  - `organization`: an organization id; absent means the only one the token belongs to.
+  - `projects`: project ids; only tasks in these. Empty means all.
+  - `refresh`: the cache's maximum age, a span of at least `1m`, default `"5m"`.
+  - `token`: the Productive API token; `keychain`: the service name of a macOS keychain item that holds it.
+  - An id is a string of digits or a non-negative integer.
+
+- :TaskScope: is what a cache was fetched for: `org:<organization, or ?>`, plus ` projects:<ids, comma-separated>` when `projects` is set.
+
+- :WorkflowStatus: is one status of a Productive workflow: `{ id, name, category, position }`, `category` one of `notStarted`, `started`, `closed`.
+
+- :TaskColumn: is where a task shows, in display order: `due` (`Due soon / overdue`), `inProgress` (`In progress`), `toDo` (`To do`).
+  - `closed` (`Closed`) is only on a task that `fleet task status` just closed, never in a list.
+
+- :ProductiveTask: is one task assigned to the :User:, the row of `fleet tasks --json`: `{ column, id, number, title, url, project: { id, name }, taskList, status, workflowId, dueDate, startDate, createdAt, updatedAt, lastActivityAt, todos, openTodos, tags, description }`.
+  - `number`: the project's task number; `status`: its :WorkflowStatus:; `taskList`: the task list's name or `null`.
+  - `dueDate` and `startDate`: `YYYY-MM-DD` or `null`; the other times ms since the epoch, `lastActivityAt` possibly `null`.
+  - `todos` and `openTodos`: counts; `tags`: names.
+
+- :TasksCache: is the last successful fetch: `$FLEET_TASKS_CACHE`, else `${XDG_CACHE_HOME:-~/.cache}/fleet/tasks.json`, shaped `{ version: 1, scope, fetchedAt, truncated, user, organization, tasks, statuses }`.
+  - `user`: `{ id, name }`, the :User:'s Productive person; `organization`: `{ id, name, slug }`.
+  - `statuses`: `{ "<workflow id>": [WorkflowStatus…] }`.
+
+- :TaskRef: is how a command names one task: its id (`1234`, `#1234`) or a text holding a task link `app.productive.io/<…>/tasks/<id>` (or `/task/<id>`).
+
+- :TaskContextLine: is the first prompt of a session on a task: `Productive task #<number> <url> — “<title>” (<project>, <status>).`
+
+***functional specs***
+
+> spec: §tasks.settings
+- The :FleetCli: reads :TasksSettings: leniently: a bad part falls back to its default and `fleet tasks` and `fleet task show|status|spawn` print it as `warning: <problem>`.
+  - Problems: `tasks.organization: <value> is not an id`, `tasks.projects: <value> is not an id`, `tasks.projects must be a list, not <value>`, `tasks.refresh: <value> is not a duration of at least 1m`.
+  - Blank `token` and `keychain` count as unset.
+
+> spec: §tasks.token
+- The Productive token is the first one set of: `$FLEET_PRODUCTIVE_TOKEN`, `tasks.token`, the secret of the keychain item `tasks.keychain` (`security find-generic-password -s <service> -w`), `$PRODUCTIVE_API_TOKEN`.
+  - Without one, a command that reaches Productive fails with exit 1 and ``no Productive API token: run `fleet config set tasks.token <token>` (Productive → Settings → API integrations), or `fleet config set tasks.keychain <service>` for a macOS keychain item that holds it, or set $PRODUCTIVE_API_TOKEN``.
+
+> spec: §tasks.http
+- Productive is reached over its JSON:API at `$FLEET_PRODUCTIVE_API`, else `https://api.productive.io/api/v2`, with `curl` (`$FLEET_CURL`, else found on `PATH`), 30 s per request.
+  - The token goes to `curl` on stdin as a config of headers (`X-Auth-Token`, `Content-Type: application/vnd.api+json`, `User-Agent: fleet/<version>`, and `X-Organization-Id` once the organization is known), never on its command line.
+  - `200` and `201` succeed; `401` fails with `Productive refused the token (HTTP 401)`, `403` with `Productive: not allowed (HTTP 403)`, `404` with `Productive: not found (HTTP 404)`, each followed by `: <first error's detail or title>` when there is one.
+  - `429` fails with `Productive is rate-limiting (HTTP 429)`; another status with `Productive answered HTTP <code>` and the detail; a failed `curl` with `Productive request failed: <stderr>`.
+
+> spec: §tasks.whoami
+- A fetch first reads `organization_memberships?include=person.organization&page[size]=200`: the :User:'s person in each organization.
+  - With `organization` set, that one; not among them fails with exit 1 and `tasks.organization <id> is not one of yours: <id> (<name>), …`.
+  - Without it, the only one; none fails with `the token belongs to no organization`, several with ``you are in several organizations: run `fleet config set tasks.organization <id>` with one of <id> (<name>), …``.
+  - `user.name` is the person's first and last name; the organization `slug` is `<id>-<name>` lowercased with each run of characters other than letters and digits turned into one `-` and trimmed, or `<id>` when that leaves nothing.
+
+> spec: §tasks.fetch
+- The fetch then reads the :User:'s open tasks: `tasks?filter[assignee_id]=<person>&filter[status]=1&include=project,workflow_status.workflow,task_list&page[size]=200`, plus `&filter[project_id]=<ids>` when `projects` is set.
+  - It reads pages 1 to 5; more pages than that mark the fetch `truncated`.
+  - A task whose project is archived, or that has no workflow status, is left out.
+  - Then every workflow seen is read in parallel with `workflow_statuses?filter[workflow_id]=<id>&page[size]=200`, its statuses ordered by position with closed ones last.
+  - A status's `category` is `started` for category 2, `closed` for 3, else `notStarted`.
+
+> spec: §tasks.task-fields
+- A :ProductiveTask: gets `url` `https://app.productive.io/<organization slug>/tasks/<id>`.
+  - `description` is the task's text with HTML tags dropped, `&nbsp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;` and `&amp;` decoded and whitespace collapsed, cut to 599 characters plus `…` when longer than 600.
+  - The title and the project name are trimmed.
+
+> spec: §tasks.columns
+- On every read, each task gets its :TaskColumn: as of the local date.
+  - A due date at most 3 days ahead, or past: `due`.
+  - Otherwise a `started` status: `inProgress`; else `toDo`.
+  - A task with a `closed` status is left out of a list.
+  - Tasks are listed by column order; `due` ones by due date first.
+  - Ties, and the other columns, go by latest activity (`lastActivityAt`, else `updatedAt`), newest first.
+
+  ***acceptance tests***
+  - On 2026-10-22 a task due 2026-10-25 in `Working` (started) is `due`; the same task due 2026-11-30 is `inProgress`; one in `Backlog` (not started) without a due date is `toDo`.
+
+> spec: §tasks.cache
+- `fleet tasks` fetches only when the :TasksCache: is missing, of another :TaskScope: or version, or older than `refresh`.
+  - `--refresh` always fetches; `--cached` never fetches; the two are exclusive.
+  - A successful fetch replaces the :TasksCache:, written to a temporary file renamed into place.
+  - A failed fetch serves the :TasksCache: with `stale: true` and `error` set; with no usable :TasksCache: the failure is the error.
+  - `--cached` without a usable :TasksCache: fails with exit 1 and ``no cached tasks yet: run `fleet tasks` without --cached``.
+
+> spec: §tasks.column-flag
+- `fleet tasks --column <c>` lists only that :TaskColumn:; `<c>` matches `due`, `inProgress` or `toDo` ignoring case and every character other than a letter or digit.
+  - An unknown one fails with exit 2 and `unknown column '<c>' (one of: due, inProgress, toDo)`.
+
+> spec: §tasks.json
+- `fleet tasks --json` prints `{ user, organization, scope, fetchedAt, stale, error, truncated, columns, tasks, statuses }`.
+  - `columns`: `[{ id, title, count }]`, the three :TaskColumn: entries in order (only the asked one with `--column`), empty ones included.
+  - `tasks`: the :ProductiveTask: rows; `statuses`: each workflow's :WorkflowStatus: list.
+
+> spec: §tasks.text
+- `fleet tasks` prints each non-empty :TaskColumn: (and the asked one, even empty) as `<title> <count>`, then one line per task: id, status, project (at most 22 characters), due label, title.
+  - The status is blue when `started`; the due label is `today`, `<n>d late` (both red) or `in <n>d` (yellow).
+  - With nothing listed it prints `No open tasks assigned to you.`; it ends with `fetched <ago> ago as <name> in <organization>`.
+  - A failed fetch prints `warning: <error> — showing the cache from <ago> ago`; a truncated one `warning: more than 1000 open tasks; some are missing (narrow tasks.projects)`.
+
+> spec: §tasks.ref
+- Every `fleet task` command takes a :TaskRef:; anything else fails with exit 2 and `'<r>' is not a task: use its id (1234) or its Productive URL`.
+
+> spec: §tasks.lookup
+- `fleet task` reads the task from the :TasksCache: of the current :TaskScope: when it is there, else fetches `tasks/<id>?include=project,workflow_status.workflow,task_list`, open or not.
+  - The organization comes from that cache, else from §tasks.whoami.
+  - Its workflow's statuses come from the cache, else are fetched.
+  - A task in an archived project or without a status fails with exit 1 and `task <id> is in an archived project, or has no status`.
+
+> spec: §tasks.show
+- `fleet task show <task>` prints `#<number> <title>`, the URL, and `<project> · <task list> · <status> · due <date> (<due label>) · todos <done>/<total>`, the parts it has, then the description.
+  - `--json` prints the :ProductiveTask: plus `contextLine` (its :TaskContextLine:) and `statuses` (its workflow's).
+
+> spec: §tasks.status-list
+- `fleet task status <task>` without a status lists its workflow's statuses, one per line as `<mark> <id> <name>`, the mark `●` for the current one.
+  - `--json` prints the :WorkflowStatus: list.
+
+> spec: §tasks.status-move
+- `fleet task status <task> <status>` moves the task to that status of its workflow (for everyone) and updates the :TasksCache:.
+  - `<status>` matches an id, else a name ignoring case, else a unique prefix of a name.
+  - No match fails with exit 2 and `no status '<s>' in the task's workflow (one of: <name> (<id>), …)`; several with exit 2 and `'<s>' matches several statuses: <name> (<id>), …`.
+  - It sends `PATCH tasks/<id>` setting the `workflow_status` relationship, then re-reads the task.
+  - The :TasksCache: of the current :TaskScope: gets the task as it is now; a closed task leaves it.
+  - It prints `moved #<number> “<title>” to <status>`; `--json` prints `{ task, applied }`, `task` with its new `column`.
+  - Under the global `-n` nothing is sent and it prints `dry-run: would move #<number> to <status>`.
+
+  ***acceptance tests***
+  - Task `1001` (#12, `Fix login`) is in `Backlog`; its workflow has `Backlog`, `Peer review`, `Paused`, `Done`. `fleet task status 1001 pe` moves it to `Peer review` and prints `moved #12 “Fix login” to Peer review`; `fleet task status 1001 p` fails with exit 2 listing `Peer review` and `Paused`.
+
+> spec: §tasks.spawn-cli
+- `fleet task spawn <task> [prompt] [-C DIR] [--name] [--model] [--harness] [--backend] [--tmux-session] [--window]` starts a session in `DIR` (default the current directory) as `fleet spawn` does.
+  - Its first prompt is the :TaskContextLine:, then a space and the trimmed `prompt` when it is not empty.
+  - A `spawn: false` :Host: refuses it before anything, as §config.spawn-off says.
+
+  ***acceptance tests***
+  - `fleet task spawn 1001 "Plan it." -C ~/Code/app` for #12 `Fix login` in project `App`, status `Working`: the new session's first prompt is `Productive task #12 https://app.productive.io/1-acme/tasks/1001 — “Fix login” (App, Working). Plan it.`
+
+> spec: §tasks.schedule-cli
+- `fleet task schedule <task> [prompt] [--time <time>] [-C DIR] [--name] [--model] [--harness] [--json]` is `fleet schedule add --task <task>`, as the schedule module specifies: a session on the task's start date at `--time` (default 08.00).
+
+> spec: §tasks.pr-links
+- A pull request's `tasks` (in `fleet prs --json`) holds the task ids its title or description links as `app.productive.io/<…>/tasks/<id>` or `/task/<id>`, each once, in order.
+
+> spec: §tasks.web-list
+- `GET /api/hosts/:host/tasks[?refresh=1]` answers that :Host:'s `fleet --local tasks --json [--refresh]` plus `host`, forwarding a :Peer:'s request with 130 s to answer.
+  - A server without the tasks client answers 501 `tasks are not available on this server`; a :FleetCli: without `tasks` 501 ``this host’s fleet CLI has no `tasks` command — update it``.
+  - A failure answers 502 with the :FleetCli:'s reason (no token, several organizations, Productive down with nothing cached), a timeout (120 s) 504.
+  - The list route takes only `GET`, `…/tasks/status` and `…/tasks/spawn` only `POST`, else 405.
+
+> spec: §tasks.web-task-field
+- The tasks routes take `task` as an id (1–15 digits, not starting with 0) or a link `http(s)://app.productive.io/<digits>-<slug>/task(s)/<id>…`, else 400 `task must be a Productive task id or link`.
+
+> spec: §tasks.web-status
+- `POST /api/hosts/:host/tasks/status` with `{ task, status }` runs `fleet --local task status <id> <status> --json` and answers `{ host, task }`.
+  - `status` is trimmed and 1–200 characters, else 400 `status must be a status id or name`.
+  - A :FleetCli: without `task` answers 501 ``this host’s fleet CLI has no `task` command — update it``; a failure 502 with its reason, a timeout 504.
+
+> spec: §tasks.web-spawn
+- `POST /api/hosts/:host/tasks/spawn` with `{ task, dir, prompt?, name?, model?, harness?, ghIdentity? }` starts a session in `dir` and answers `{ host, task, spawn }`.
+  - A `spawn: false` :Host: answers 403 first; the fields are checked as for `POST /api/hosts/:host/spawn` (400), and `dir` must be in the :SpawnAllowList:.
+  - `task` is the answer of `fleet --local task show <id> --json`; one without a `contextLine` answers 502 `fleet task show returned no context line — update fleet on this host`.
+  - The first prompt is `contextLine`, then a space and the trimmed `prompt` when it is not empty.
+  - `spawn` is the answer of §spawn.web-response.
+
+  ***acceptance tests***
+  - `{ task: "1001", dir: "~/Code/app", prompt: "  Plan it. " }` on `workstation` starts a session in `~/Code/app` whose first prompt ends `(App, Working). Plan it.`; `dir: "/"` answers 400.
+
+> spec: §tasks.web-source
+- The :WebUi: reads tasks from one :Host:: the one serving it when reachable, else the first reachable one; it polls every 60 s and asks `refresh=1` on Refresh.
+  - A 404 or 501 shows `<host> runs an older fleet — update it to see tasks`.
+  - An error about a missing token or organization shows `Productive is not set up on <host>`, the error, and the commands `fleet config set tasks.token <API token>` and `fleet config set tasks.organization <organization id>`.
+
+> spec: §tasks.web-board
+- `#/tasks` in the :WebUi: shows the tasks by :TaskColumn: in the server's order: side by side on desktop, stacked and non-empty only on a phone.
+  - A filter matches the title, `#<number>`, id, project, task list, status or a tag, any case.
+  - A project picker (`All projects`, each with its count; remembered) shows when the tasks span more than one project.
+  - The Idle toggle shows tasks outside `due` with no activity for 60 days or more; they are hidden by default and the choice is remembered.
+  - The status line reads `Fetched <ago> ago as <name> · <organization>`, ` — <error>` and ` · some tasks are missing (hit the page limit)` as they apply.
+  - With nothing listed it shows `No open tasks.` (`No task matches.` while filtered).
+  - `⌘⇧Y` (Ctrl+Shift+Y) opens it.
+
+> spec: §tasks.web-card
+- A task card shows its project, `#<number>`, how long since its last activity, the title, the status (coloured by category), a due label, `<done>/<total>` todos, up to 3 tags and `idle <n>d` when idle.
+  - The due label is `overdue <n>d`, `due today`, `due tomorrow`, `due in <n>d`, or `due <month day>` past 14 days; red when overdue, amber up to 3 days ahead.
+  - An overdue card has a red left edge.
+  - It lists the pull requests that link the task and the sessions working on it.
+  - A click opens its dialog at `#/tasks/<id>`.
+
+> spec: §tasks.web-session-link
+- A :Session: works on a task when its title holds the task's link, else when it works on a :PullRequest: that links the task.
+  - Its session row and board card then show a chip `#<number>` that opens the task's dialog; a pull request card shows the chips of the tasks it links.
+
+> spec: §tasks.web-dialog
+- The task dialog shows project, task list, `#<number>`, title, a status picker, due and start dates, todos, tags, the description, the linked pull requests, the sessions on it and its scheduled sessions.
+  - The status picker offers the workflow's statuses, open ones by position, then closed ones marked ` (closes it)`; picking one moves the task (`tasks/status`) and shows `#<number> → <status>`.
+  - Start a session offers the :Host:'s offered spawn directories, the one last used for the task's project (else on that :Host:) picked.
+  - Prompt chips fill the prompt: Plan, Implement, Investigate; for a `started` task Continue comes first.
+  - Start session (or ⌘↵) sends `tasks/spawn` and opens the session once it shows up; On start date schedules it, as the schedule module says.
+  - Without offered directories it shows `<host> advertises no directories — add some in Settings → Start directories.`
+  - Productive opens the task's `url`.
+
+  ***acceptance tests***
+  - The :User: opens #12, picks `~/Code/app`, taps Plan and Start session: a session starts on that :Host: in `~/Code/app`, its first prompt the task's context line then `Read the task (and its comments) in Productive, look at the code it concerns, and propose a plan before changing anything.`, and the :WebUi: opens it when it appears.
