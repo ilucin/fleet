@@ -1,0 +1,103 @@
+---
+description: "The prompt queue: messages typed while a session works wait on the session's host and go in one per run once it is idle; its storage, routes and the web UI's queue panel."
+key: queue
+import:
+  - internal/fleet
+requires:
+  - internal/core/discovery
+  - internal/core/session-control
+---
+
+***definitions***
+
+- :QueuedPrompt: is one message waiting for a :Session:: `{ id, text, createdAt }`.
+  - `id`: `q-` and 6 lowercase hex digits, unique within its queue.
+  - `createdAt`: ms since the epoch.
+
+- :PromptQueue: is the ordered list of :QueuedPrompt: items of one :Session:, kept by the :WebServer: of the :Session:'s :Host:, keyed by session id.
+  - At most 20 items.
+  - `paused`: the :User: holds the queue for the run under way.
+  - `held`: the paused run has ended and the queue waits through this idle.
+  - `after`: when the last delivery went in, or when a pause turned into a hold (ms since the epoch).
+
+- :QueueState: is the file holding every :PromptQueue: of a :Host:: `${XDG_STATE_HOME:-~/.local/state}/fleet/prompt-queue.json`, mode `0600`, shaped `{ "<session id>": { items, paused, after, … } }`.
+
+- :QueueView: is what the :HttpApi: shows of a :PromptQueue:: `{ items: [{ id, text, createdAt }], paused, held }`; `held` is `false` while `paused`.
+
+- :RunEnd: is the moment a :Session:'s run ends for the queue: its status is `idle` and its `updated_at` is later than the queue's `after` (or `after` is unset).
+
+***functional specs***
+
+> spec: §queue.state-file
+- The :QueueState: is read once and written whole after every change, to a temporary file renamed into place; a :PromptQueue: survives a :WebServer: restart.
+  - A missing or unreadable file counts as empty.
+  - Entries whose key is not 1–128 characters of `A–Z a–z 0–9 . _ -` or that have no `items` list are dropped on read.
+  - Changes apply one at a time, in the order they arrive.
+
+> spec: §queue.session-id
+- Only a :Session: with a session id has a :PromptQueue:; every queue route for one without (none yet, or a `pid-…` placeholder) answers 409 `this session has no session id yet`.
+
+> spec: §queue.routes
+- The queue routes accept only their own method; any other answers 405 `method not allowed`.
+  - Methods: `GET` and `POST` on `…/queue`, `POST` on `…/queue/pause`, `PUT` and `DELETE` on `…/queue/:item`, `POST` on `…/queue/:item/send` and `…/queue/:item/move`.
+  - A request for a :Peer: is forwarded to that :Peer:; an unknown :Session: answers 404 `unknown session: <id>`.
+  - A :WebServer: without a prompt queue answers 501 `the prompt queue is not available on this server`.
+
+> spec: §queue.add
+- `POST /api/hosts/:host/sessions/:id/queue` with `{ text }` appends a :QueuedPrompt: and answers 200 `{ host, id, item, items, paused, held }`.
+  - `text` is checked as in §ctl.send-web, with the same 400 messages.
+  - A :PromptQueue: holding 20 items answers 409 `the queue is full (20 messages)`.
+  - An add starts a delivery check at once instead of waiting for the next one.
+
+> spec: §queue.get
+- `GET /api/hosts/:host/sessions/:id/queue` answers 200 `{ host, id, items, paused, held }`, the :QueueView:; a :Session: with no queue answers empty items, `paused: false`, `held: false`.
+
+> spec: §queue.chat-poll
+- `GET /api/hosts/:host/sessions/:id/messages` carries the :Session:'s :QueueView: as `queue`, or `queue: null` when it has no :PromptQueue: entry.
+
+> spec: §queue.edit-remove
+- A :QueuedPrompt: is changed through `/api/hosts/:host/sessions/:id/queue/:item`, each answering 200 `{ host, id, items, paused, held }`.
+  - `PUT` with `{ text }` replaces its text; `text` is checked as in §queue.add.
+  - `DELETE` removes it; removing the last item clears `held`.
+  - `POST …/:item/move` with `{ to }` moves it to index `to`; a `to` that is not an integer from 0 to the last index answers 400 `invalid position`.
+  - An item id that is not `q-` plus 6 hex digits answers 400 `invalid queue item id`; an unknown one answers 404 `no such queued message`.
+
+> spec: §queue.deliver
+- Every 2.5 s the :WebServer: types the first :QueuedPrompt: of each :Session: whose run has ended (:RunEnd:) as :TypedText:, removes it, and sets `after` to now; so one prompt goes in per run.
+  - A :Session: that is `busy` or `waiting` gets nothing.
+  - A :Session: not found by discovery keeps its queue untouched.
+  - A delivery not followed by a :RunEnd: within 2 minutes counts as ended, and the next prompt goes in at the next idle.
+  - A failed delivery keeps the item and sets `after` to now, so it is tried again after the next run.
+  - An empty, unpaused queue is dropped once no delivery from it is younger than 2 minutes.
+
+  ***acceptance tests***
+  - A busy :Session: has queued `one` and `two`. Its run ends (idle, `updated_at` moves): `one` is typed. While `one` runs, `two` waits; when that run ends, `two` is typed and the queue is empty.
+  - A :Session: is `waiting` on a permission prompt with `one` queued: nothing is typed until the :User: answers and the run ends idle.
+
+> spec: §queue.pause
+- `POST …/queue/pause` with `{ paused }` holds or releases the :PromptQueue: and answers 200 `{ host, id, items, paused, held }`; a `paused` other than `true` means release.
+  - A paused queue sends nothing; at the next idle the pause clears itself, `held` is set when items remain, and `after` becomes that idle's `updated_at`.
+  - A held queue sends at the :RunEnd: after that idle.
+  - Releasing clears `paused` and `held`; when no delivery is in flight it also clears `after`, so the next idle sends.
+
+  ***acceptance tests***
+  - `one` is queued and the :User: pauses while the :Session: is busy. The run ends: nothing is typed and the view shows `held: true`. The :User: prompts by hand; when that run ends, `one` is typed.
+  - A held queue is released while the :Session: is idle: `one` is typed at the next tick.
+
+> spec: §queue.send-now
+- `POST …/queue/:item/send` types that :QueuedPrompt: at once, whatever the :Session:'s status, removes it, sets `after` to now and answers 200 `{ host, id, items, paused, held }`.
+
+> spec: §queue.composer
+- In the :WebUi: conversation, the composer queues instead of sending while the :Session: is `busy` and not read-only.
+  - Enter and the button (labelled `Queue`) add the text with `POST …/queue`; ⌘/Ctrl+Enter sends it now as a normal message.
+  - With items queued, ⌘/Ctrl+Enter in an empty composer sends the first item now.
+  - The placeholder reads `<agent> is working — Enter queues for when it finishes, ⌘Enter sends now` on desktop and `Queue for when <agent> finishes…` on a phone.
+  - A failed add puts the text back in the composer and shows the error.
+  - In voice mode, a message spoken while the :Session: is `busy` is queued too.
+
+> spec: §queue.panel
+- The :WebUi: shows a queue panel above the composer while the :Session:'s :PromptQueue: has items, refreshed by every chat poll.
+  - Its status line reads `Queued <n> · ` and then `Paused — holds when <agent> finishes this run`, `Held — goes in after your next run`, or `Sends when <agent> finishes` (`, one per run` added for more than one item).
+  - A Pause button pauses; while paused or held it reads Resume and releases.
+  - Each numbered item has Move up (not on the first), Edit, Send now and Remove.
+  - Edit removes the item and puts its text back in the composer.
