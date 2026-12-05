@@ -194,12 +194,14 @@ table with spec counts is in [plain/README.md](../plain/README.md).
 | Slack connections, rules shared by every connection (bridges, sleep/wake) | `core/slack-connections` |
 | GitHub connections | `core/github-connections` |
 | Productive connections | `core/productive-connections` |
+| Veranda connections | `core/veranda-connections` |
 | Diff reviewer, PR review notes | `core/diff-review` |
 | Spec map | `core/spec-map` |
 | Architecture maps, talking to a local agent | `core/architecture-maps` |
 | Session chat: transcripts, uploads, file links, autocomplete, editor links | `core/web-chat` |
 | HTTP API rules: errors, health, settings, `/api/fleet` snapshot, static UI, `fleet web` | `core/web-api` |
 | Listen addresses, Host/Origin guard, token auth, file sandbox | `core/web-access` |
+| Embed view (`#/embed`, sessions labelled `embed`) | `core/embed` |
 | Optional-feature registry, Settings → Features | `features/features` |
 | Voice operator, voice mode, `/api/speak` | `features/operator` |
 | Dictation, `/api/transcribe` | `features/dictation` |
@@ -209,7 +211,6 @@ table with spec counts is in [plain/README.md](../plain/README.md).
 | Beads | `features/beads` |
 | Focus mode | `features/focus` |
 | VS Code in Fleet | `features/code` |
+| Desktop app (Fleet.app, Fin.app, Brain.app), `bundle.sh` | `clients/desktop` |
 
-Not specified yet: Veranda connections and the embed view (both kept in
-[unspecified.md](unspecified.md)), the desktop app's profiles ([desktop.md](desktop.md)) and the iOS
-app ([ios/README.md](../ios/README.md)).
+Not specified yet: the iOS app ([ios/README.md](../ios/README.md)).

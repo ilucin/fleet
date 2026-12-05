@@ -205,7 +205,7 @@ src/
   (the form with host / directory fixed, `SpawnPrefill.fixed`; the session is labelled with `app`, `SpawnPrefill.embed`) → the mobile session screen with
   `embedded` (no Review / scratchpad / stack bar) and `onBack` to the list. `theme` forces the
   mode (`ThemeProvider forced`, and index.html's pre-paint) without saving it. Moves replace
-  history entries. Contract: [docs/unspecified.md → Embed view](../../docs/unspecified.md#embed-view).
+  history entries. Contract: [the embed spec](../../plain/internal/core/embed.plain).
 - **List** (`#/`): the sessions of the selected hosts (default: own hosts), status + host filter chips, search, unreachable-host
   banners, `+` → New session. Mobile: the filters — as on desktop, `SessionFilters touch`: Sessions | Bots, then status
   and host behind one icon each; the host menu is Mine / Shared / All plus a checkbox per host — (and the Board's regroup line) sit in a drawer under the search field, closed by default — swipe down on the header (not in the

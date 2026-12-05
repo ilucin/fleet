@@ -78,7 +78,7 @@ Then open `http://<workstation-tailscale-ip>:7777` on your phone and add it to t
 Mac, `crates/fleet-desktop/bundle.sh --install` builds **Fleet.app**, the same UI as a desktop app
 ([docs/desktop.md](docs/desktop.md)). Other apps can frame one directory's sessions as a chat
 panel: the embed view, `https://<fleet>/?host=…&dir=…#/embed`
-([docs/unspecified.md → Embed view](docs/unspecified.md#embed-view)).
+([embed spec](plain/internal/core/embed.plain)).
 
 Building the whole setup from scratch (always-on Mac, Tailscale, ssh, tmux, phone):
 [docs/setup.md](docs/setup.md).

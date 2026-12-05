@@ -186,7 +186,7 @@ The URL is passed at build time, not committed: it is a private tailnet address.
 `<iframe>` on another origin would open in the browser instead. `--frame-origin <origin>`
 (repeatable) bundles `"frameOrigins": […]` into the profile: those origins load in the window,
 frames included. Fin uses it for its assistant panel, which frames Fleet's
-[embed view](unspecified.md#embed-view) — pass the Fleet web server's origin (same reason as
+[embed view](../plain/internal/core/embed.plain) — pass the Fleet web server's origin (same reason as
 the URL: not committed). Brain does the same for its assistant panel. Both profiles also ask for the microphone (voice input in that panel).
 
 ```sh

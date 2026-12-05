@@ -153,7 +153,7 @@ export FLEET_GH_IDENTITY=bot GH_CONFIG_DIR=<empty dir> PATH=<shim dir>:"$PATH" &
 `fleet gh-identity launcher <name> [--launcher <cmd>]` prints the launch command a session with
 that identity starts with (writing its shim) — the web server's spawn uses it. The pane carries the option `@fleet_gh_identity`; `fleet list --json` reports it as
 `gh_identity` (`null` = yours). Claude sessions only, for now. (Likewise `@fleet_embed` → `embed`:
-the app whose embedded Fleet panel started the session — see [Embed view](unspecified.md#embed-view).) `git push` is untouched — it uses
+the app whose embedded Fleet panel started the session — see the [embed spec](../plain/internal/core/embed.plain).) `git push` is untouched — it uses
 the machine's own credentials. Shim, empty config dir and note live in
 `${XDG_STATE_HOME:-~/.local/state}/fleet/gh-identities/<name>/`.
 
@@ -202,7 +202,7 @@ Slack app (bridge) and sets host, directory, model, duration and who may — liv
 
 ### Veranda connections
 
-Opt-in, and only with a `veranda` section in the config ([details](unspecified.md#veranda-connections)):
+Opt-in, and only with a `veranda` section in the config ([spec](../plain/internal/core/veranda-connections.plain)):
 Veranda is a **separate** self-hosted group chat (not part of Fleet) for people who are not on
 the tailnet. For a while, a session talks with the guests in one Veranda room: what they write
 there is typed into it, and it answers there. Without the section, nothing runs, polls or shows.

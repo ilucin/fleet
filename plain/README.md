@@ -17,15 +17,12 @@ plain/
     fleet.plain        import module: shared concepts, stack, test rules
     core/<module>.plain     the core: sessions, hosts, spawn, bridges, web server…
     features/<module>.plain the optional features of web/lib/features.mjs
-    clients/<module>.plain  the native clients of the web server (the iOS app)
+    clients/<module>.plain  the native clients of the web server (the iOS app, the desktop app)
   architecture/        the repo's architecture fragment (its own grammar, not PlainLang)
 ```
 
 Every module imports `internal/fleet`. A module that needs another module's concepts `requires`
 it and uses only what that module lists in `exported_concepts`.
-
-Not specified here: Veranda connections, the Fin/Brain desktop profiles and the embed view. Until
-they are, Veranda and the embed view are described in `docs/unspecified.md`.
 
 ## Conventions
 
@@ -65,6 +62,7 @@ they are, Veranda and the embed view are described in `docs/unspecified.md`.
 | Module | Key | Specs | What it covers |
 | --- | --- | --- | --- |
 | `internal/fleet` | – | – | shared concepts, stack and test rules |
+| `internal/clients/desktop` | `desk` | 32 | The desktop app: Fleet.app (a Tauri 2 shell around a web server's UI) and its profile apps Fin.app and Brain.app. Which server it opens, the start page and starting a server, failover, windows, menu, links, `fleet://` links, the overlay chrome and its one IPC grant, profiles, and `bundle.sh`. |
 | `internal/clients/ios` | `ios` | 20 | The iOS app's shell: connecting and signing in to one web server, Settings and Appearance, list polling, toasts, its HTTP client with every route it calls, and the run, device and TestFlight scripts. |
 | `internal/clients/ios-input` | `iosin` | 26 | What the iOS app sends: the chat composer with attachments, voice takes and transcription, voice mode with replies read aloud, and the New session form with Hand off and Sibling. |
 | `internal/clients/ios-ui` | `iosui` | 33 | The iOS app's reading screens: the session list (scope, host and kind filters, stack groups, rows), a session's chat (messages, questions, file links and previews) and the details sheet with snooze, close and deactivate. |
@@ -74,6 +72,7 @@ they are, Veranda and the embed view are described in `docs/unspecified.md`.
 | `internal/core/config` | `config` | 30 | The per-machine config file: where it lives, how a missing or broken file is read, the top-level keys, `fleet init`, `fleet config`, `fleet install`, `fleet doctor` and the `spawn: false` switch. |
 | `internal/core/diff-review` | `diff` | 45 | The diff reviewer: a session's checkouts and PRs diffed against their base, comment threads typed into the session, side questions answered by a read-only fork, a PR reviewed without a session with notes kept in Fleet, and PlainLang specs read as specs. |
 | `internal/core/discovery` | `disc` | 42 | How Fleet finds the live agent sessions on a host, titles them, measures their context and resolves a target, and what `fleet list` prints. |
+| `internal/core/embed` | `embed` | 12 | The embed view (`#/embed`): one directory's sessions and their chat for another app to frame; its URL and parameters, allowed directories, list, New session, the session screen without Fleet's navigation, and the `embed` label that sets those sessions aside in Fleet's own list. |
 | `internal/core/github-connections` | `ghc` | 29 | GitHub connections: a session follows one pull request as the bridge host's GitHub account. Review requests, replies in its review threads and mentions are typed in; a review request can start a session; `fleet github`, the routes and the web UI. |
 | `internal/core/github-identities` | `ghid` | 13 | GitHub identities: a spawned Claude session that acts on GitHub as a GitHub App instead of as the user. The `ghIdentities` config, `fleet gh-identity`, `--gh-identity` and `FLEET_GH_IDENTITY`, how such a session is launched, and how the identity passes through spawns, bots, schedules and web spawns. |
 | `internal/core/grouping` | `group` | 33 | Smart grouping: `fleet group` sorts the live sessions into stable work-stream groups with a model, or by repository; the one host that runs it for the fleet, `/api/groups`, hand edits from the board, and the Board view of the web UI. |
@@ -94,6 +93,7 @@ they are, Veranda and the embed view are described in `docs/unspecified.md`.
 | `internal/core/stacks` | `stack` | 58 | Session stacks: sessions on one or several hosts sharing one StackBrief; the stack file, members, the lead and the context lines siblings start with, `fleet stack`, `stacks.*` and `web.stacks.syncMinutes`, the stack routes and how the web UI groups a stack. |
 | `internal/core/tmux` | `tmux` | 20 | The `fleet tmux` commands — list, enter, last, new, kill, rename and stale — that manage the tmux sessions of a host, with their matching rules and JSON shapes. |
 | `internal/core/usage` | `usage` | 36 | Subscription usage and fallback: `fleet usage` (the Claude and ChatGPT plan limits), the `usage` config, which harness a spawn at its limit starts on, the usage alerts, and the web routes and screens for them. |
+| `internal/core/veranda-connections` | `ver` | 52 | Veranda connections (opt-in): a session talks, for a while, with the guests of one room of Veranda, a separate self-hosted group chat. The `veranda` config, the bot API, passphrases, shared rooms, what Fleet enforces, guest text, files and polls in the prompt, delivery, sleep and wake, the end, state and audit, `fleet veranda`, the routes and the web UI. |
 | `internal/core/web-access` | `access` | 14 | Who may reach a Fleet web server: the listen addresses, the Host and Origin guard, the optional token auth (`web.auth`) and the sandbox of the file-serving routes. |
 | `internal/core/web-api` | `api` | 19 | The cross-cutting rules of the web server's HTTP API: error shape and status codes, `/api/health`, `/api/settings`, the local entry and warm snapshot of `/api/fleet`, static UI serving with its \"not built\" page and default palette, and `fleet web serve\|build\|install-service`. |
 | `internal/core/web-chat` | `chat` | 38 | The session chat of the web UI and what serves it: reading a transcript into messages, Claude's AskUserQuestion prompts, uploads, file links and previews, composer autocomplete and quick replies, \"Open in editor\" links, the wrapping of untrusted text and the `claude -p` login hint. |
