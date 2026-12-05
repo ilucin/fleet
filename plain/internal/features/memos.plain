@@ -1,0 +1,197 @@
+---
+description: "Voice memos (`#/memos`): recording a conversation in segments, transcribing each with the memo vocabulary, titling it with `claude -p`, the markdown file it is saved as (`web.memos`), the memo routes and screens."
+key: memos
+import:
+  - internal/fleet
+requires:
+  - internal/features/dictation
+---
+
+***definitions***
+
+- :MemoRecording: is one recorded conversation on the server, the directory `<audioDir>/<rec>`, `<rec>` being the id the browser gave it.
+  - `<nnn>.<ext>`: the audio of segment `<nnn>` (0-based, three digits); `<nnn>.txt`: its transcript.
+  - `meta.json`: `{ firstSegmentAt, memo, segments, startedAt, durationMs, titleGenerated }`; `memo` is the id of the markdown file it was saved as.
+
+- :Memo: is the markdown file `<dir>/<id>.md` a :MemoRecording: is saved as; its id is the file name without `.md`.
+  - Frontmatter lines, in this order: `title` (a JSON string), `created`, `duration`, `recording`, `status`.
+  - The body is the transcript.
+
+- :MemosSettings: are the :Config: key `web.memos` of one machine, read by its :WebServer: at start: `{ dir, audioDir, model, vocabulary }`.
+  - `dir`: where each :Memo: is saved as markdown (a folder of a notes repo, say).
+  - `audioDir`: where the audio of each :MemoRecording: is kept.
+  - `model`: the model that titles a :Memo:.
+  - `vocabulary`: names and terms every segment's transcription should expect.
+
+- :MemoSummary: is how the memo routes describe a :Memo:: `{ id, title, created, durationSec, recording, status, words, preview }`.
+
+- :MemoRecorder: is the one memo recorder of the :WebUi:; it keeps recording while the :User: looks at other screens.
+
+***functional specs***
+
+> spec: §memos.config
+- :MemosSettings: default to `dir` `~/.local/share/fleet/memos`, `audioDir` `~/.local/share/fleet/memo-audio`, `model` `haiku` and `vocabulary` `[]`.
+  - `vocabulary` entries are trimmed and empty ones dropped.
+  - A value that breaks these rules stops the :WebServer: at start with the quoted message.
+  - `web.memos` not an object: `config.web.memos must be an object { dir, audioDir, model, vocabulary }`.
+  - `vocabulary` not an array of text: `config.web.memos.vocabulary must be an array of strings (names and terms the transcription should expect)`.
+  - `dir` or `audioDir` empty or not text: `config.web.memos.<key> must be a non-empty string`; neither absolute nor starting with `~`: `config.web.memos.<key> must be absolute or start with ~: <value>`.
+  - `model` not made of letters, digits and `._[]-`: `config.web.memos.model must be a model id (letters, digits and ._[]-)`.
+
+> spec: §memos.availability
+- The memo routes are served by the :WebServer: the browser talks to, whichever :Host: holds the sessions.
+  - With memos switched off (§feat.off-normalized), every route under `/api/memos` answers 501 `voice memos are not available on this server`.
+  - `GET /api/settings` carries `memos: { enabled }`: memos switched on and transcription on (§dict.enabled).
+
+> spec: §memos.segment-route
+- `PUT /api/memos/recordings/:rec/segments/:n` with one segment's audio as the body stores it, then transcribes it.
+  - It answers `{ stored: true, transcribed: true, chars }`, or `{ stored: true, transcribed: false, error }` when the transcription fails; the audio stays for a later try.
+  - The audio is saved as `<audioDir>/<rec>/<nnn>.<ext>`, replacing an earlier upload of segment `<n>` and its transcript.
+  - The first stored segment of a :MemoRecording: sets its `firstSegmentAt` to the time it arrived.
+
+  ***acceptance tests***
+  - `PUT /api/memos/recordings/20261205-143000-ab12/segments/0` with 2 MB of `audio/webm` creates `20261205-143000-ab12/000.webm` and `000.txt`, and answers `transcribed: true` with the transcript's length.
+
+> spec: §memos.segment-refusals
+- `PUT …/segments/:n` refuses a segment it cannot store, and stores nothing.
+  - Transcription off (§dict.enabled): 501 `voice memos are off: no transcription key on this server`.
+  - `<rec>` not matching `^[a-z0-9][a-z0-9-]{7,63}$`: 400 `invalid recording id`.
+  - `<n>` above 499: 400 `invalid segment number`.
+  - An unknown audio type, a body over 25 MB, or a body that breaks off: answered as `POST /api/transcribe` answers them (§dict.transcribe-refusals).
+  - An empty body: 400 `empty segment`.
+
+> spec: §memos.segment-transcription
+- A segment is transcribed by the :Transcriber: with the memo prompt, followed by the last 200 characters of the previous segment's transcript.
+  - The memo prompt is `Razgovor kolega o poslu i idejama, hrvatski ili engleski, latinica.`, plus ` Pojmovi: <terms>.` when there is a `vocabulary`.
+  - `<terms>` are the `vocabulary` entries, whitespace collapsed, joined by `, `; an entry that would take the list over 1500 characters is left out.
+  - The previous transcript is appended as §dict.prompt appends a hint; Scribe's keyterms come from the `Pojmovi:` list only (§dict.keyterms).
+  - Its transcript is written to `<nnn>.txt`.
+  - No length is sent, so the words-per-second check of §dict.made-up-text is skipped; a prompt echo is still dropped.
+
+> spec: §memos.finish-route
+- `POST /api/memos/recordings/:rec/finish` with `{ segments, startedAt, durationMs }` saves the :MemoRecording: as a :Memo: and answers the :Memo: as `GET /api/memos/:id` does.
+  - `segments` is how many there are; `startedAt` and `durationMs` are in milliseconds.
+  - Segments without a transcript are transcribed first.
+  - A segment that still fails becomes the line `> ⚠ Segment <i> of <segments> is not transcribed yet: <first line of the error>`, `<i>` counted from 1, and the :Memo: is `partial`.
+  - The transcripts, trimmed, are joined by a blank line; empty ones are left out.
+  - One finish of a :MemoRecording: runs at a time; another waits for it.
+
+  ***acceptance tests***
+  - A recording of three uploaded segments whose second failed to transcribe twice is saved with the first and third transcript and the line `> ⚠ Segment 2 of 3 is not transcribed yet: transcription timed out`, `status: partial`.
+
+> spec: §memos.finish-refusals
+- `POST …/finish` refuses a recording it cannot save.
+  - An invalid `<rec>`: 400 `invalid recording id`.
+  - `segments` not a whole number from 1 to 500: 400 `segments must be a positive integer`.
+  - A segment from 0 to `segments − 1` that was never stored: 409 `segment <n> was never uploaded`.
+
+> spec: §memos.title
+- A new :Memo: is titled by `claude -p --model <model>`, with the transcript without its `> ⚠` lines, cut to 12000 characters.
+  - The prompt asks for a title of at most 8 words, in the conversation's main language, naming what it is about, with no quotes or final punctuation.
+  - The answer's first non-empty line is used, without a leading `title:` or `naslov:`, leading `#`, and quotes, `*`, `_` or backticks around it, cut to 100 characters.
+  - An empty transcript, a failed call or an empty answer gives `Memo <date> <time>`, the start's local date and `%H:%M` time.
+  - The call runs as the briefs module's model calls do, with `--strict-mcp-config` and the tools disallowed, and is given 120 seconds.
+
+> spec: §memos.file-name
+- A new :Memo: is `<dir>/<date>-<slug>.md`, `<date>` the local date it started.
+  - `<slug>` comes from the title the model gave, else from `memo-<time>` (`%H:%M`), else is `memo`.
+  - When the name is taken, `-2`, `-3` and so on are added.
+  - `dir` is created when missing; the file is written whole or not at all.
+
+> spec: §memos.slug
+- A slug is the title in lowercase ASCII, at most 60 characters.
+  - `đ` becomes `d` and accents are dropped.
+  - Every run of other characters than `a`–`z` and `0`–`9` becomes `-`; dashes at either end are removed.
+
+  ***acceptance tests***
+  - The title `Kickoff s Markom: API v2!` gives the slug `kickoff-s-markom-api-v2`.
+
+> spec: §memos.file-format
+- A :Memo: file is a frontmatter block followed by a blank line, the transcript and a final newline.
+  - `title`: the title as a JSON string.
+  - `created`: the start as local ISO time to the second with its UTC offset (`±hh:mm`); the start is `startedAt`, else the first segment's arrival, else now.
+  - `duration`: `durationMs` as `"<m>:<ss>"`, or `"<h>:<mm>:<ss>"` from an hour, quoted; `"0:00"` without it.
+  - `recording`: `<rec>`; `status`: `done`, or `partial` when a segment is not transcribed.
+
+> spec: §memos.refinish
+- Finishing a :MemoRecording: that was saved before rewrites the same :Memo: file.
+  - Its title stays, unless it was not generated by the model and every segment is now transcribed; then a title is asked for again and used when the model gives one.
+  - Renaming a :Memo: counts as a generated title.
+
+> spec: §memos.list-route
+- `GET /api/memos` answers `{ dir, memos }`: a :MemoSummary: per :Memo: in `dir`, newest `created` first, then by id descending.
+  - Only `.md` files whose id is valid (§memos.memo-id) and whose frontmatter has `recording` are listed.
+  - A missing `dir` lists none.
+
+> spec: §memos.summary
+- A :MemoSummary: is read from the :Memo: file.
+  - `title`: the frontmatter title, else the id; `created`: as written, or `null`.
+  - `durationSec`: `duration` in seconds, or `null`; `status`: `partial` when written so, else `done`.
+  - `words` and `preview` count the body without its `> ⚠` lines, whitespace collapsed.
+  - `preview`: the first 160 characters, cut back to a whole word and ended with `…` when longer.
+
+> spec: §memos.memo-id
+- A valid :Memo: id starts with a letter or digit, has at most 121 letters, digits, `.`, `_` or `-`, and holds no `..`.
+
+> spec: §memos.get-route
+- `GET /api/memos/:id` answers the :MemoSummary: plus `transcript` (the body, trimmed) and `path` (the file's absolute path).
+  - An invalid id: 400 `invalid memo id`.
+  - No such file, or one without `recording`: 404 `memo not found`.
+
+> spec: §memos.rename-route
+- `PUT /api/memos/:id` with `{ title }` sets the title and answers the :Memo:.
+  - The title has its whitespace collapsed, is trimmed and cut to 100 characters; empty answers 400 `title is required`.
+  - Only the frontmatter `title` line is rewritten; an edited body stays.
+
+> spec: §memos.delete-route
+- `DELETE /api/memos/:id` removes the :Memo: file and its :MemoRecording: directory, and answers `{ deleted: <id> }`.
+
+> spec: §memos.retry-route
+- `POST /api/memos/:id/retry` finishes the :Memo:'s :MemoRecording: again with the `segments`, `startedAt` and `durationMs` it was saved with (§memos.refinish).
+  - No valid `recording` in the file: 409 `this memo has no recording to retry`.
+  - The :MemoRecording: has no saved `segments`: 409 `the recording of this memo is gone`.
+
+> spec: §memos.route-errors
+- A memo route with the wrong method answers 405 `method not allowed`; a path under `/api/memos/` that names no route answers 404 `not found`.
+  - `GET /api/memos`; `PUT …/segments/:n`; `POST …/finish`; `GET`, `PUT` and `DELETE /api/memos/:id`; `POST /api/memos/:id/retry`.
+
+> spec: §memos.recorder
+- The :MemoRecorder: records the microphone in segments of 5 minutes, each a complete audio file, with no limit on the length.
+  - A recording's id is `<yyyymmdd>-<hhmmss>-<4 letters or digits>`, from the local start time.
+  - The microphone runs with noise suppression and gain control on, and echo cancellation off, at 48 kbit/s.
+  - Audio is stored in the browser's IndexedDB `fleet-memos` in 5-second chunks as it is recorded.
+  - The screen is kept awake while recording, and taken again when the app is shown.
+  - The microphone ending (another app, a call) stops the recording and keeps what was recorded.
+
+> spec: §memos.upload
+- Each finished segment is uploaded at once; after the last segment of a stopped recording, `finish` is called.
+  - A segment's chunks are dropped from the browser once the server stored it.
+  - An empty last segment (stopped right after a cut) is not part of the :Memo:.
+  - A stopped recording with no uploaded segment is dropped.
+  - A failed upload or `finish` is retried after 5, 15, 30, 60, then every 120 seconds, and at once when the network or the app comes back.
+
+  ***acceptance tests***
+  - A 12-minute recording uploads segments 0 and 1 while it is recorded; stopping uploads segment 2 and calls `finish` with `segments: 3` and `durationMs` 720000.
+
+> spec: §memos.recover
+- At start the :WebUi: retries every recording left in the browser.
+  - A recording whose tab stopped updating it for 30 seconds is taken as stopped at its last update, and saved.
+  - Each saved :Memo: shows the toast `Saved: <title>` with `Open`; a partial one adds `Part of it is not transcribed yet — open it to retry.`
+
+> spec: §memos.screen
+- `#/memos` shows a record button, the elapsed time and an input level while recording, the recordings not yet saved, and the :MemoSummary: list.
+  - Each recording not yet saved shows `Saving…`, `Recording interrupted — saving` or `Not saved yet` with its length; a failed one has `Retry now` and `Discard` (`Discard this recording?`).
+  - Each :Memo: row shows its title, when, length and word count, and opens `#/memos/<id>`.
+  - No memos: `No memos yet. Tap record when a conversation is worth keeping.`; below the list: `Saved as markdown in <dir>`.
+  - With memos off (§memos.availability) it shows that the server has no transcription key instead of the record button.
+
+> spec: §memos.detail
+- `#/memos/<id>` shows the :Memo:'s title, editable up to 100 characters, its when, length and word count, and the transcript as markdown.
+  - `Start session` opens the new-session form on :ThisHost:, in the :Memo:'s folder, with a prompt to read the memo at its path and give key points, decisions and action items.
+  - `Copy text` and `Copy path`; `Retry transcription` on a partial :Memo:; `Delete` after `Delete “<title>”?`.
+  - An empty transcript shows `No speech was recognized.`
+
+> spec: §memos.entry-points
+- Voice memos are reached from the module menu (`Voice memos`), `Mod+Shift+M`, and, on a phone's session list, a red record button.
+  - The record button starts recording and opens `#/memos`; while recording it is a red pill with the elapsed time that opens `#/memos`.
+  - They are offered as §feat.ui-active says.
