@@ -1,0 +1,224 @@
+---
+description: "Dictation: the web UI's one voice recorder behind every microphone button, the server's transcription route (`POST /api/transcribe`) with OpenAI or ElevenLabs Scribe, the speech keys, `web.voice` and the kept takes."
+key: dict
+import:
+  - internal/fleet
+exported_concepts:
+  - ":SpeechKey:"
+  - ":Transcriber:"
+  - ":VoiceRecorder:"
+  - ":TranscriptionHint:"
+---
+
+***definitions***
+
+- :SpeechKey: is an API key a :WebServer: reads by its name, never from the :Config:: the environment variable of that name, else on macOS the Keychain generic password whose service is that name.
+  - `OPENAI_SPEECH_TO_TEXT_API_KEY`: OpenAI speech to text.
+  - `ELEVENLABS_API_KEY`: ElevenLabs Scribe.
+  - `OPENAI_TEXT_TO_SPEECH_API_KEY`: OpenAI text to speech (the operator module).
+
+- :Transcriber: is the part of a :WebServer: that turns recorded audio into text through OpenAI or ElevenLabs Scribe, for dictation, voice memos and the operator.
+
+- :VoiceSettings: are the :Config: key `web.voice` of one machine, read by its :WebServer: at start: `{ provider, language, keepTakes, takesDir }`.
+  - `provider`: which service transcribes first, `openai` or `elevenlabs`.
+  - `language`: the language code Scribe is pinned to, such as `hr`.
+  - `keepTakes`: how many transcribed takes are kept on disk; `takesDir`: where.
+
+- :TranscriptionHint: is a short text of words a take is likely to contain (a session name, a repo), sent with the take to steer the :Transcriber:.
+
+- :KeptTake: is one transcribed take saved under `takesDir` to compare transcription models on: `<stamp>.<ext>` with the audio and `<stamp>.json` with its text.
+
+- :VoiceRecorder: is the one full-screen recorder of the :WebUi: that every microphone button opens; a centred card on a desktop, a dialog that stacks over the new-session dialog.
+
+- :VoiceTake: is one recording made with the :VoiceRecorder:, kept in the browser until its text is delivered or discarded.
+  - `id`, `startedAt`, `mimeType`, `hint` (its :TranscriptionHint:), `label` (where it was recorded, such as `Operator`), `durationMs`, `heartbeat`, `error`.
+
+- :VoiceTarget: is what a microphone button gives the :VoiceRecorder:: a label, a :TranscriptionHint:, where the text goes, and whether the text is held for confirmation first.
+
+***functional specs***
+
+> spec: §dict.key-lookup
+- A :SpeechKey: is looked up when it is first needed.
+  - The environment variable, trimmed, wins when it is not empty.
+  - Otherwise, on macOS only, `security find-generic-password -s <name> -w` is run with a 5-second limit.
+  - A found key is kept for the life of the :WebServer:; a missing key is looked up again after 60 seconds.
+
+> spec: §dict.enabled
+- Transcription is on when the `OPENAI_SPEECH_TO_TEXT_API_KEY` is found, or when `web.voice.provider` is `elevenlabs` and the `ELEVENLABS_API_KEY` is found.
+  - `GET /api/settings` carries `transcribe: { enabled }`.
+  - The dictation microphones are offered as §feat.ui-active says; the :WebServer: keeps its transcription route even with dictation switched off (§feat.off-normalized).
+
+> spec: §dict.transcribe-route
+- `POST /api/transcribe?hint=<words>&ms=<length>` with the recorded audio as the body answers `{ text, model }`.
+  - It is always served by the :WebServer: the browser talks to, whichever :Host: the :Session: is on.
+  - `hint` is the :TranscriptionHint:; `ms` is the recording's length in milliseconds as the browser measured it, optional.
+  - `text` is empty when the take held no believable speech (§dict.made-up-text).
+  - Another method answers 405 `method not allowed`.
+
+  ***acceptance tests***
+  - A 4-second webm take sent with `hint=fleet, api` and `ms=4000` to a server with only the OpenAI key answers `{ "text": "Merge the PR.", "model": "gpt-4o-transcribe" }`.
+
+> spec: §dict.transcribe-refusals
+- `POST /api/transcribe` refuses a take it cannot transcribe, and calls no service.
+  - Transcription off (§dict.enabled): 501 `voice input is off: no OPENAI_SPEECH_TO_TEXT_API_KEY on this server`.
+  - A `Content-Type` that is not a known audio type: 415 `expected an audio body (webm, ogg, mp4, mp3 or wav)`.
+  - A body over 25 MB, by `Content-Length` or as it streams: 413 `recording too large (max 25 MB)`.
+  - An empty body: 400 `empty recording`; a body that breaks off: 400 with the read error.
+  - Under 1024 bytes with `ms` of 1000 or more: 422 `the recording holds no audio: the microphone gave nothing`.
+
+> spec: §dict.audio-types
+- The known audio types are `audio/webm`, `audio/ogg`, `audio/mp4`, `audio/x-m4a`, `audio/mpeg`, `audio/wav` and `audio/x-wav`.
+  - Parameters such as `;codecs=opus` are ignored, and case does not matter.
+  - The file sent on is named `voice.<ext>`: `webm`, `ogg`, `m4a`, `mp3` or `wav`.
+
+> spec: §dict.provider-order
+- The :Transcriber: asks ElevenLabs Scribe first when `web.voice.provider` is `elevenlabs` and the `ELEVENLABS_API_KEY` is found; otherwise it asks OpenAI.
+  - When Scribe fails and the `OPENAI_SPEECH_TO_TEXT_API_KEY` is found, OpenAI transcribes the take instead.
+  - When Scribe fails and there is no OpenAI key, Scribe's error is the answer.
+
+  ***acceptance tests***
+  - With `provider` `elevenlabs`, both keys, and Scribe answering 500, a take is transcribed by OpenAI and answers `model` `gpt-4o-transcribe`.
+
+> spec: §dict.openai-request
+- An OpenAI transcription is a multipart `POST https://api.openai.com/v1/audio/transcriptions` with `Authorization: Bearer <key>`, given 120 seconds.
+  - Fields: `model` `gpt-4o-transcribe`, `prompt` (§dict.prompt), `response_format` `json`, and the `file`.
+  - The answer's `text`, trimmed, is the transcript.
+
+> spec: §dict.prompt
+- The OpenAI prompt is a fixed base followed by the :TranscriptionHint:.
+  - The base is `Glasovna poruka za AI coding agenta, hrvatski ili engleski, latinica. Pojmovi: Claude, fleet, tmux, commit, PR, branch.`
+  - The hint has its whitespace collapsed, is trimmed and cut to 400 characters, and follows the base after one space.
+  - An empty hint leaves the base alone.
+
+> spec: §dict.scribe-request
+- A Scribe transcription is a multipart `POST https://api.elevenlabs.io/v1/speech-to-text` with the header `xi-api-key: <key>`, given 120 seconds.
+  - Fields: `model_id` `scribe_v2`, `language_code` when `web.voice.language` is set, `tag_audio_events` `false`, one `keyterms` field per term (§dict.keyterms), and the `file`.
+  - The answer's `text`, trimmed, is the transcript.
+
+> spec: §dict.keyterms
+- The Scribe keyterms are the words `Claude`, `fleet`, `tmux`, `commit`, `PR`, `branch`, `worktree`, followed by the take's own words.
+  - A take of `POST /api/transcribe`: the words of its :TranscriptionHint:, split at every character that is not a letter or digit.
+  - A take sent with a prompt and no hint (a memo segment): the comma-separated terms after `Pojmovi:` in that prompt, up to the next `.`.
+  - Each term keeps only letters, digits and single spaces, trimmed, at most 40 characters.
+  - A term of fewer than 2 characters or only digits is dropped; a repeat, ignoring case, is dropped.
+  - At most 50 terms are sent.
+
+  ***acceptance tests***
+  - The hint `api-public-specs, fleet` gives the seven base words followed by `api`, `public` and `specs`; `fleet` is already there.
+
+> spec: §dict.service-errors
+- A failing service call answers an error the browser can show; its status never reads as the browser's own login failing.
+  - The service cannot be reached: 502 `transcription service unreachable: <reason>`.
+  - No answer within 120 seconds: 504 `transcription timed out`.
+  - The service answers an error: `transcription failed: <message>`, status 429 when the service said 429, else 502.
+  - `<message>` is OpenAI's `error.message`, Scribe's `detail.message` or text `detail`, else `HTTP <status>`.
+
+> spec: §dict.made-up-text
+- A transcript that the take cannot hold is dropped, and the route answers it as `text: ""`.
+  - An OpenAI transcript that echoes the prompt is dropped (§dict.prompt-echo).
+  - A transcript of more than 3 words at more than 6 words per second of `ms` is dropped; without `ms` this check is skipped.
+
+  ***acceptance tests***
+  - A take with `ms=1000` that comes back as `Ovo je jedna vrlo duga rečenica koju nitko nije izgovorio` (10 words) answers `text: ""`.
+
+> spec: §dict.prompt-echo
+- An OpenAI transcript echoes the prompt when one of these holds, with both texts lowercased and every run of non-letters and non-digits made one space.
+  - The transcript has at least 20 characters and is found inside the prompt.
+  - The transcript contains the prompt's first 30 characters.
+  - The transcript names three or more of the prompt's hyphenated words, such as `api-public-specs`.
+
+> spec: §dict.failed-take-kept
+- A take whose transcription fails is saved on the :WebServer: as `~/.local/share/fleet/voice-failed/<time>.<ext>` before the error is answered.
+  - `<time>` is the ISO time in UTC with `:` and `.` replaced by `-`.
+  - When it is saved, ` (the recording is kept on the server)` is added to the error message.
+
+> spec: §dict.voice-config
+- :VoiceSettings: default to `provider` `openai`, no `language`, `keepTakes` 0 and `takesDir` `~/.local/share/fleet/voice-takes`.
+  - A value that breaks these rules stops the :WebServer: at start with the quoted message.
+  - `web.voice` not an object: `config.web.voice must be an object { provider, language, keepTakes, takesDir }`.
+  - `provider` other than `openai` or `elevenlabs`: `config.web.voice.provider must be "openai" or "elevenlabs": <value>`.
+  - `language` not 2–3 lowercase letters: `config.web.voice.language must be a language code like "hr" (ElevenLabs only): <value>`.
+  - `keepTakes` not a whole number from 0: `config.web.voice.keepTakes must be an integer >= 0: <value>`.
+  - `takesDir` empty or not text: `config.web.voice.takesDir must be a non-empty string`; neither absolute nor starting with `~`: `config.web.voice.takesDir must be absolute or start with ~: <value>`.
+
+> spec: §dict.keep-takes
+- With `keepTakes` above 0, every take of `POST /api/transcribe` that gives text is saved as a :KeptTake:, and only the newest `keepTakes` stay.
+  - `<stamp>` is the ISO time in UTC with `:` and `.` replaced by `-`.
+  - The `.json` holds `{ text, model, prompt, keyterms, durationMs, type, bytes }`, indented by two spaces.
+  - Takes are ordered by `<stamp>`; both files of each older take are removed.
+  - A take that cannot be saved is still answered.
+
+  ***acceptance tests***
+  - With `keepTakes` 2, three takes in a row leave the audio and `.json` files of the second and third take in `takesDir`.
+
+> spec: §dict.alt-transcription
+- After a :KeptTake: is saved, the other service transcribes the same take in the background, when its key is found.
+  - The other service is OpenAI when Scribe gave the text, else Scribe.
+  - Its result is added to the `.json` as `alt: { model, text, ms }`, `ms` being how long it took; a failure is `alt: { model, error, ms }`.
+  - A :KeptTake: removed in the meantime is left alone.
+
+> spec: §dict.voice-log-route
+- `POST /api/voice-log` with a JSON event from the :VoiceRecorder: writes one line `voice: <event> <key>=<value> …` to the server log and answers `{ ok: true }`.
+  - The event name keeps letters, digits, `_` and `-`, at most 32 characters; without a name nothing is logged.
+  - Only the first 16 entries count, and only keys of a letter followed by at most 23 letters, digits or `_`.
+  - Numbers are rounded to three decimals; `true` and `false` stay; text has its whitespace collapsed, is cut to 80 characters and is written JSON-quoted; anything else is left out.
+
+> spec: §dict.mic-buttons
+- The :WebUi: has three dictation microphone buttons, each opening the :VoiceRecorder:.
+  - A :Session:'s message box, labelled `Message`, hinted with the :Session:'s title and the last segment of its cwd, joined by `, `.
+  - The first prompt of the new-session form, hinted with the last segment of the chosen directory.
+  - The talk panel of an architecture map.
+  - The text goes into its field at once, after what is there: one space between them unless the field is empty or ends in whitespace.
+
+> spec: §dict.recorder-start
+- The :VoiceRecorder: opens the microphone when a button is tapped, showing that it is opening until recording begins.
+  - A page that is not HTTPS or localhost shows `The microphone needs HTTPS (or localhost)`; a browser without recording shows `This browser cannot record audio`.
+  - Refused access shows `Microphone access was denied`; no device shows `No microphone found`.
+  - The microphone runs with echo cancellation and gain control on, and noise suppression off.
+  - The format is the first the browser records of `audio/webm;codecs=opus`, `audio/webm`, `audio/mp4`, `audio/ogg;codecs=opus`, at 48 kbit/s.
+
+> spec: §dict.recorder-screen
+- While recording, the :VoiceRecorder: shows `Recording`, the elapsed time as `m:ss`, a live level, a large stop button and `Discard`.
+  - Its subtitle is `Speak — tap stop when you are done`, and `The microphone hears nothing` once 2.5 seconds have passed with a peak level under 0.01.
+  - Stop, or Enter, keeps recording 600 ms longer and then stops; `Discard` throws the take away.
+  - The screen is kept awake while recording.
+  - A take stops by itself after 10 minutes with the toast `Recording stopped` (`The 10-minute limit was reached.`).
+
+> spec: §dict.take-checks
+- A stopped take is checked before it is sent for transcription.
+  - Shorter than 400 ms: dropped with `Nothing sent` (`The recording was too short.`).
+  - 1 second or longer and under 1024 bytes: dropped with `The microphone gave no audio`.
+  - A take whose peak level stayed under 0.01 is still transcribed; for a held target its text is reviewed with the note `The level meter heard nothing while recording. Check the text before you send it.`
+
+> spec: §dict.delivery
+- A transcribed text goes to the field whose button opened the :VoiceRecorder:, and the recorder closes only once the text was taken or discarded.
+  - A :VoiceTarget: held for confirmation shows the text with `Sending in <n> s` for 5 seconds, then delivers it; `Send now` delivers at once.
+  - `Cancel` there opens the text for editing, with its buttons armed after 0.7 seconds.
+  - The field is closed: the text is offered for review with `The field this was for is closed. Copy the text, or discard it.`
+  - The send fails: the text is offered for review with `Not sent: <error>`.
+  - Review offers `Send` or `Insert`, `Copy` and `Discard`.
+
+  ***acceptance tests***
+  - On the Operator screen a take transcribed as `What is waiting on me?` shows `Sending in 5 s`; tapping `Cancel` opens the text for editing and nothing is sent.
+
+> spec: §dict.no-speech
+- A take that comes back with no text is handled by its length.
+  - 3 seconds or longer: it stays, shown as failed with `No speech was recognized in this recording.`
+  - Shorter: dropped with `Nothing sent` (`No speech was recognized.`).
+
+> spec: §dict.take-store
+- Every :VoiceTake: is kept in the browser's IndexedDB `fleet-voice` while it is recorded, its audio in one-second chunks, until its text is delivered or it is discarded.
+  - The recording tab updates the take's `heartbeat` every 5 seconds.
+  - A failed transcription shows `Couldn't transcribe` with the error and `Retry`, `Keep for later` and `Discard`; cancelling a running transcription shows it too.
+
+> spec: §dict.take-recovery
+- A :VoiceTake: whose `heartbeat` is over 30 seconds old is offered again, oldest first, 1.5 seconds after the :WebUi: starts.
+  - The toast `Unsent voice recording` names its label, time, length and how many more wait, with `Open`.
+  - `Open` shows `Unsent recording` with `Transcribe`, `Later` and `Discard`.
+  - Its text is always reviewed; `Send` or `Insert` delivers it to the newest open field.
+  - When one is handled, the next one is offered.
+
+> spec: §dict.recorder-log
+- The :VoiceRecorder: posts each step of a take to `POST /api/voice-log`, never the text.
+  - Events: `start`, `recording`, `stop` (length, bytes, chunks, peak), `no-audio`, `empty`, `transcribed` (characters), `transcribe-failed`, `delivered`, `deliver-failed`, `cancel`, `mic-failed`.
+  - Microphone track events (`track-ended`, `track-muted`, `track-unmuted`) and recorder errors are posted too.
