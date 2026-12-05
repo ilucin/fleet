@@ -1,0 +1,292 @@
+---
+description: "Bots (old name jobs): agent sessions a host starts from a recipe on a cron schedule, per new GitHub branch, or as one resident Slack session; their config, runs, the `fleet bots` commands, the launchd tick, and the web's jobs routes and Bots screen."
+key: bots
+import:
+  - internal/fleet
+requires:
+  - internal/core/spawn
+  - internal/core/schedule
+---
+
+***definitions***
+
+- :Bot: is one recipe under :Config: `bots.<name>` (or the old `jobs.<name>`) on the :Host: that runs it.
+  - Name: 1–40 characters of `A–Z a–z 0–9 _ -`.
+  - How it starts: exactly one of `schedule` (a :CronSchedule:), `on.github` (a :GithubTrigger:) or `on.slack` (a :ResidentTrigger:).
+  - `dir` (required), `prompt` or `promptFile` (at most one), `command`, `harness` (default `claude`), `model`, `ghIdentity`, `sessionName`.
+  - `enabled`: default `true`; `pull`: default `false`; `keep`: default `72h`; `closeDone`: default `24h`.
+  - Blank strings count as unset.
+
+- :CronSchedule: is a 5-field cron expression (minute, hour, day of month, month, weekday) in local time.
+  - Fields take `*`, lists, ranges, steps (`*/15`, and `5/20` meaning from 5 to the end), month names `jan`…`dec` and weekday names `sun`…`sat`, case ignored.
+  - Weekday `7` is Sunday; `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly` stand for their usual expressions.
+  - When both day fields are not `*`, a day matching either counts.
+
+- :GithubTrigger: is `on.github`: `{ repo, branch, every, backfill }`.
+  - `repo`: `owner/repo`, each part letters, digits, `-`, `_`, `.`.
+  - `branch`: a pattern without a leading `/` or whitespace (a leading `refs/heads/` is dropped); `*` matches within one `/` segment, `**` across segments, `?` one character other than `/`.
+  - `every`: seconds between polls, a number, `"<n>s"` or a span (`5m`); default and minimum 60.
+  - `backfill`: default `false`.
+
+- :ResidentTrigger: is `on.slack`: `{ channel, mode, task }`.
+  - `channel` (required): a link `https://<workspace>.slack.com/archives/<id>`, the id at least 9 characters of `A–Z 0–9` starting with `C` or `G`, nothing after it.
+  - `mode`: `mention` (default) or `proactive`; `task`: the connection's instructions.
+
+- :BotRun: is one start of a :Bot:: `{ id, trigger, startedAt, slot, outcome, reason, promptFile, sessions, subject?, pull? }`.
+  - `trigger`: `schedule`, `manual`, `github`, `resident`, `relink` or `remote`.
+  - `outcome`: `spawned`, `skipped`, `missed`, `failed` or `relinked`.
+  - `sessions`: `[{ tmuxSession, name, parent, at, closedAt }]`; `parent` is the tmux session of the bot session that spawned it, `null` for the first.
+  - `subject`: `{ kind: "branch", repo, branch, sha, url, goneAt }` for a `github` run.
+  - `pull`: `{ outcome, pulled, warning }` when the :Bot: has `pull: true`.
+
+- :BotState: is the file of one :Bot:: `<jobs dir>/<name>.json`, shaped `{ version: 1, lastSlot, runs, github? }`, with each run's first prompt in `<jobs dir>/<name>/<run id>.md`.
+  - The jobs dir is `$FLEET_JOBS_DIR`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/jobs`.
+  - `runs`: the latest 50 :BotRun: items, oldest first.
+
+- :BranchWatch: is the `github` part of a :BotState:: `{ watch, armed, lastPoll, lastOk, nextPoll, etag, error, rateRemaining, branches }`.
+  - `watch`: `<repo> <branch pattern>`; `error`: `{ kind, message, at }` or `null`, `kind` one of `auth`, `not-found`, `rate-limit`, `gh`, `other`.
+  - `branches`: `{ "<branch>": { sha, firstSeen, outcome, run, tmuxSession, reason } }`, `outcome` one of `starting`, `spawned`, `existing`, `adopted`, `failed`.
+
+- :RunTag: is `<bot>/<run id>`, carried by a bot session as `FLEET_JOB_RUN` in its tmux environment and as the tmux pane option `@fleet_job_run`.
+
+- :BotTick: is `fleet bots tick`: one pass over every :Bot: of :ThisHost:, then the :ScheduleTick:.
+
+***functional specs***
+
+> spec: §bots.config
+- The :FleetCli: reads :Bot: entries from :Config: `bots`, then `jobs`; a name in both uses the `bots` one and reports `jobs.<name>: also in bots — the bots one is used`.
+  - A bad :Bot: is skipped and reported as `<section>.<name>: <reason>`, printed as `warning: …` by the bots commands; the others still run.
+  - A section that is not an object reports `<section> must be an object of name → bot, not <value>`.
+  - An entry set to `null` counts as absent, so `fleet config set bots.<name> null` removes it.
+
+> spec: §bots.config-errors
+- A :Bot: entry is refused with these reasons.
+  - `a job name is 1-40 of [A-Za-z0-9_-]`; `a job is an object`; `<key> must be a string, not <value>`.
+  - More than one start: `set one of schedule, on.github, on.slack`; none: `schedule (or on.github, on.slack) is required`.
+  - `on.<key>: unknown trigger (github, slack)`; `on must be an object, not <value>`.
+  - `dir is required`; `set prompt or promptFile, not both`; ``unknown harness `<h>` ``.
+  - `enabled must be true or false, not <value>`; `pull must be true or false, not <value>`; ``ghIdentity `<g>` is not a valid name``.
+  - A bad `keep` or `closeDone` reports `keep: <span error>` or `closeDone: <span error>`, the span errors of §tmux.span.
+  - A :CronSchedule: with other than 5 fields: `` `<expr>`: a schedule has 5 fields (minute hour day month weekday), got <n> ``; a bad value: ``<field> `<v>` is not a number``, `<field> <n> is outside <min>-<max>`, ``<field> step `<s>` must be a positive number``, ``<field> range `<r>` runs backwards``.
+
+> spec: §bots.config-triggers
+- :GithubTrigger: and :ResidentTrigger: keys are checked when the :Bot: is read.
+  - Unknown keys: `on.github.<k>: unknown key (repo, branch, every, backfill)`, `on.slack.<k>: unknown key (channel, mode, task)`.
+  - `on.github.repo is required (owner/repo)`; ``on.github.repo `<r>` is not owner/repo``; `on.github.branch is required (e.g. release/*)`; ``on.github.branch `<b>` is not a branch pattern``.
+  - `on.slack.channel is required (the channel's link, …/archives/C…)`; ``on.slack.channel `<url>`: not a channel link (https://<workspace>.slack.com/archives/C…)``; ``on.slack.mode `<m>`: mention or proactive``.
+  - A resident with `keep` or `closeDone` set is refused: `<key>: a resident bot (on.slack) keeps its session — pause the bot to stop it`; its `keep` and `closeDone` are `never`.
+
+> spec: §bots.cron-text
+- A :CronSchedule: is described in words as `scheduleText`.
+  - `0 7 * * *` → `Every day at 07:00`; `0 7 * * 1-5` → `Weekdays at 07:00`; `30 6 * * sat,sun` → `Weekends at 06:30`.
+  - `0 7,13 * * *` → `Every day at 07:00 and 13:00`; `0 9 * * mon,fri` → `At 09:00, on Mon and Fri`.
+  - `* * * * *` → `Every minute`; `@hourly` → `Every hour`; `15 * * * *` → `Every hour at :15`; `*/15 * * * *` → `Every 15 minutes`.
+  - `*/15 9-17 * * 1-5` → `Weekdays every 15 minutes, 09:00–17:59`; `0 0 1 * *` → `At 00:00, on the 1st of the month`.
+  - `0 8 1,15 jan,jul *` → `At 08:00, on the 1st and 15th of the month, in Jan and Jul`; `0 0 13 * fri` → `At 00:00, on the 13th of the month or on Fri`.
+  - A :GithubTrigger: reads `New branch <pattern> in <repo>`; a :ResidentTrigger: `Resident in Slack <channel id> (<mode>)`.
+
+> spec: §bots.state-file
+- A :BotState: is written whole to a temporary file renamed into place, keeping only the latest 50 runs; a missing or unreadable one counts as empty.
+
+> spec: §bots.schedule-due
+- A :BotTick: fires a scheduled :Bot: when the latest :CronSchedule: slot at or before now (looking back up to 8 days) is newer than its `lastSlot`, and stores that slot as `lastSlot`.
+  - A :Bot: with no `lastSlot`, or a paused one, only sets `lastSlot` to now (or keeps a later one) and runs nothing; so a :Bot: never fires on the tick that first sees it, nor for slots while paused.
+  - A slot more than 6 hours old adds a `missed` run with reason `<when> was too long ago (machine off or asleep?)` and starts nothing.
+  - A due slot while a session of the :Bot: is `busy` adds a `skipped` run with reason `still working: <tmux sessions, comma-separated>`.
+
+  ***acceptance tests***
+  - A :Bot: `0 7 * * *` is added at 08:00. The 08:00 tick runs nothing; the 07:00 tick next day starts run `<YYYYMMDD>-0700` in tmux session `<bot>-<MMDD>-0700`.
+  - The machine is off from 06:00 to 14:00. The 14:00 tick records the 07:00 slot as `missed`.
+
+> spec: §bots.start
+- A run starts in a new :TmuxSession: in `dir`, the way `fleet spawn --backend tmux` places it, tagged with its :RunTag:.
+  - Run id: `YYYYMMDD-HHMM` for a scheduled run, `YYYYMMDD-HHMMSS` for the others, `YYYYMMDD-HHMMSS-<branch slug>` for a `github` run.
+  - Session name: `<bot>-<run id without the year>` for scheduled and manual runs; the branch slug keeps `A–Z a–z 0–9 _`, turns runs of other characters into one `-`, trims `-` and is cut to 40.
+  - The launcher is `command`, else the :Harness:'s :HarnessLauncher:, with `model` or the :HarnessDefault:; `command` also goes to the session's environment as `FLEET_CMD`.
+  - With `ghIdentity`, the launcher runs under that GitHub identity, as the GitHub identities module defines.
+  - The run is recorded in the :BotState: before the session opens.
+  - Under the global `-n` a start prints `dry-run: would start <bot> (<bot>/<run>): <launch line>` and starts nothing.
+
+> spec: §bots.start-prompt
+- A run's first prompt is `prompt`, or `promptFile` read at run time with a leading YAML frontmatter block (`---` … `---`) left out.
+  - It is saved as the run's prompt file and passed to the :Harness: through that file; an empty prompt starts the :Harness: without one.
+  - Except for a resident, the ask-done instruction of the lifecycle module goes below a non-empty prompt.
+  - An unreadable file fails the run with `cannot read promptFile <f>: <error>`.
+
+> spec: §bots.start-fail
+- A run that cannot start is recorded with outcome `failed` and the reason, and the command or tick reports `<bot>: <reason>`.
+  - Reasons include `dir does not exist: <dir>`, an invalid `model`, an unknown `ghIdentity`, the `spawn: false` refusal of §config.spawn-off, and a spawn error.
+  - A :Host: under heavy load refuses the start before anything is recorded.
+  - A :Harness: at its usage limit starts on its fallback or holds, as the usage fallback module decides; a held scheduled slot stays due.
+
+> spec: §bots.pull
+- A :Bot: with `pull: true` brings the git checkout holding `dir` up to date before the prompt is read, as `fleet repos sync` does for one repo, fetching for at most 60 s.
+  - The result is the run's `pull`: `outcome` a repos outcome or `notARepo`, `pulled` the commits fast-forwarded, `warning` `null` when up to date.
+  - A warning does not stop the run; a non-empty prompt then starts with ``Note from fleet: `<dir>` could not be updated before this run (<warning>), so files you read there may be out of date.`` and a blank line.
+  - `dir` outside a checkout gives the warning `dir is not in a git checkout`.
+
+> spec: §bots.run-tree
+- Every session a bot session spawns joins its run: `fleet spawn`, `fleet stack spawn` and handoffs, on this :Host: or another through `-H`.
+  - A spawn with `FLEET_JOB_RUN` set passes `FLEET_JOB_RUN` and `FLEET_CMD` on, starts in tmux even when iTerm was asked, and adds the ask-done instruction below a non-empty prompt.
+  - The new :TmuxSession: is added to the run's `sessions` with `parent` the spawner's tmux session; a window in an existing :TmuxSession: is tagged but not recorded.
+  - A :Host: with no record of the run adds a run with `trigger: remote` and outcome `spawned`.
+  - A closed bot session brought back by `fleet restore` is open in its run's record again, under its new tmux session name.
+
+  ***acceptance tests***
+  - Run `triage/20261013-0700` opens `triage-1013-0700`, whose agent runs `fleet spawn "fix the flaky test" --dir ~/Code/project`. The new tmux session `project` has `FLEET_JOB_RUN=triage/20261013-0700`, and `fleet bots show triage` lists it under the run with `└`.
+
+> spec: §bots.origin
+- `fleet list` reports a session whose pane has `@fleet_job_run` as `origin: { job, run }`; for a `github` run it adds `subject` from the run.
+  - `fleet list` (text) puts `[branch gone: <branch>]` before the title when the subject's `goneAt` is set.
+
+> spec: §bots.retention
+- A :BotTick: closes (kills the :TmuxSession: of) the due run sessions of scheduled and GitHub bots, and sets their `closedAt`.
+  - Past `keep`: the run started more than `keep` ago, and every agent in the :TmuxSession: is `idle` with no status change for an hour.
+  - Done: every agent in the :TmuxSession: is `idle` and has a standing done mark older than `closeDone`.
+  - A :TmuxSession: with any agent not `idle` is never closed; one already gone only gets `closedAt`.
+  - `never` turns a rule off; a resident's sessions are never closed.
+
+  ***acceptance tests***
+  - A run with `keep: 24h` started 25 h ago; its session is idle since 2 h ago: the tick kills it. Another idle session of that run that was prompted 20 minutes ago stays.
+
+> spec: §bots.tick
+- `fleet bots tick [-q]` runs every :Bot:, then removes done marks and snoozes that no longer stand, then runs the :ScheduleTick:.
+  - It prints one line per thing it did; `-q` stamps each with the local time as `%Y-%m-%d %H:%M:%S`.
+  - While the :Host:'s load holds bots it prints `holding: <why>` and does nothing else.
+  - A :Bot: whose :Harness: the usage fallback holds prints `<bot>: holding — <why>` and is not fired this tick.
+  - It exits 1 with `<n> bot(s) or scheduled session(s) failed to start` when any start failed.
+
+> spec: §bots.github-poll
+- A :BotTick: polls an enabled :GithubTrigger: when `every` has passed since `lastPoll` (5 s early allowed) and `nextPoll` is not ahead, or at once when `repo` or `branch` changed.
+  - It runs `gh api -i -H "Accept: application/vnd.github+json" repos/<repo>/git/matching-refs/heads/<prefix>`, `<prefix>` being the pattern's literal leading directories, with a 30 s timeout.
+  - It sends the last `etag` as `If-None-Match`; a `304` changes nothing but the poll times.
+  - `gh` is the `command` of the :Bot:'s `ghIdentity` when set, else the machine's `gh`.
+  - Branch names from the answer are matched against the pattern and sorted.
+  - Tests set `FLEET_GH_WATCH_FIXTURE` to a JSON file `{ "<owner/repo>": [{ name, sha }] }`, or `{ "<owner/repo>": { error, message } }`, read instead of GitHub.
+
+> spec: §bots.github-errors
+- A failed poll sets `error` and `lastPoll`, and waits 5 minutes before the next.
+  - `401` and `403` are `auth`; `404` is `not-found` (`<repo> not found (404) — no such repo, or this identity cannot see it`); `429`, or `403` with `x-ratelimit-remaining: 0` or `retry-after`, is `rate-limit`.
+  - A rate limit waits until `retry-after`, else `x-ratelimit-reset`, at least 1 minute.
+  - After any answer with fewer than 50 requests left, the next poll waits for `x-ratelimit-reset`.
+  - A successful poll clears `error` and sets `lastOk`; `rateRemaining` keeps the last remaining count seen.
+
+> spec: §bots.github-branches
+- Each poll compares the matching branches now with the branches in the :BranchWatch:, so one branch starts at most one run.
+  - On the first poll, after `repo` or `branch` change, or after the :Bot: was paused, branches are only remembered as `existing`, unless `backfill`.
+  - A new branch is stored as `starting` before its session opens, then as `spawned` with `run` and `tmuxSession`, or `failed` with the reason and `` — `fleet bots forget <bot> <branch>` retries``.
+  - A new branch whose session name is already an open :TmuxSession: starts nothing and is stored as `adopted`.
+  - A known branch with a new head only updates `sha`.
+  - A branch gone from the answer is dropped and its run's `subject.goneAt` is set; its session stays open.
+  - A paused :Bot: clears `armed` and `etag`.
+
+  ***acceptance tests***
+  - `release-bot` watches `release/*` and its first poll sees `release/41`: nothing starts. `release/42` appears: one run starts in tmux session `release-bot-release-42`. A later poll still sees `release/42` with a new head: nothing starts.
+
+> spec: §bots.github-run
+- A `github` run's `sessionName` and prompt fill `{branch}`, `{sha}`, `{repo}`, `{url}` (`https://github.com/<repo>/tree/<branch>`) and `{bot}`.
+  - `sessionName` defaults to `{bot} {branch}`; the tmux name is its sanitised form.
+  - An empty prompt becomes `New branch {branch} in {repo} (head {sha}): {url}`.
+
+> spec: §bots.check
+- `fleet bots check <name> [--json]` polls a GitHub :Bot: now, whatever `every` says, acts as a tick would, then prints its poll state and remembered branches.
+  - `--json` prints `{ started, failed, github }`; it exits 1 with `<name>: poll or start failed` when the poll or a start failed.
+  - A paused :Bot: fails with ``<name> is paused — `fleet bots enable <name>`, or look with --dry-run``.
+  - A scheduled :Bot: fails with `<name> runs on a schedule, not on a GitHub trigger — nothing to check`.
+  - `--dry-run` polls without an `etag`, changes nothing, and lists each matching branch with its action `start`, `adopt`, `remember` or `known`, and the remembered branches now gone; `--json` prints `{ branches: [{ branch, sha, action, session }], gone }`.
+
+> spec: §bots.forget
+- `fleet bots forget <name> <branch>` drops the branch from the :BranchWatch: and clears `etag`, `lastPoll` and `nextPoll`, so the next tick polls.
+  - It prints `<name>: forgot <branch> (<outcome>) — the next poll starts it again if it still exists`, plus ` (not while session <s> is open)` when it had a session.
+  - An unknown branch fails with `<name> does not remember <branch>`; a :Bot: without a :GithubTrigger: fails with `<name> has no GitHub trigger`.
+
+> spec: §bots.resident
+- A :BotTick: keeps exactly one live session of an enabled resident :Bot:, connected to its channel for good.
+  - No live session: it starts one (`trigger: resident`) with no first prompt, and connects it as `fleet spawn --slack` does, the prompt going in with the connection's intro.
+  - One live session connected to the channel as a whole channel: nothing.
+  - One live session not connected: it connects it again and records a run with `trigger: relink`, outcome `relinked` (or `failed`).
+  - More than one live session, a live one not yet registered, or no Slack bridge to ask: nothing.
+  - After any start or relink, the next one waits 5 minutes.
+  - The connection's task is `on.slack.task`, else `You are the resident <bot> bot of this channel: follow the instructions that come with this message.`; `proactive` mode wakes it on every message.
+  - The session name is `sessionName`, else the :Bot:'s name; the Slack side belongs to the slack-connections module.
+
+> spec: §bots.run
+- `fleet bots run <name> [--force] [--prompt <text>]` starts a run now with `trigger: manual` and prints `→ <bot> — run <id> in tmux session <s>`.
+  - `--prompt` goes after the recipe's prompt and a blank line; everything else stays the recipe's.
+  - While a session of the :Bot: is `busy` it fails with `<bot>: still working: <sessions> — pass --force to start another run anyway`, unless `--force`.
+  - A resident with a live session fails with `<bot>: a resident bot keeps one session, and <sessions> is live — close it first to start a new one`.
+  - A GitHub :Bot: fails with ``<bot>: a GitHub bot runs once per branch, when a poll finds it — see `fleet bots check <bot>`; `fleet bots forget <bot> <branch>` makes the next poll start that branch again``.
+  - An unknown name fails with ``no bot `<name>` — configured: <names>``, or ``no bot `<name>` — none configured (config `bots`)``.
+
+> spec: §bots.enable
+- `fleet bots enable|disable <name>` sets `<section>.<name>.enabled` in the :Config:, `<section>` being where the :Bot: is (`bots` or `jobs`); live sessions are left alone.
+  - Enable prints `<name>: enabled — next run <when>`, or for a GitHub :Bot: `<name>: enabled — watches <trigger in words> (branches there now are remembered, not run)`.
+  - Disable prints `<name>: paused`.
+
+> spec: §bots.set
+- `fleet bots set <name> [--keep <span>] [--close-done <span>]` writes `keep` and `closeDone` into the :Bot:'s section and prints `<name>: keep <span>, close <span> after done`.
+  - A value is `never` or a span of §tmux.span; a bad one fails with `keep: <error>` or `closeDone: <error>`.
+  - Neither flag fails with `nothing to set: pass --keep and/or --close-done`.
+
+> spec: §bots.list
+- `fleet bots [list] [--json]` (alias `fleet jobs`) lists each :Bot: with its trigger in words, next run, last run and live sessions.
+  - Next reads `paused`, the next slot, the last poll for a GitHub :Bot:, or for a resident `no session`, `linked <id>`, `live, not linked`, `live, link unknown` or `<n> sessions (one expected)`.
+  - Last reads `<outcome> <ago>` or `never ran`; live reads `<n> live`, plus ` (<b> working, <w> need you)`.
+  - With no :Bot: it prints ``no bots — add one under `bots` in <config path>``.
+
+> spec: §bots.json
+- `fleet bots --json` prints one object per :Bot:, with its latest run; `fleet bots show <name> --json` prints one with every kept run.
+  - Fields: `name`, `schedule` (`""` for a trigger), `scheduleText`, `on`, `sessionName`, `github` (the :BranchWatch: or `null`), `enabled`, `dir`, `harness`, `model`, `command`, `keep`, `closeDone`, `pull`, `prompt`, `nextRun`, `lastSlot`, `runs`, `live`.
+  - `on`: `{ github: { repo, branch, every, backfill } }`, `{ slack: { channel, channelId, mode, task } }` or `null`.
+  - `keep` and `closeDone` in seconds, `null` for never; `prompt`: `{ inline }`, `{ file }` or `null`; `nextRun`: ms, `null` when paused or triggered.
+  - `runs`: newest first; `live`: `[{ run, sessionId, tmuxSession, status, title }]`, the sessions whose `origin.job` is this :Bot:.
+
+> spec: §bots.show
+- `fleet bots show <name>` prints the :Bot:'s settings and its latest 10 runs, newest first.
+  - Settings: enabled or paused, trigger, dir (with `(pulled before each run)`), prompt, launcher and model, `ghIdentity`, keep, close; a GitHub :Bot: adds its poll and branches.
+  - A run line: id, trigger, outcome, ` — <reason>`, and `(<branch>)` or `(<branch>, branch gone)`; then `! not pulled: <warning>` or `pulled <n> commits`.
+  - Each run session is listed with its state `busy`, `idle`, `waiting`, `closed` or `gone`, marked `└` when it has a `parent`.
+  - A :Bot: with no run prints `never ran`.
+
+> spec: §bots.service
+- `fleet bots install-service [--uninstall] [--no-load] [--print]` installs the macOS launchd agent `fleet.jobs`, which runs `fleet --local jobs tick --quiet` every 60 s and at login.
+  - The agent file is `~/Library/LaunchAgents/fleet.jobs.plist`; it sets `FLEET_CONFIG` and `PATH`, and logs to `~/Library/Logs/fleet.jobs.log`.
+  - `--print` prints the file only; `--no-load` writes it without loading; `--uninstall` unloads and removes it, printing `removed <path>`.
+  - On success it prints `runs due bots every minute — see them with: fleet bots`.
+  - Elsewhere it fails with ``install-service is macOS-only — elsewhere run `fleet bots tick --quiet` every minute from cron or a systemd timer``.
+
+> spec: §bots.doctor
+- `fleet doctor` reports each :Host:'s bot health when any of its :Bot: entries is enabled.
+  - On macOS without the agent file: `bots: the tick service is not installed — nothing runs them; run: fleet bots install-service`.
+  - Each enabled resident: `bot <name> (<trigger in words, lowercase>): <state>`, healthy only when connected.
+  - Each enabled GitHub :Bot:: a failed poll, `not polled yet`, `last polled <ago> ago — is the tick service running?` when `lastOk` is older than three times `every` plus 2 minutes, else `polled <ago> ago, <n> branch(es) remembered, <m> started`, with `, rate limit left <r>`.
+
+> spec: §bots.web-routes
+- The :HttpApi: serves a :Host:'s bots through `fleet --local jobs …`, forwarding a :Peer:'s request to it.
+  - `GET /api/hosts/:host/jobs` answers `{ host, jobs }`, the `fleet jobs --json` objects.
+  - `GET /api/hosts/:host/jobs/:name` answers `fleet jobs show <name> --json` plus `host`.
+  - A prompt file starting `~/` or `/` gets `prompt.abs` (`~` expanded on that :Host:), `prompt.root` (its git checkout, else its directory), and the editor links `prompt.editorUrl` (line 1) and `prompt.rootEditorUrl`, `null` without an editor.
+  - `:name` must match `[A-Za-z0-9_-]{1,40}` (400 `bad job name`); listing routes take `GET`, actions `POST`, else 405.
+  - A :FleetCli: without `jobs` answers 501 ``this host’s fleet CLI has no `jobs` command — update it``; an unknown bot 404; a timeout 504; another failure 502 with the CLI's reason.
+
+> spec: §bots.web-actions
+- The bot actions run the matching `fleet --local jobs` command and answer 200.
+  - `POST …/jobs/:name/run` with `{ force? }` answers `{ host, name, output }`; `force` must be a boolean (`force must be true or false`); a busy refusal answers 409 `{ error, busy: true }`; a load refusal 409 `{ error, overloaded: true }`; a :Host: with `spawn: false` answers 403.
+  - `POST …/jobs/:name/enabled` with `{ enabled }` answers `{ host, name, enabled, output, job }`; a non-boolean answers 400 `enabled must be true or false`.
+  - `POST …/jobs/:name/retention` with `{ keep?, closeDone? }` answers `{ host, name, output, job }`; a value other than `never` or a number (decimals allowed) with an optional `m`, `h` or `d` answers 400 `keep / closeDone: a span like 6h, 2d, 30m, or never`; neither answers 400 `nothing to set: keep and/or closeDone`.
+  - `job` is the :Bot: as `show` reports it after the change.
+
+> spec: §bots.web-screen
+- The :WebUi: Bots screen (`#/bots`; `#/jobs` opens it too) lists every reachable :Host:'s bots, polled every 30 s, with the pending scheduled sessions of §sched.web-lists below.
+  - A card shows name, :Host:, trigger in words, next run or poll state (`paused`, `poll failed (<kind>)`, `polled <ago> ago`, `not polled yet`), the last run and the live sessions.
+  - Each card has an enabled switch and, except for a GitHub :Bot:, Run now.
+  - Expanded, it shows dir, prompt (a link to the editor for a file), model, and `keep` and `closeDone` editable in place; it lists the runs with their sessions as a tree.
+  - A :Host: that fails shows its error; a 404 reads `runs an older fleet web — update it to see its bots`.
+  - With a shared :Host: configured, the screen has the tabs My bots and Shared (one group per shared :Host:).
+
+> spec: §bots.web-run-dialog
+- Run now asks `Run <bot> now?`; a 409 shows the refusal and turns the button into Run anyway, which sends `force: true`.
+  - A started run shows `Started <bot> on <host>` and refreshes the list.
+
+> spec: §bots.web-session-list
+- In the :WebUi: session list, a session with `origin` wears a bot chip with the :Bot:'s name and appears only under the Bots status filter, unless it is `waiting`.

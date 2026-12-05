@@ -5,6 +5,12 @@ import:
   - internal/fleet
 exported_concepts:
   - :HarnessLauncher:
+  - :ModelId:
+  - :EffortLevel:
+  - :HarnessDefault:
+  - :SpawnDir:
+  - :SpawnAllowList:
+  - :NewSessionForm:
 ---
 
 ***definitions***
