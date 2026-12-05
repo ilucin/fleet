@@ -1,0 +1,238 @@
+---
+description: "The iOS app's screens for reading sessions: the session list with its scope, host and kind filters and stack groups, a session's chat with its messages, questions and file previews, and the details sheet with its actions."
+key: iosui
+import:
+  - internal/fleet
+requires:
+  - internal/clients/ios
+exported_concepts:
+  - ":IosChat:"
+  - ":IosDetails:"
+---
+
+***definitions***
+
+- :IosScope: is the list's choice between `Private` (hosts whose `/api/fleet` entry is not `shared: true`) and `Shared` (hosts with `shared: true`).
+
+- :IosKind: is one of the list's set-aside filters: `Sessions`, `Bots`, `Slack`, `Veranda`, `GitHub`, `Productive` and `Apps`, in that order.
+
+- :IosStackKey: is a :Session:'s stack identity across hosts, `<stack host, else the session's host>/<stack id>`; a :Session: in no stack has none.
+
+- :IosChat: is the screen of one :Session:'s conversation in the :IosApp:, with the composer of the input module under it.
+
+- :IosDetails: is the sheet of one :Session:'s details, opened from its :IosChat:, at half or full height.
+
+- :IosSnoozePicker: is the panel in :IosDetails: that snoozes or unsnoozes the :Session: (§life.snooze-route).
+
+***functional specs***
+
+> spec: §iosui.list-screen
+- The session list has, top to bottom: a toolbar, a row of kind chips, then the list entries; a search field and pull-to-refresh.
+  - The toolbar holds the host menu on the left, the :IosScope: switch in the middle and the gear (Settings) on the right.
+  - A round `+` button at the bottom right opens New session (§iosin.new-session-form).
+  - A spinner shows until the first `/api/fleet` answer or error.
+  - Pull-to-refresh asks `GET /api/fleet` at once.
+
+> spec: §iosui.list-filters
+- The list shows the sessions of the chosen :IosScope:, host and :IosKind: that match the search, without snoozed ones.
+  - :IosScope:, host and :IosKind: are kept on the device (`list.scope`, `list.host`, `list.kind`); the defaults are `Private`, all hosts and `Sessions`.
+  - The host menu offers `All sheds` and the host names of the :IosScope:; its icon is tinted while a host is chosen.
+  - A chosen host shows first in the chip row as a chip with an `x` that clears it.
+  - Changing the :IosScope: clears the host; a kept host not in the :IosScope: counts as all hosts.
+  - A snoozed :Session: (`snooze.until` ahead) is left out until that time (§life.snoozed-views).
+
+> spec: §iosui.kinds
+- A :Session: belongs to the :IosKind: values its marks and connections give it.
+  - `Bots`: it has an `origin`; `Apps`: it has an `embed`.
+  - `Slack`, `Veranda`, `GitHub`, `Productive`: a link of that bridge's status route names its host and session id; the host is the link's `host`, else the route's `host`.
+  - A bridge whose route fails or answers `enabled: false` links nothing.
+  - `Sessions` holds the :Session: values with no :IosKind: and every waiting one.
+  - The chip row shows `Sessions` always and each other :IosKind: with at least one :Session: in the :IosScope: and host, each with its count.
+
+  ***acceptance tests***
+  - A waiting bot session counts under both `Bots` and `Sessions`; an idle one only under `Bots`.
+
+> spec: §iosui.search
+- The search matches, ignoring case, a substring of the display title, `name`, `gen_title`, `title`, cwd, tmux session, host or stack label.
+  - With a search and no match the list says `No sessions` and `Nothing matches.`; with no search and nothing listed, `Nothing here.`
+
+> spec: §iosui.list-order
+- The list puts a :Session: back from a snooze (`snooze.until` passed) first, then the rest by `prompted_at`, else `updated_at`, newest first.
+  - The sessions of one :IosStackKey: then move together to where the first of them stands, the lead first, the rest in list order.
+  - Clustering happens only when some :IosStackKey: has two or more sessions listed.
+  - Two or more adjacent sessions of one :IosStackKey: form a stack entry; a lone member is a plain row.
+
+> spec: §iosui.stack-entry
+- A stack entry shows a header with the stack label, else its id, and `· <count>`, then its first session's row.
+  - The other members sit behind a toggle `<n> sibling` / `<n> siblings` when the first is the lead, else `<n> more`.
+  - It starts collapsed; its open state is kept per :IosStackKey: on the device (`stackOpen.<key>`).
+  - Collapsed, each hidden member shows as a status dot that opens its chat.
+
+> spec: §iosui.row
+- A session row shows a status dot and the bold display title, then one line of detail, then a footer; a tap opens its :IosChat:.
+  - The display title is `display_title`, else `name`, else `gen_title`, else the first 8 characters of the session id.
+  - The detail line is the done note when the row is done, else the first non-empty line of `title`, cut to 240 characters.
+  - That line is hidden when its kebab-case slug equals the display title's.
+  - A row is done when its status is `idle` and it has a `done` mark: a green check replaces the dot (§life.done-shown).
+  - The border is amber while waiting, sky blue when back from a snooze, green when done.
+
+> spec: §iosui.row-footer
+- A row's footer shows, in order, the chips that apply, then the cwd, then the context meter, the age and the host badge on the right.
+  - Chips: Back (back from a snooze), the snooze-until time while snoozed, Done, a crown for the stack lead, and the stack label outside a stack entry.
+  - A count of background agents, else of background shells, when either is above zero.
+  - The harness label (`Codex`, `pi`) when not `claude`; the backend when neither `tmux` nor `unknown`.
+  - The cwd has `/Users/<name>` or `/home/<name>` replaced with `~`, and keeps its last 59 characters after `…` when over 60.
+
+> spec: §iosui.row-age
+- The age is the time since `updated_at`, rounded: `<n>s` under a minute, `<n>m` under an hour, `<n>h` under 48 hours, else `<n>d`.
+
+> spec: §iosui.context-meter
+- The context meter shows a small bar and `<pct>%` of the row's `context.pct`, red over 85, amber from 60, grey below; no `pct` shows no meter.
+
+> spec: §iosui.status-dot
+- The status dot is amber with a halo while waiting, green and pulsing while busy, grey while idle, faint when unknown.
+  - Status words, where shown: `needs you`, `working`, `idle`, `unknown`.
+
+> spec: §iosui.host-colour
+- Each host has one of four colours, as in the :WebUi:: with four hosts or fewer, by its place among the sorted host names, else by a hash of its name.
+
+> spec: §iosui.chat-header
+- The :IosChat: title is the display title with a status line under it: `<status word> · <host>`, or `needs you · <waiting_for>` while waiting with a reason.
+  - The toolbar holds the voice mode toggle (§iosin.voice-mode) and a `⋯` button that opens :IosDetails:.
+
+> spec: §iosui.chat-poll
+- An open :IosChat: asks `GET …/messages?limit=<n>` every 3 seconds, and every 300 ms until the first answer.
+  - `limit` starts at 60; `Load older`, shown while the answer is `truncated`, raises it to 200, then 500, and asks at once.
+  - Polling stops when the :IosChat: closes.
+  - A failure shows its error text with a warning icon under the messages and keeps the last ones.
+  - Until the first answer it shows `Loading conversation…`.
+
+> spec: §iosui.chat-visible
+- The :IosChat: lists the messages of the answer, then its queued prompts, then the prompts being sent, then the status line.
+  - A message with empty text is left out, unless it is a question or a command.
+  - With notes hidden (`chat.hideNotes`, switched in :IosDetails:), assistant messages with `final: false` are left out.
+  - With nothing to show it says `No messages yet`, or `Only progress notes here` when every message is hidden.
+  - It follows new messages while scrolled within 80 points of the bottom; further up, an arrow button scrolls to the latest.
+
+> spec: §iosui.message-kinds
+- Each message is drawn by its kind.
+  - `user`: a bubble on the right.
+  - `assistant` with `final: false`: a quiet note with a line at its left; a final one: a markdown bubble on the left with a speaker button that reads it aloud (§iosin.read-aloud).
+  - `command` with arguments: a user bubble headed by a chip with the command name (`shell` for `!`, whose arguments show as code).
+  - `command` without arguments: a centred chip with its text, else its name.
+  - `system`: small centred text.
+  - `question`: a question card (§iosui.question-card).
+
+> spec: §iosui.message-captions
+- A message's caption is its time: `%H:%M` today, weekday and time within the last 6 days, else day, month and time.
+  - A burst of messages of one kind within 2 minutes of each other shows one caption, under its last message.
+  - Commands and system messages never share a caption.
+
+> spec: §iosui.user-text
+- A user prompt shows its text with bare URLs and existing files linked (§iosui.file-links), and nothing else interpreted.
+  - Each `<pasted_content>` block is a collapsible quote headed `Pasted · <n> line` / `Pasted · <n> lines`, open when it has 6 lines or fewer.
+  - A prompt that starts with `[spec map talk]` or `[map focus:` (after an optional `[voice mode] `) shows a `map brief` chip, and a chip with the focus's quoted name, else `map focus`.
+  - Images the prompt names that exist on the host show as thumbnails that open the preview.
+
+> spec: §iosui.queued-pending
+- Prompts in the :Session:'s prompt queue show as dashed bubbles with `Queued · Claude reads it when it finishes the current step` (§queue.chat-poll).
+  - A prompt being sent shows as a dashed bubble with `Sending…`.
+  - It stays until the last 12 user messages or the queue hold its text, or 30 seconds pass.
+
+> spec: §iosui.status-line
+- Under the messages a status line shows what the :Session: does.
+  - Busy: three moving dots and the first background agent's activity, else `Agent is working…`.
+  - Waiting: `Needs you · answer the question above` when a question takes answers, else `Needs you · <waiting_for>`, else `Needs you: Claude is waiting for an answer`.
+  - Idle with a `done` mark: a card `Done` with how long ago and the note (§life.done-card).
+
+> spec: §iosui.question-card
+- A question card takes answers only for the last question message, unanswered and not declined, while the :Session: is waiting; any other one is a record.
+  - Each question shows its header chip and text, then its options; a multi-select one says `Pick any`.
+  - An option label ending in `(Recommended)` shows without it and with a `Recommended` mark.
+  - `Something else…` takes one line of free text unless `noOther`; in a single-select question, typing clears the picked option.
+  - `Answer` (`Submit answers` for several questions) is enabled once every question has an option or text.
+  - A record shows each answer with a check, else `—`; or the numbered options with `Waiting for an answer`; or `Dismissed: answered in the chat`.
+
+> spec: §iosui.question-answer
+- `Answer` posts `{ toolUseId, answers: [{ options: [index…], text? }] }` to `…/answer` (§chat.answer-route) and asks for the messages again 800 ms later.
+  - `Dismiss` presses `Escape` through `…/keys` and asks again 500 ms later.
+  - The card stays busy until the messages show the answer; a failure shows its error text on the card and enables it again.
+
+  ***acceptance tests***
+  - A waiting session asks one single-select question with options `Merge (Recommended)` and `Wait`: the card shows `Merge` marked `Recommended`; picking `Wait` and tapping `Answer` posts `answers: [{ "options": [1] }]`.
+
+> spec: §iosui.file-links
+- A file path in the :IosChat: is a link only when its :Session:'s host says it is an existing regular file (§chat.files-stat).
+  - Candidates: path-like tokens of user prompts, of command arguments (not `!`) and of queued prompts, and the code spans, text, relative links and images of assistant markdown outside fenced code.
+  - Path-like follows the :WebUi:'s rule: a `/` or a file extension, with URLs, domains, flags, versions and `e.g.` left out; a line (and column) suffix after a colon, or `#L12`, is kept.
+  - New candidates are asked in one `POST …/files/stat` after 150 ms, at most 200 paths a request.
+  - A path that did not exist is asked again after a minute; an existing one is not asked again.
+  - A 404, 405 or 501 answer stops all asks for 5 minutes.
+  - Tapping a link opens the file preview.
+
+> spec: §iosui.markdown
+- Assistant markdown is drawn as the :WebUi: draws it: paragraphs, headings, nested lists, quotes, tables and code blocks.
+  - Only `http` and `https` URLs become web links; other link targets are file links when the host says the file exists.
+
+> spec: §iosui.file-preview
+- The file preview is a sheet that shows a file of the :Session:'s host by its `kind`, read from `GET …/files/raw` (§chat.files-raw).
+  - `markdown`: rendered; its links to local files resolve against the file and open the next file in the same sheet; `Show source` switches to text.
+  - `text`: the first 20000 lines with line numbers; the mention's line is highlighted and scrolled to.
+  - `image` and `pdf`: shown, zoomable.
+  - A `markdown` or `text` file over 5 MB says `Too big to preview`; any other kind shows its path with `Download` (up to 50 MB), then `Share / save`.
+  - The title is the file name; under it the host, the size and how long ago it changed.
+  - Its menu has `Copy path` and, once loaded, `Share file`; a failed read shows `Could not load` with the error text.
+
+> spec: §iosui.details-header
+- :IosDetails: open with the display title and a regenerate button, `<host> · <short cwd>`, and the context line.
+  - The context line is `Context <used> / <window> · <pct>%` with tokens as `950`, `42k` or `1.2M`, coloured as the context meter, then `· <model>`.
+  - Top right: a snooze button (tinted while snoozed) and a close button.
+
+> spec: §iosui.details-regenerate
+- The regenerate button posts `…/autoname` (§disc.autoname-session-route) and spins until it answers.
+  - Success shows `Renamed to <name>`, or `Name unchanged` without a name, and refreshes the list.
+  - A failure shows `Naming failed` with the error text.
+
+> spec: §iosui.details-close
+- Closing a :Session: takes two taps: the first arms the close button for 5 seconds, labels it `Close` and shows `Deactivate` beside it.
+  - The second tap posts `…/kill` (§ctl.kill), shows `Closed <name, else id prefix>` with the answer's `terminal` (dashes as spaces, else `done`), refreshes the list and goes back to it.
+  - `Deactivate` posts `…/sleep` (§recov.sleep-route), shows `Deactivated <name>` with `Resume it from Inactive`, refreshes and goes back to the list.
+  - A failure shows `Close failed` or `Deactivate failed` with the error text and disarms the button.
+
+  ***acceptance tests***
+  - Tapping close once arms it; doing nothing for 5 seconds puts the plain power button back and nothing is sent.
+
+> spec: §iosui.details-actions
+- Under the header :IosDetails: offer `New`, `Attach` and `Show notes` / `Hide notes`.
+  - `New` closes the sheet and opens New session from here (§iosin.from-here).
+  - `Attach`, only for a `tmux` :Session: with a tmux session, copies `fleet -H <host> enter <tmux session>` and shows `Copied` with the command.
+  - In that command a value with characters outside letters, digits and `_./:@%+=-` is single-quoted; a tmux session starting with `-` gets `-- ` before it.
+  - `Hide notes` switches `chat.hideNotes` (§iosui.chat-visible).
+
+> spec: §iosui.details-sections
+- Below the actions :IosDetails: show, each only when it has content: Stack, Connections, Brief, To do, Resources and Session.
+  - Stack: the stack label, else its id.
+  - Connections: every link of the four bridges for this :Session: (§iosui.details-connections); `Loading…` while they load, then `None`.
+  - Brief, To do and Resources come from `GET …/brief` (§brief.route-get-put) when the brief exists: the summary as markdown, the to-dos with their done marks, and each resource's label (else text) with `<kind> · <PR state>`.
+  - A resource with a URL opens it on tap.
+  - Session: `agent`, `model`, `tmux`, `backend`, `pid` and `session` (the id), each when known, selectable.
+
+> spec: §iosui.details-connections
+- Each connection row shows a title and a detail and opens its URL on tap.
+  - Slack: `DM with <name>` or `Slack thread`, the permalink, detail `asleep` when asleep.
+  - GitHub: the PR title, else `<repo>#<number>`, detail `<repo> #<number>`.
+  - Productive: the task title, else `Task <id>`, detail `Productive`.
+  - Veranda: the title, else the room, else `Veranda room`, detail `Veranda`.
+
+> spec: §iosui.snooze-picker
+- The :IosSnoozePicker: offers presets, each with the time it lands on, a custom date and time, and `Unsnooze` while snoozed.
+  - Presets: `1 hour`, `4 hours`, `This evening` (18.00, only before 17.00), `Tomorrow morning` (9.00), `1 day`, `Next week` (next Monday 9.00, 7 days ahead on a Monday).
+  - The custom time starts at tomorrow 9.00; its `Snooze` is disabled unless the time is ahead.
+  - While snoozed it shows `Snoozed until <time>` with `Unsnooze`.
+  - Times read `%H:%M` today, `tomorrow <time>`, the weekday within the week, else `<day>.<month>. <time>`.
+
+> spec: §iosui.snooze-send
+- A preset or custom time posts `…/snooze` with `{ until }` in epoch ms; `Unsnooze` posts `{ clear: true }`.
+  - Snoozing shows `Snoozed until <time>` with `It keeps running; it comes back to the list then`, refreshes and goes back to the list.
+  - Unsnoozing shows `Unsnoozed` and stays.
+  - A failure shows `Snooze failed` with the error text.
