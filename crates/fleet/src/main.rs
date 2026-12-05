@@ -1800,6 +1800,13 @@ fn run(cli: Cli) -> Result<i32> {
     if let Some(id) = &cli.gh_identity {
         fleet::core::gh_identity::adopt(id)?;
     }
+    // A wrongly typed key is left out of the config, the rest still counts: say so.
+    for key in &config::load().ignored {
+        eprintln!(
+            "{} config key {key} has the wrong type and is ignored (fleet config show says why)",
+            "warning:".yellow()
+        );
+    }
     let command = cli.command.unwrap_or_else(default_command);
 
     // `enter` with no host named looks on the default host, then everywhere else.

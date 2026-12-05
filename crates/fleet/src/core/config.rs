@@ -557,6 +557,9 @@ pub struct Loaded {
     /// `Some(message)` when the file exists but doesn't parse. Loading degrades
     /// to defaults on purpose; this is how the user finds out why.
     pub problem: Option<String>,
+    /// Keys left out of the typed view because their value has the wrong type (`web.port`,
+    /// `hosts.box.ssh`): the rest of the file still counts. The CLI warns about each on stderr.
+    pub ignored: Vec<String>,
 }
 
 /// Read and parse the config at `path`.
@@ -589,10 +592,72 @@ pub fn load_from(path: &Path) -> Loaded {
     }
     match serde_json::from_value::<Config>(raw.clone()) {
         Ok(c) => out.config = c,
-        Err(e) => out.problem = Some(format!("{}: {e}", path.display())),
+        Err(e) => {
+            // One wrongly typed key costs only that key, not the whole typed view.
+            let (config, ignored) = lenient(&raw);
+            let which = if ignored.is_empty() {
+                String::new()
+            } else {
+                format!(" (ignored: {})", ignored.join(", "))
+            };
+            out.problem = Some(format!("{}: {e}{which}", path.display()));
+            out.config = config;
+            out.ignored = ignored;
+        }
     }
     out.raw = raw;
     out
+}
+
+/// The typed view of a config that does not parse whole: every key whose value does not fit
+/// (alone, at its place) is left out, recursing into objects so a bad leaf costs only itself.
+/// → (config, the dotted keys left out). When what is left still does not parse, defaults.
+fn lenient(raw: &Value) -> (Config, Vec<String>) {
+    fn fits(path: &[String], v: &Value) -> bool {
+        let doc = path.iter().rev().fold(v.clone(), |inner, k| {
+            Value::Object(Map::from_iter([(k.clone(), inner)]))
+        });
+        serde_json::from_value::<Config>(doc).is_ok()
+    }
+    fn prune(path: &mut Vec<String>, v: &Value, dropped: &mut Vec<String>) -> Option<Value> {
+        if fits(path, v) {
+            return Some(v.clone());
+        }
+        let obj = v
+            .as_object()
+            .filter(|o| !o.is_empty() && !path.is_empty())?;
+        let mut kept = Map::new();
+        for (k, child) in obj {
+            path.push(k.clone());
+            match prune(path, child, dropped) {
+                Some(c) => {
+                    kept.insert(k.clone(), c);
+                }
+                None => dropped.push(path.join(".")),
+            }
+            path.pop();
+        }
+        let kept = Value::Object(kept);
+        fits(path, &kept).then_some(kept)
+    }
+    let Some(top) = raw.as_object() else {
+        return (Config::default(), vec![]);
+    };
+    let mut dropped = Vec::new();
+    let mut kept = Map::new();
+    for (k, v) in top {
+        let mut path = vec![k.clone()];
+        match prune(&mut path, v, &mut dropped) {
+            Some(c) => {
+                kept.insert(k.clone(), c);
+            }
+            None => dropped.push(k.clone()),
+        }
+    }
+    match serde_json::from_value::<Config>(Value::Object(kept)) {
+        Ok(c) => (c, dropped),
+        Err(_) => (Config::default(), top.keys().cloned().collect()),
+    }
 }
 
 /// The config for this process, read once.
@@ -785,6 +850,37 @@ mod tests {
         assert_eq!(c.self_name(), DEFAULT_SELF);
         assert_eq!(c.default_host(), DEFAULT_SELF);
         assert_eq!(c.host_names(), vec![DEFAULT_SELF.to_string()]);
+    }
+
+    #[test]
+    fn a_wrongly_typed_key_costs_only_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.json");
+        std::fs::write(
+            &p,
+            json!({
+                "self": "ws",
+                "defaultHost": "box",
+                "hosts": { "ws": {}, "box": { "ssh": "box" } },
+                "web": { "port": "x" },
+                "tui": { "rows": "2", "mouse": "yes" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let l = load_from(&p);
+        assert!(l.problem.is_some(), "still reported");
+        assert_eq!(l.config.self_name(), "ws");
+        assert_eq!(l.config.default_host(), "box");
+        assert_eq!(l.config.host_names(), vec!["ws", "box"]);
+        assert_eq!(l.config.tui.rows.as_deref(), Some("2"));
+        assert_eq!(l.config.tui.mouse, None);
+        let mut ignored = l.ignored.clone();
+        ignored.sort();
+        assert_eq!(ignored, vec!["tui.mouse", "web.port"]);
+        // A good file ignores nothing.
+        std::fs::write(&p, json!({ "self": "ws" }).to_string()).unwrap();
+        assert!(load_from(&p).ignored.is_empty());
     }
 
     #[test]

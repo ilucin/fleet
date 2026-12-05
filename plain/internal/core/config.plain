@@ -40,13 +40,15 @@ exported_concepts:
 > spec: §config.cli-reads-leniently
 - The :FleetCli: never refuses to run because of the :Config:: a file it cannot use degrades to the defaults of §config.missing-file.
   - A file that cannot be read, is not valid JSON or is not a JSON object yields no settings at all.
-  - A :StrictSection: with a value of the wrong type makes the whole typed view fall back to defaults; the raw file is kept for `fleet config set`.
+  - A key of a :StrictSection: with a value of the wrong type is left out of the typed view, and every other key (each :Host:, `self`, `defaultHost`) still applies; the raw file is kept for `fleet config set`.
+  - Every command then warns on stderr: `warning: config key <dotted key> has the wrong type and is ignored (fleet config show says why)`.
   - A bad value in a :LenientSection: is dropped, and every other key still applies.
   - A `hosts.<name>` entry that does not parse is skipped, and the other :Host: entries still apply.
-  - The reason is reported by `fleet config show` and `fleet doctor`.
+  - The reason is reported by `fleet config show` and `fleet doctor`, ending `(ignored: <keys>)` when keys were left out.
 
   ***acceptance tests***
   - The :Config: holds `{ broken`: `fleet config show` prints an error containing `not valid JSON` on stderr, `fleet list --json` succeeds, and the file still reads `{ broken`.
+  - The :Config: holds `{ "self": "ws", "defaultHost": "box", "hosts": { "ws": {}, "box": { "ssh": "box" } }, "web": { "port": "x" } }`: `fleet hosts` lists `ws` and `box` with `box` the default, stderr warns that `web.port` is ignored, and `fleet doctor` reports the problem ending `(ignored: web.port)`.
 
 > spec: §config.server-reads-strictly
 - The :WebServer: refuses to start on a :Config: it cannot use, and exits with code 2.
