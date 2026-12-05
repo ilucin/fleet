@@ -14,7 +14,7 @@ exported_concepts:
 - :ScheduleEntry: is one session a :Host: starts later, shaped `{ id, at, time?, task?, dir, prompt, name, model, harness, ghIdentity, createdAt, state, reason, firedAt, tmuxSession }`.
   - `id`: `s` and the creation time in ms written in base 36 (lowercase), raised by 1 until unique.
   - `at`: when it starts, ms since the epoch; `null` while its task has no start date.
-  - `time` and `task`: present only on a task-linked entry; `task` is `{ id, number, title, url, startDate, checkedAt }`.
+  - `time` and `task`: present only on a task-linked entry; `task` is `{ id, number, title, url, startDate, checkedAt, failedAt? }` (`failedAt` only after a failed read once due).
   - `dir`: the start directory, written with `~` for the home directory.
   - `ghIdentity`: the GitHub identity the adding process ran under, else `null`.
   - `state`: `pending`, `started`, `skipped`, `missed`, `failed` or `cancelled`.
@@ -95,7 +95,7 @@ exported_concepts:
   - A changed start date moves `at` to `time` on the new date; a removed one sets `at` to `null` and the entry waits.
   - A closed task sets the entry `skipped` with `reason` `task closed (<status>)`.
   - A task-linked entry is never `missed`: one past its time starts late.
-  - A read that fails before `at` counts as a read for the hourly check; one that fails after `at` is retried on the next tick.
+  - A read that fails before `at` counts as a read for the hourly check; one that fails after `at` is retried at most every 15 minutes (`task.failedAt`, cleared by a good read).
 
 > spec: §sched.task-prompt
 - A task-linked session's first prompt is `Productive task #<number> <url> — “<title>” (<project>, <status>).`, then a space and the entry's prompt when it has one.

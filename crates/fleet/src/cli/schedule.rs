@@ -48,6 +48,7 @@ fn link(t: &Task, now: i64) -> TaskLink {
         url: t.url.clone(),
         start_date: t.start_date.clone(),
         checked_at: now,
+        failed_at: None,
     }
 }
 
@@ -297,11 +298,17 @@ pub fn tick(quiet: bool) -> Result<usize> {
                                 quiet,
                                 &format!("{}: could not read task #{}: {err}", e.id, l.number),
                             );
-                            // Not due yet: try again in an hour, not every minute.
-                            if !dry && e.at.is_none_or(|a| a > now) {
+                            // Not due yet: try again in an hour; due: in 15 minutes
+                            // (DUE_RETRY_SECS) — never every minute.
+                            if !dry {
+                                let due = e.at.is_some_and(|a| a <= now);
                                 schedule::update_entry(&e.id, |x| {
                                     if let Some(t) = x.task.as_mut() {
-                                        t.checked_at = now;
+                                        if due {
+                                            t.failed_at = Some(now);
+                                        } else {
+                                            t.checked_at = now;
+                                        }
                                     }
                                 })?;
                             }

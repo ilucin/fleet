@@ -1022,7 +1022,7 @@ with the scheduled sessions, so a host needs that service for them to run.
 | command | does |
 | --- | --- |
 | `fleet schedule add [prompt] --at <when> [-C DIR] [--name] [--model] [--harness] [--json]` | a session in `DIR` (default: here; must exist) at `<when>`: `YYYY-MM-DD HH:MM` (or with a `T`), `YYYY-MM-DD` (08:00), `HH:MM` (the next one: today, else tomorrow), `today\|tomorrow\|<weekday> HH:MM`, `in 90m` / `in 2h` / `in 3d` (or `+2h`), local time. `--gh-identity` (global) is kept for the session. Starts an agent later — confirm like `spawn` |
-| `fleet schedule add [prompt] --task <task> [--time HH:MM] …` | task-linked: at `--time` (default `08:00`) on the task's start date. The tick re-reads the task every hour and right before firing: a moved start date moves the session, a closed task skips it (`skipped`), a task with no start date waits for one. The first prompt is `contextLine` + `prompt`, as with `task spawn`; the task's status is left alone. Session name default `task-<number>`. A closed task is refused; a start date already past fires on the next tick |
+| `fleet schedule add [prompt] --task <task> [--time HH:MM] …` | task-linked: at `--time` (default `08:00`) on the task's start date. The tick re-reads the task every hour and right before firing: a moved start date moves the session, a closed task skips it (`skipped`), a task with no start date waits for one; a due entry whose task cannot be read tries again every 15 minutes. The first prompt is `contextLine` + `prompt`, as with `task spawn`; the task's status is left alone. Session name default `task-<number>`. A closed task is refused; a start date already past fires on the next tick |
 | `fleet schedule [list] [--json] [--all]` | pending entries by time, then the latest 5 finished (`--all`: all kept) |
 | `fleet schedule cancel <id>` (`rm`) | cancel a pending entry (its id, or a unique prefix of a pending one) |
 
@@ -1030,7 +1030,7 @@ An entry runs in tmux, like a bot. A timed entry more than 6 hours late when a t
 machine was off) is recorded as `missed`; a task-linked one fires late instead.
 
 `--json` of `schedule` is `{ host, entries: [Entry…] }`, of `schedule add` the new `Entry`:
-`{ id, at, time?, task?: { id, number, title, url, startDate, checkedAt }, dir, prompt, name,
+`{ id, at, time?, task?: { id, number, title, url, startDate, checkedAt, failedAt? }, dir, prompt, name,
 model, harness, ghIdentity, createdAt, state: "pending" | "started" | "skipped" | "missed" |
 "failed" | "cancelled", reason, firedAt, tmuxSession }` (times in ms epoch; `at` `null` while a
 task has no start date). State: `${XDG_STATE_HOME:-~/.local/state}/fleet/schedule.json`

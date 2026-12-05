@@ -28,6 +28,8 @@ use crate::error::{Error, Result};
 pub const CATCH_UP_SECS: i64 = crate::core::jobs::CATCH_UP_SECS;
 /// How often a pending task-linked entry re-reads its task.
 pub const TASK_REFRESH_SECS: i64 = 3600;
+/// A due task-linked entry whose task read failed tries again at most this often.
+pub const DUE_RETRY_SECS: i64 = 15 * 60;
 /// Finished entries kept in the state file.
 pub const KEEP_DONE: usize = 50;
 /// When a task-linked entry fires on its start date, unless told otherwise.
@@ -70,6 +72,10 @@ pub struct TaskLink {
     pub start_date: Option<String>,
     /// ms epoch of the last read.
     pub checked_at: i64,
+    /// ms epoch of the last failed read once due (cleared by a good read): the next try waits
+    /// [`DUE_RETRY_SECS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -295,10 +301,13 @@ pub fn decide(e: &Entry, now: i64, fresh: bool) -> Action {
         return Action::Wait;
     }
     let stale = |t: &TaskLink| !fresh && now - t.checked_at > TASK_REFRESH_SECS * 1000;
+    let backing_off = |t: &TaskLink| t.failed_at.is_some_and(|f| now - f < DUE_RETRY_SECS * 1000);
     match (&e.task, e.at) {
-        (Some(_), Some(at)) if at <= now => {
+        (Some(t), Some(at)) if at <= now => {
             if fresh {
                 Action::Fire
+            } else if backing_off(t) {
+                Action::Wait
             } else {
                 Action::Refresh
             }
@@ -437,6 +446,18 @@ mod tests {
             Action::Refresh
         );
         assert_eq!(decide(&linked(None, 50 * h), 50 * h, true), Action::Wait);
+    }
+
+    #[test]
+    fn a_due_task_entry_whose_read_failed_retries_every_15_minutes() {
+        let m = 60 * 1000;
+        let mut e = linked(Some(0), 0);
+        e.task.as_mut().unwrap().failed_at = Some(100 * m);
+        assert_eq!(decide(&e, 101 * m, false), Action::Wait);
+        assert_eq!(decide(&e, 114 * m, false), Action::Wait);
+        assert_eq!(decide(&e, 115 * m, false), Action::Refresh);
+        // A read in this tick still fires.
+        assert_eq!(decide(&e, 101 * m, true), Action::Fire);
     }
 
     #[test]
