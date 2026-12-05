@@ -1,0 +1,279 @@
+---
+description: "The per-machine config file: where it lives, how a missing or broken file is read, the top-level keys, `fleet init`, `fleet config`, `fleet install`, `fleet doctor` and the `spawn: false` switch."
+key: config
+import:
+  - internal/fleet
+exported_concepts:
+  - ":ConfigProblem:"
+  - ":NoSpawnRefusal:"
+---
+
+***definitions***
+
+- :DottedKey: is how `fleet config get` and `fleet config set` name one value of the :Config:: object keys joined by `.`, such as `hosts.workstation.ssh`.
+
+- :ConfigProblem: is one line that says what in a parsed :Config: would make a feature misbehave. `fleet config show`, `fleet config edit`, `fleet init` and `fleet doctor` report them.
+
+- :LenientSection: is a top-level :Config: key whose bad value the :FleetCli: drops without losing the rest: `harnesses`, `ghIdentities`, `restore`, `spawn`, `veranda`, `usage`, and `spawnDirs[].hidden`.
+
+- :StrictSection: is any other top-level :Config: key the :FleetCli: reads into typed values: `version`, `self`, `defaultHost`, `hosts`, `web`, `tmux`, `fleetBin`, `claude`, `spawnDirs`, `tui`, `naming`, `grouping`, `stacks`.
+
+- :WebDir: is the directory that holds the :WebServer:'s `server.mjs`, which `fleet web serve`, `fleet install` and `fleet doctor` look for.
+
+- :Probe: is the JSON report `fleet _probe` (a hidden command) prints about the machine it runs on, which `fleet doctor` and `fleet install` read from each :Host:.
+  - `fleetVersion`, `fleetPath`, `hostname`, `user`, `platform` (`uname -sm`).
+  - `tmux`, `claude`, `node`: each tool's version, or `null` when it is missing.
+  - `tmuxSessions`, `claudeSessions`: counts.
+  - `configPath`, `configExists`, `configSelf`, `configProblems`, `webDir`.
+  - `bots`: one `{ name, ok, line }` per bot that needs the tick service.
+
+- :NoSpawnRefusal: is the refusal every command or route that starts an agent gives on a :Host: whose :Config: has `"spawn": false`.
+
+***functional specs***
+
+> spec: §config.missing-file
+- A missing :Config: is not an error: the :FleetCli: and the :WebServer: run as the single :Host: `local`, with no other :Host: and no :Peer:.
+
+  ***acceptance tests***
+  - With no file at `$FLEET_CONFIG`, `fleet config show --resolved` prints `"self": "local"`, `"exists": false` and `"web": { "port": 7777, … }`, and `fleet list --json` succeeds.
+
+> spec: §config.cli-reads-leniently
+- The :FleetCli: never refuses to run because of the :Config:: a file it cannot use degrades to the defaults of §config.missing-file.
+  - A file that cannot be read, is not valid JSON or is not a JSON object yields no settings at all.
+  - A :StrictSection: with a value of the wrong type makes the whole typed view fall back to defaults; the raw file is kept for `fleet config set`.
+  - A bad value in a :LenientSection: is dropped, and every other key still applies.
+  - A `hosts.<name>` entry that does not parse is skipped, and the other :Host: entries still apply.
+  - The reason is reported by `fleet config show` and `fleet doctor`.
+
+  ***acceptance tests***
+  - The :Config: holds `{ broken`: `fleet config show` prints an error containing `not valid JSON` on stderr, `fleet list --json` succeeds, and the file still reads `{ broken`.
+
+> spec: §config.server-reads-strictly
+- The :WebServer: refuses to start on a :Config: it cannot use, and exits with code 2.
+  - A file that exists but cannot be read: stderr `[fleet-web] cannot read fleet config <file>: <reason>`.
+  - A file that is not valid JSON: stderr `[fleet-web] fleet config <file> is not valid JSON: <reason>`.
+  - A file that is valid JSON but breaks a rule of a key the :WebServer: reads: stderr `[fleet-web] invalid fleet config <file>: <reason>`.
+  - `version` other than `1`: the reason is `config.version <v> is not supported (expected 1)`.
+  - `self` that is not a non-blank string, or `hosts` that is not an object: the reason names that key.
+
+> spec: §config.unknown-keys-kept
+- Every write of the :Config: by the :FleetCli: keeps keys it does not know and the file's key order.
+  - The file is written whole to `<path>.tmp`, pretty-printed with a trailing newline, then renamed over the :Config:.
+
+> spec: §config.problems
+- The :FleetCli: reports these :ConfigProblem: lines for a parsed :Config::
+  - `version` other than `1`: `version <v> is not supported (expected 1)`.
+  - No `self`: `` `self` is not set — this machine has no name ``.
+  - `self` not among non-empty `hosts`: `` `self` is "<self>" but hosts has no "<self>" entry ``.
+  - `defaultHost` that is neither `self` nor a key of `hosts`: `` `defaultHost` "<name>" is not a configured host ``.
+  - A `hosts` entry that does not parse: `hosts.<name>: <reason>`.
+  - A :Host: other than :ThisHost: with neither `ssh` nor `web`: `` hosts.<name> has neither `ssh` nor `web` — it can't be reached ``.
+  - A `web` URL that does not start with `http://` or `https://`: `hosts.<name>.web must be an http(s) URL`.
+
+  ***acceptance tests***
+  - `{ "version": 2, "self": "a", "defaultHost": "nope", "hosts": { "b": { "web": "ftp://x" }, "c": { "ssh": null } } }` yields the version, `self`, `defaultHost`, `hosts.c has neither` and `hosts.b.web` problems, and no `hosts.b has neither` problem.
+
+> spec: §config.top-level-keys
+- The :FleetCli: and the :WebServer: read these top-level keys of the :Config::
+  - `version`: `1`.
+  - `self`: the `hosts` entry this machine is; blank or absent means `local`.
+  - `defaultHost`: where tmux-session commands go when no :Host: is named; blank or absent means `self`.
+  - `hosts.<name>`: `ssh`, `web`, `fleetBin` (the `fleet` path on that :Host:); the hosts module specs the rest.
+  - `tmux`: the tmux binary; `null` means found on `PATH`.
+  - `fleetBin`: this machine's `fleet` binary, the one the :WebServer: runs.
+  - `claude`: the command that launches Claude Code in a spawned :Session:; default `claude`.
+  - `tui`: dashboard preferences `rows` (`"1"`, `"2"` or `"auto"`) and `mouse` (default on).
+  - `desktop.url` and `desktop.fallbacks`: the servers the desktop app opens (§config.desktop-server).
+
+> spec: §config.web-keys
+- These `web` keys set where and how the :WebServer: runs:
+  - `web.port`: the listen port, default `7777`; the :WebServer: refuses one that is not an integer from 1 to 65535.
+  - `web.bind`: the listen address; the default is in the access module.
+  - `web.dir`: the :WebDir:; `null` means detected (§config.web-dir).
+  - `web.node`: the `node` that `fleet web serve` runs.
+  - `web.ui`: a static UI directory served instead of `<web dir>/ui/dist`; the old value `"classic"` means unset.
+
+> spec: §config.binaries
+- A binary named in the :Config: is used as written, `~` expanded; otherwise it is searched for.
+  - The :FleetCli:'s tmux: `$FLEET_TMUX`, then `tmux`, then `PATH`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`, `~/bin`.
+  - The :WebServer:'s tmux: `$FLEET_TMUX`, then `tmux`, then `PATH`, `/opt/homebrew/bin`, `/usr/local/bin`.
+  - The :WebServer:'s `fleet`: `$FLEET_BIN`, then `fleetBin`, then `PATH`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`.
+  - `node` for `fleet web serve`: `$FLEET_NODE`, then `web.node`, then `/opt/homebrew/bin/node`, `/usr/local/bin/node`, then `PATH`.
+  - A binary not found anywhere is run by its bare name, so the run fails with "not found".
+
+> spec: §config.web-dir
+- The :WebDir: is `web.dir` (`~` expanded) when it is set and not blank.
+  - Otherwise it is the first `web/` directory holding `server.mjs` next to the running `fleet` binary or one of its ancestor directories.
+  - Otherwise it is `~/.local/share/fleet/web` when that holds `server.mjs`.
+  - Otherwise there is none.
+
+> spec: §config.server-env
+- Environment variables override the :Config: for the :WebServer::
+  - `FLEET_WEB_PORT`, else `PORT`: the listen port, over `web.port`.
+  - `FLEET_WEB_BIND`: the listen address, over `web.bind`.
+  - `FLEET_WEB_UI`: the static UI directory, over `web.ui`.
+  - `FLEET_BIN` and `FLEET_TMUX`: as in §config.binaries.
+
+  ***acceptance tests***
+  - With `web.port` `7777` in the :Config: and `FLEET_WEB_PORT=7799` set, the :WebServer: listens on port 7799.
+
+> spec: §config.desktop-server
+- The desktop app opens the first server of this list that answers:
+  - `$FLEET_DESKTOP_URL` (then nothing else), else `desktop.url`, else `hosts.<self>.web`, else `http://127.0.0.1:<web.port>`.
+  - Then each `desktop.fallbacks` entry in order: a URL, or `"self"` for this machine's own server; blank entries and repeated origins are skipped.
+  - A `desktop.fallbacks` that is neither a string nor a list of strings is an error.
+
+> spec: §config.path
+- `fleet config path` prints the :Config:'s path, whether or not the file exists.
+
+> spec: §config.show
+- `fleet config show` prints the :Config: file as it is on disk.
+  - Without a file it prints `fleet: no config at <path> — run: fleet init` on stderr and exits 1.
+  - A file it cannot parse is reported on stderr as `fleet: <reason>`.
+  - Each :ConfigProblem: is printed on stderr as `fleet: config: <problem>`.
+
+> spec: §config.show-resolved
+- `fleet config show --resolved` prints the settings in effect, defaults filled in, as one JSON object, even without a file:
+  - `path`, `exists`.
+  - `self`, `defaultHost`.
+  - `hosts`: each entry that parses, with `ssh`, `web` and `fleetBin`, plus the optional host keys that are set.
+  - `web`: `port`, `bind` (default `"0.0.0.0"`) and `dir` (the :WebDir:, or `null`).
+  - `tmux`: the resolved binary; `claude`: the launch command.
+  - `spawnDirs`: :ThisHost:'s entries as `{ label, path }`, with `"hidden": true` on a hidden one.
+
+> spec: §config.get
+- `fleet config get <key>` prints the value at the :DottedKey:.
+  - A string is printed bare; any other value as pretty-printed JSON.
+  - A key that is not set prints `<key>: not set` and exits 1.
+
+> spec: §config.set
+- `fleet config set <key> <value>` writes one :DottedKey: and keeps the rest of the :Config: (§config.unknown-keys-kept).
+  - The value is parsed as JSON when it parses (`7777`, `true`, `null`, `{"a":1}`); anything else is stored as a string.
+  - Missing objects on the way are created; a `null` on the way is replaced by an object.
+  - A key that runs through a value that is not an object fails with `` `<path>` is not an object `` and writes nothing.
+  - Without a file it creates one holding `"version": 1` and the key.
+  - It prints `<key> = <value>` on success.
+
+  ***acceptance tests***
+  - On a :Config: with `hosts.workstation.web` and an unknown `somethingNew` key, `fleet config set hosts.workstation.ssh other-alias` changes only that value; `fleet config get hosts.workstation.ssh` prints `other-alias`.
+
+> spec: §config.set-refuses-broken
+- `fleet config set` refuses to rewrite a :Config: that exists but is not readable, valid JSON or a JSON object.
+  - It fails with `not rewriting a config that doesn't parse: <reason>`, exits 1 and leaves the file untouched.
+  - A file that is a valid JSON object is rewritten even when a :StrictSection: in it has a bad type; the reason is then printed as `fleet: warning: <reason>`.
+
+> spec: §config.set-restart-note
+- `fleet config set` on a key the :WebServer: reads only at start also prints, on stderr, `fleet: the web server reads this when it starts: restart it where it runs (launchctl kickstart -k gui/$(id -u)/fleet.web)`.
+  - These are the keys under the top-level `web`, `slack`, `inbox`, `peers` and `self`.
+  - `slack.owner`, `slack.owners`, `slack.spawn` and the keys under them get no note: the :WebServer: reloads them.
+
+> spec: §config.edit
+- `fleet config edit` opens the :Config: in `$VISUAL`, else `$EDITOR`, else `vi`, and waits for it to exit.
+  - The editor value goes through `sh -c`, so it may carry flags such as `code -w`.
+  - Without a file it fails with `no config at <path> — run: fleet init` and exits 1.
+  - An editor that exits non-zero fails the command with `<editor> exited <status>`.
+  - After the edit, a file that does not parse fails the command with the reason; each :ConfigProblem: is printed as `fleet: config: <problem>`.
+
+> spec: §config.init-guards
+- `fleet init` writes the :Config: only when it is safe to:
+  - An existing file that does not parse, without `--force`: fails with `<reason> — fix it by hand (fleet config edit) or start over with --force`.
+  - Without `--yes` and without a terminal on stdin and stdout: fails with `init: not a terminal — pass --yes with --self/--add-host/… to run non-interactively`.
+  - An existing file with `--yes` and without `--force` or `--print`: fails with `<path> already exists — pass --force to overwrite it`.
+  - An existing file, interactively, without `--force` or `--print`: asks `<path> already exists. Rewrite it (unknown keys are kept)? (y/N)`.
+  - An answer other than `y` or `yes` prints `fleet: aborted — nothing written` and exits 0.
+  - Each failure above exits 1 and leaves the file untouched.
+
+  ***acceptance tests***
+  - With a :Config: present, `fleet init --yes --self laptop` fails with a message naming `--force` and the file is byte-for-byte unchanged.
+
+> spec: §config.init-flags
+- `fleet init --yes` takes its answers from flags, with defaults for the rest:
+  - `--self <name>`: default the existing `self`, else the short hostname made a valid tmux session name, else `local`.
+  - `--add-host NAME[,ssh=DEST][,web=URL]`, repeatable; :ThisHost: is added first when no flag names it.
+  - `--default-host <name>`: default the second host, else :ThisHost:; it must be one of the hosts.
+  - `--spawn-dir LABEL=HOST:PATH[,HOST:PATH…]`, or `LABEL=PATH` for the same path on every host; repeatable; without one the existing `spawnDirs` stay.
+  - `--web-port`, `--web-bind`, `--web-dir`: default the existing values, else `7777`, `"0.0.0.0"` and `null`.
+  - `--print` prints the :Config: as JSON and writes nothing.
+
+> spec: §config.init-flag-errors
+- `fleet init --yes` rejects bad flags with exit 1 and writes nothing:
+  - An `--add-host` with no name, or a part other than `ssh=` or `web=`: `--add-host '<spec>': expected NAME[,ssh=DEST][,web=URL]` or `--add-host '<spec>': unknown part '<part>' (expected ssh=… or web=…)`.
+  - A host named twice: `--add-host <name> given twice`.
+  - A host other than :ThisHost: with neither `ssh=` nor `web=`: `--add-host <name> needs ssh=<destination> and/or web=<url>`.
+  - A default host not among the hosts: `--default-host <name> is not one of: <names>`.
+  - A `--spawn-dir` without a label or a path: `--spawn-dir '<spec>': expected LABEL=HOST:PATH`.
+
+> spec: §config.init-writes
+- `fleet init` builds the :Config: on top of the existing file and writes it:
+  - It sets `version` `1`, `self`, `defaultHost`, `hosts`, `web.port`, `web.bind`, `web.dir` and `spawnDirs`, and `tmux` `null` when absent.
+  - `hosts` holds only the answered hosts; each keeps the other keys its old entry had, such as `fleetBin`.
+  - :ThisHost:'s `ssh` is always `null`.
+  - Other top-level keys and other `web` keys are kept.
+  - It prints `wrote <path>`, each :ConfigProblem: as `fleet: config: <problem>`, and `next: fleet install --host <name>   then: fleet doctor` for the first host with `ssh`.
+
+  ***acceptance tests***
+  - The existing file has `self` `old`, `hosts.workstation.fleetBin` `~/bin/fleet`, `web.quickReplies` and `claude` `claude --fast`.
+    - `fleet init --yes --force --self laptop --add-host workstation,ssh=devbox2` writes `self` `laptop`, `hosts.laptop.ssh` `null`, `hosts.workstation.ssh` `devbox2`.
+    - `hosts.workstation.fleetBin`, `web.quickReplies` and `claude` are unchanged, and there is no `hosts.old`.
+
+> spec: §config.init-interactive
+- `fleet init` without `--yes` asks on stderr, one question at a time, with the default in brackets; an empty answer takes the default.
+  - It asks this machine's name, the web port, this machine's web URL, remote hosts (name, ssh destination, web URL) until an empty name, the default host, spawn directories and the web directory.
+  - URLs are suggested as `http://<tailscale IPv4>:<port>` from `tailscale status --json` when tailscale is installed.
+  - A default host that is not one of the hosts is asked again.
+  - It shows the result and asks `Write this to <path>? (Y/n)`; `n` writes nothing.
+  - Input that ends early fails with `init: input ended — aborted`.
+
+> spec: §config.install
+- `fleet install --host <name>` copies this `fleet` binary to `~/.local/bin/fleet` on a remote :Host: over ssh.
+  - Without `--host` and without `FLEET_HOST` it fails with `usage: fleet install --host <name>`.
+  - A host that resolves to this machine fails with `install copies this binary to another host — pass --host <name> (a configured remote host)`.
+  - When `uname -sm` differs between the two machines it fails with `<name> is <remote> but this binary is built for <local> — …, or --force`; `--force` installs anyway.
+  - The binary is copied with `scp` to `~/.local/bin/fleet.new`, made mode 755 and moved over `~/.local/bin/fleet`; the remote `fleet --version` is printed.
+  - It ends with `next: fleet doctor --host <name>`.
+
+> spec: §config.install-web
+- `fleet install` also copies the :WebDir: to `~/.local/share/fleet/web` on the remote :Host:, unless `--no-web`.
+  - It copies with `rsync -az --delete` when rsync is installed, else with tar over ssh.
+  - `node_modules`, `tests`, `.git` and `.DS_Store` are never copied, nor the top-level `ui` directory.
+  - A built UI (`ui/dist/index.html` exists) is copied to `~/.local/share/fleet/web/ui/dist`.
+  - Without a built UI the remote `ui` directory is removed and a warning names `not built` and `npm --prefix web/ui ci && npm --prefix web/ui run build   (or: fleet web build)`.
+  - Without a :WebDir: it prints `fleet: web app not found here (set web.dir, or run from a checkout) — skipped`.
+
+> spec: §config.install-checks
+- After copying, `fleet install` reads the remote :Probe: and reports what is still missing there.
+  - No :Config:: `no config on <name> yet — run: fleet -H <name> init`.
+  - No tmux: `tmux is missing on <name>`.
+  - A probe that fails: `fleet: installed, but the remote probe failed: <reason>`; the install still succeeds.
+
+> spec: §config.doctor
+- `fleet doctor` checks this machine, then every :Host: with an ssh destination, and exits 1 with `<n> problem(s) found` when any check fails.
+  - It first prints `self`, the default host, and whether ssh multiplexing is on with its control path.
+  - For this machine it prints its :Probe::
+    - the `fleet` version and path;
+    - tmux with its session count (missing counts as a problem);
+    - claude with its live session count (missing is shown but not counted);
+    - node and the web app (missing is only a note);
+    - each bot line (an unhealthy one counts);
+    - the :Config: path with `self` (any :ConfigProblem: counts; no file is a note naming `fleet init`).
+  - With `-H <name>` (or `FLEET_HOST`) it checks only that :Host: besides this machine.
+
+  ***acceptance tests***
+  - With no :Config:, `fleet doctor` prints `fleet doctor`, `(this machine)` and a note naming `fleet init`.
+
+> spec: §config.doctor-remote
+- For each remote :Host:, `fleet doctor` runs `true` over ssh, then that host's `fleet _probe`, and reports:
+  - `reached in <ms>ms`, or the failure with `check:  ssh -v <dest> true`; an unreachable host counts as one problem and is not probed further.
+  - The remote :Probe: lines as for this machine.
+  - A `fleet` version other than this machine's counts as a problem: `… differs from this machine's <version>; run: fleet install --host <name>`.
+  - An answer that is not a :Probe: counts as `fleet there answered, but not with a probe (<reason>) — version too old?`.
+
+> spec: §config.spawn-off
+- `"spawn": false` in a :Host:'s own :Config: makes that :Host: run no agent :Session:; any other value or no value lets it run them.
+  - Every :FleetCli: command that starts an agent fails first with :NoSpawnRefusal:: `<self> does not run agent sessions (config spawn: false) — start it on another host with -H <host>`.
+  - Every :HttpApi: route that starts an agent on that :Host: answers 403 with `{ "error": "<self> does not run agent sessions (config spawn: false)", "noSpawn": true }`.
+  - That :Host: offers no spawn directories: its `/api/fleet` row has `"spawn": false`, `"spawnDirs": []` and `"hiddenSpawnDirs": []`.
+  - The commands and routes that refuse are specified by the modules that own them.
+
+  ***acceptance tests***
+  - On a :Host: `box` with `"spawn": false`, `fleet spawn` fails with `box does not run agent sessions (config spawn: false) — start it on another host with -H <host>`; with `"spawn": "no"` it starts the :Session:.
