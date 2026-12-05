@@ -1,0 +1,166 @@
+---
+description: "The `fleet watch` dashboard as drawn on a terminal: its three bands, how the width and height of the terminal shape each session's lines, the header, the events pane, selection, the rows toggle, the rename line and the help overlay. The keys, events and notifications are in the session-control module."
+key: tui
+import:
+  - internal/fleet
+requires:
+  - internal/core/discovery
+  - internal/core/session-control
+---
+
+***definitions***
+
+- :InnerWidth: is the width the :Dashboard:'s sessions block has for its rows: the terminal width minus 2 when that is at least 40 (borders are drawn), else the whole width (no borders).
+
+- :Density: is how much room each row gets, from the :InnerWidth:: `wide` from 70 columns, `narrow` from 28 to 69, `tiny` under 28.
+
+- :RowItem: is one :Session: as the :Dashboard: draws it: one, two or three terminal lines.
+
+- :EventLog: is the list of events the :Dashboard: shows in its events pane, newest first.
+  - Each entry: an icon, the local time as `%H:%M:%S` and a message.
+
+- :BaseDir: is the directory most of the :Dashboard:'s :Session: items run under, which the block title names so that rows can show shorter paths.
+
+***functional specs***
+
+> spec: §tui.screen
+- The :Dashboard: takes the whole terminal (alternate screen, raw mode, mouse capture when the mouse is on) and gives it back on exit, cursor shown, also after an error.
+  - It draws three bands from top to bottom: a one-line header, the sessions block and the events pane.
+  - It redraws at least every 250 ms, and at once after a key, a click or a resize.
+
+> spec: §tui.poll
+- The :Dashboard: polls this :Host:'s :Session: items when it starts, then every `--interval` seconds.
+  - Each poll also reads the iTerm tab titles and the number of dormant sessions (recovery module).
+  - `r` makes the next redraw poll.
+  - After a rename is sent from the rename line, the next poll comes 2 seconds later.
+
+> spec: §tui.config-problem
+- When the :Config: cannot be read, the :Dashboard: starts with the defaults and logs `⚠ config not readable: <path>` once, `<path>` with `~` for the home directory.
+
+> spec: §tui.density
+- The :RowItem: has as many lines as the :Density: and the row mode allow:
+  - `tiny`: one line, whatever the row mode.
+  - Compact row mode: one line.
+  - Full row mode: two lines when `wide`, three when `narrow`.
+  - The row mode is compact when `--rows 1` is given or `tui.rows` is `"1"`; `--rows 2`, `--rows auto`, `"2"` and `"auto"` mean full.
+
+  ***acceptance tests***
+  - A 200×50 terminal draws two-line items; an 80×24 terminal draws two-line items; a 50×20 terminal draws three-line items; a 20×5 terminal draws one-line items, also with `tui.rows` `"2"`.
+
+> spec: §tui.row-prefix
+- Every :RowItem: starts with `▸` on the selected row (a blank on the others), then the row's jump digit, then the status dot.
+  - The jump digits are `1` to `9` for the first nine rows and `0` for the tenth; later rows get a blank.
+  - A `tiny` row has no jump digit.
+  - The status dot, status word, age, context cell and terminal label are those of `fleet list` (§disc.list-text).
+
+> spec: §tui.row-wide
+- A two-line :RowItem: (`wide`) shows:
+  - Line 1: the prefix and the :DisplayTitle:, then, right-aligned in a column shared by all rows, the terminal label, the context cell (only when some row has a context), the status word and the age.
+  - Line 2: the first prompt, or `(no prompt)`, and the row's location (§tui.location) on the right.
+  - When line 1 is too narrow, its right-hand cells are dropped from the left until the title keeps 8 columns; when even the age does not fit, all are dropped.
+
+> spec: §tui.row-narrow
+- A three-line :RowItem: (`narrow`) shows:
+  - Line 1: the prefix, the :DisplayTitle:, and on the right the status word and the age; the title keeps at least 14 columns before cells are dropped.
+  - Line 2: the terminal label, and on the right the location (§tui.location).
+  - Line 3: the first prompt across the whole width.
+  - Under 40 columns of :InnerWidth:, the status word moves from line 1 to the right of line 2, in place of the location.
+
+> spec: §tui.row-compact
+- A one-line :RowItem: shows, as far as the width allows:
+  - Compact row mode: the prefix, the :DisplayTitle:, the status word, the age, the context cell, the terminal label, the location and the first prompt.
+  - The status word and the location are shown only from 100 columns of :InnerWidth:.
+  - `tiny`: `▸` or a blank, the status dot and the :DisplayTitle:, with the age on the right when the :InnerWidth: is at least 16.
+
+> spec: §tui.base-dir
+- With at least two :Session: items that have a cwd, the :BaseDir: is the deepest directory that holds the cwd of at least half of them, and at least two.
+  - Paths are compared with `~` for the home directory.
+  - The sessions block is titled ` Sessions · <base dir> ` when that fits the width, else ` Sessions `.
+  - A `tiny` :Dashboard: has no :BaseDir:.
+
+  ***acceptance tests***
+  - Three :Session: items run in `~/Code/project/api`, `~/Code/project/web` and `~/notes`: the :BaseDir: is `~/Code/project`, and the block is titled ` Sessions · ~/Code/project `.
+
+> spec: §tui.location
+- A row's location is its cwd as shown on the row, and is left out when the row has no room for paths (under 40 columns of :InnerWidth:).
+  - Without a :BaseDir: it is the cwd with `~` for the home directory.
+  - A cwd equal to the :BaseDir: shows nothing; one beneath it shows the part below it.
+  - A last folder that echoes the tmux session name is dropped, leaving its parent with a trailing `/` (or nothing).
+  - A folder echoes a tmux session name when one starts with the other, ignoring case and a trailing `-<digits>`.
+  - On a full row, a location longer than a third of the line's room shows only its last folder, or nothing when that is also too long or echoes the terminal.
+
+  ***acceptance tests***
+  - With :BaseDir: `~/Code/project`, a :Session: in `~/Code/project/branches/api-server` running in tmux session `api-server-2` shows `branches/`; one in `~/Code/project` shows no location.
+
+> spec: §tui.header
+- The header line shows, in order, the segments that fit the width; a segment that does not fit is skipped:
+  - ` fleet `.
+  - `· <n> live · <b> working` when `wide`, `· <n> live · <b> busy` when `narrow`, `· <n>·<b>` when `tiny`, `<b>` being the `busy` :Session: items.
+  - While some :Session: is `waiting`: `· <w> need you` when `wide`, else `· <w>⏸`.
+  - While dormant sessions exist: `· <d> dormant` when `wide`, else `· <d>◌`.
+  - While titles are being generated: a spinner and `naming <done>/<total>` when `wide`, else the spinner and `<done>/<total>`.
+  - `· ? help` when `wide`, else `· ?`.
+  - The local time: `%H:%M:%S` when `wide`, else `%H:%M`.
+  - When `wide`: `· every <interval>s · stuck><stuck>s`.
+
+  ***acceptance tests***
+  - A 120-column :Dashboard: with 4 :Session: items, 2 `busy`, 1 `waiting`, polling every 5 s with `--stuck 300` shows ` fleet · 4 live · 2 working · 1 need you · ? help · <%H:%M:%S> · every 5s · stuck>300s `.
+
+> spec: §tui.rename-line
+- While the rename line is open, it replaces the header: ` rename <label> → <buffer>▏  ⏎ apply · esc cancel`.
+  - It takes every key press: a character is added, Backspace, Delete or Ctrl-H removes the last one, Enter, Ctrl-J or Ctrl-M applies, Esc cancels and Ctrl-C quits.
+  - Clicks, taps and scrolls do nothing while it is open.
+  - `<label>` is the :Session:'s label, or the first 8 characters of its :SessionKey: once it is gone.
+
+> spec: §tui.list
+- The sessions block shows `no running claude sessions` when there is no :Session:.
+  - When the rows do not all fit, its last line shows ` +<n> more ↓`, `<n>` being the rows below the visible ones, and the list scrolls with the selection.
+
+> spec: §tui.events-height
+- The events pane's height follows the terminal height: 10 lines from 30 rows, 8 from 24, 5 from 18, 3 from 12, none below 12.
+  - It never takes the room of the first three :RowItem: items, nor of the ` +<n> more ↓` line when there are more than three.
+  - It is never taller than its entries plus its borders.
+  - Lines the list cannot use for a whole :RowItem: go to the events pane while it has more entries than lines.
+  - `e` hides a shown pane, or shows a hidden one with as many lines as its entries need, up to the whole terminal but the header; the choice lasts until the :Dashboard: exits.
+
+> spec: §tui.events-log
+- The :EventLog: holds at most the 20 newest entries, drawn one per line as ` <icon> <time> <message>` under the title ` Events `.
+  - An empty :EventLog: shows ` waiting for something to happen…`.
+  - A poll's events go in newest first.
+
+> spec: §tui.selection
+- The selection stays on the same :Session: across polls, by its :SessionKey:, even when rows move.
+  - The first poll selects the top row; when the selected :Session: is gone, the top row is selected.
+  - ↑ on the top row and ↓ on the last row keep the selection.
+  - A jump digit or a click past the last row does nothing; a click outside the list does nothing.
+  - While the help overlay is open, a click selects nothing.
+
+> spec: §tui.rows-toggle
+- `z` switches between compact and full row mode, from the mode on screen, and writes `tui.rows` (`"1"` or `"2"`) to the :Config:.
+  - When the :Config: cannot be written, the mode still switches and the :EventLog: gets `✕ layout not remembered: <error>`.
+  - In a `tiny` pane, `z` changes nothing and logs `· the row layout needs a wider pane`.
+
+  ***acceptance tests***
+  - In a 120-column terminal, `z` draws one-line items and the :Config: then has `"tui": { "rows": "1" }`; the next `fleet watch` starts with one-line items.
+
+> spec: §tui.suggest
+- `N` asks for a generated title for the selected :Session:; Ctrl-N for every :Session: whose name is still derived from its cwd.
+  - Titles are generated with the `naming.model`, by background workers, one request per :Session: at a time.
+  - No :Session: to name logs `· nothing to name`.
+  - With naming off (:FixtureMode:, or `naming.enabled` `false`) it logs `· naming is off here (fixture mode, or [naming] enabled = false)`.
+  - A :Session: that already has a title this run is offered at once; otherwise it logs `… naming <n> session(s)`.
+  - A single offer opens the rename line with the title and logs `✎ <label> → <title>? ⏎ applies`.
+  - A :Session: gone before its title arrives logs `✕ suggestion dropped — session <first 8 of key> is gone`.
+
+> spec: §tui.suggest-failures
+- A failed title generation keeps the row's name.
+  - When the model cannot be used at all (`claude` missing, logged out, rate-limited), the :EventLog: gets `⚠ naming fell back: <why>` once.
+  - A failure for an `N` or Ctrl-N request logs `✕ no name for <label>: <error>`; a failed background title logs nothing.
+  - A :Session: whose title fell back once is not asked again this run: `N` on it logs `· <label> already fell back once this run`.
+
+> spec: §tui.help
+- `?` opens the ` Keys ` overlay in the middle of the screen, 48 columns wide, listing these keys:
+  - `1-9 0` jump to that row and focus it; `⏎ ␣ l o` focus the selected session; `↑↓ jk` move the selection.
+  - `tap` select + focus (mouse/touch); `n` rename the selected session; `r` refresh now.
+  - `z` compact 1-line rows (remembered); `e` show/hide the events pane.
+  - `N` suggest a name for this session; `^N` suggest names for unnamed ones; `?` toggle this help; `q Esc` quit.

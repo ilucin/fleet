@@ -9,6 +9,7 @@ exported_concepts:
   - ":TitleRename:"
   - ":RenameHold:"
   - ":TypedText:"
+  - ":Dashboard:"
 ---
 
 ***definitions***
@@ -185,7 +186,7 @@ exported_concepts:
   - `S` (default 300) is how long an `idle` :Session: sits before it is checked for a prompt.
   - With `--quiet` or a stdout that is not a terminal, it prints `fleet watch running (notify-only, every <N>s). Ctrl-c to stop.` and then one line per event.
   - Otherwise it draws the :Dashboard:.
-  - `--rows` overrides `ui.rows` in the :Config: (`1` compact, `2` full, `auto`); `--mouse` / `--no-mouse` override `ui.mouse` (default on).
+  - `--rows` overrides `tui.rows` in the :Config: (`1` compact, `2` full, `auto`); `--mouse` / `--no-mouse` override `tui.mouse` (default on).
 
 > spec: §ctl.watch-events
 - Each poll compares every :Session:'s status with the :WatchState: and logs an event.
@@ -216,7 +217,7 @@ exported_concepts:
   - ↑/↓, `k`/`j`, the scroll wheel: move the selection; a click or tap selects and focuses.
   - `n`: rename the selected :Session:; `N`: offer a generated title as its rename.
   - Ctrl-N: generate titles for every derived-name :Session:, reported in the event log.
-  - `r`: poll now; `z`: compact ⇄ full rows, saved as `ui.rows`; `e`: show or hide the events pane.
+  - `r`: poll now; `z`: compact ⇄ full rows, saved as `tui.rows`; `e`: show or hide the events pane.
   - `?`: help overlay; `q`, Esc, Ctrl-C: quit (Esc closes the overlay first).
   - A failed focus logs `focus failed: <error>`.
 
