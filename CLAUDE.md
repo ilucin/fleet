@@ -21,7 +21,7 @@ web/                   web server (server.mjs, lib/), Node >= 22, no npm deps
   arch-viewer/         the architecture map viewer (model JSON → page), dependency-free; docs/architecture-model.md;
                        a copy synced by scripts/sync-arch-viewer.sh (SOURCE names the commit) — don't edit it here
 docs/                  setup, architecture overview, CLI reference, migration
-plain/                 the behaviour specs (PlainLang): internal/core, internal/features — plain/README.md
+plain/                 the behaviour specs (PlainLang) — plain/README.md
 scripts/guide/         feature guide: demo API + headless-Chrome screenshots → one HTML page
 ```
 
@@ -85,13 +85,11 @@ never a real home directory, real config or live sessions.
 - The web **server** (`web/server.mjs`, `web/lib/`) stays dependency-free (`node:`
   built-ins only) and build-free. npm dependencies live only in `web/ui/`, whose build output
   (`web/ui/dist`) is what gets served and installed.
-- **Specs move with the code.** The specs cover all of Fleet: CLI, TUI, web server, web UI, desktop
-  app, iOS app and tooling. A change of behaviour or of a contract updates the matching `plain/`
-  spec in the same commit (the area → module map is in docs/architecture.md); a new feature or
-  surface extends the module it belongs to or adds a new one (unique `key:`, a row in the
-  plain/README.md table); removing a feature removes its specs. Validate from `plain/` with
-  `plain-parser check <module>.plain --template-dir .`. On a breaking contract change, bump the
-  version as above.
+- **Specs move with the code.** The `plain/` specs describe every surface of Fleet and are the
+  reference a port of Fleet into another copy must not break, so a spec that lags the code
+  misleads that port. A change of behaviour or of a contract, an added feature or a removed one,
+  changes the specs in the same commit; conventions and the validation command are in
+  [plain/README.md](plain/README.md).
 - **On a conflict between a doc and a spec, the spec wins**; fix the doc.
 - Update `docs/cli.md` (the user reference) when you change a command or flag, and
   `docs/architecture.md` only when the parts, how they talk or a design principle change.
