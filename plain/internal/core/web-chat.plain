@@ -1,0 +1,271 @@
+---
+description: "The session chat of the web UI and what serves it: reading a transcript into messages, Claude's AskUserQuestion prompts, uploads, file links and previews, composer autocomplete and quick replies, \"Open in editor\" links, the wrapping of untrusted text and the `claude -p` login hint."
+key: chat
+import:
+  - internal/fleet
+requires:
+  - internal/core/web-access
+---
+
+***definitions***
+
+- :ChatMessage: is one entry of a :Session:'s chat, read from its :Transcript:: `{ role, kind, text, ts, final?, queued? }`.
+  - `role`: `user`, `assistant` or `system`; `kind`: `user`, `assistant`, `command`, `system` or `question`.
+  - `ts`: epoch ms or `null`; `final`: `false` for assistant narration between tool calls.
+  - A `command` also has `name` and, with arguments, `args`.
+
+- :QuestionPrompt: is a Claude `AskUserQuestion` call shown as a :ChatMessage: of kind `question`.
+  - `id`: the tool-use id, or `screen:<12 hex>` for one read off the terminal.
+  - `questions`: `[{ question, header, multiSelect, options: [{ label, description }], noOther? }]`.
+  - `text`: a markdown rendering, a bold `<header>: <question>` line and a `- <label>` line per option.
+  - Once answered: `answers`, one string or `null` per question; once dismissed: `declined: true`.
+
+- :TouchedFiles: are the absolute paths a :Session: worked on, read from its :Transcript:, most recent first; files lib/touched keeps per :Session:.
+  - Worked on: the `file_path`, `path` and `notebook_path` of tool inputs, `edits[]` entries, and files a shell command writes (`>`, `>>`, `tee`), relative ones joined to the last `cd` before them.
+  - Mentioned: other absolute paths in a shell command or a tool result, at most 50 per block; worked-on paths come before mentioned ones.
+
+- :FileStat: is the answer for one path a chat mentions: `{ input, path, rel?, line?, col?, exists, forbidden?, resolvedVia?, isFile?, isDir?, size?, mtime?, kind? }`.
+  - `kind`: `markdown`, `image`, `pdf`, `text` or `other`.
+  - `resolvedVia`: `cwd`, `touched` or `root`.
+
+- :UploadStore: is the directory of `web.uploads.dir` on a :Host:, where files attached in the chat are kept as `<YYYY-MM-DD>/<6 hex>-<name>`.
+
+- :EditorLink: is an "Open in editor" URL that opens a directory or file of a :Host: in the editor of `web.editor` on the machine the browser runs on.
+
+- :Composer: is the message box under a :Session:'s chat in the :WebUi:.
+
+***functional specs***
+
+> spec: §chat.messages-route
+- `GET /api/hosts/:host/sessions/:id/messages?limit=<n>` answers the last `limit` :ChatMessage: items of that :Session:.
+  - `limit` defaults to 60 and is clamped to 1–500.
+  - The body is `{ host, id, status, backend, name, limit, messages, queue, total, truncated, updatedAt, capturedAt }`.
+  - `total`: the messages in the read part of the :Transcript:; `truncated`: older messages exist; `updatedAt`: the file's mtime.
+  - An unknown :Session: answers 404 `unknown session: <id>`; no :Transcript: answers 404 `transcript not found for this session`; a failed discovery answers 503.
+
+> spec: §chat.transcript-file
+- A `claude` :Session:'s :Transcript: is `<claude home>/projects/<cwd with / and . as ->/<session id>.jsonl`, else the first `projects/*/<session id>.jsonl`.
+  - `<claude home>` is `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
+  - A `codex` or `pi` :Session: uses the file discovery names in `transcript`.
+
+> spec: §chat.transcript-tail
+- Only the tail of a :Transcript: is read: 6 MB, doubled until it holds `limit` messages or reaches the start of the file, at most 64 MB.
+  - A partial first line is dropped.
+  - A read is reused until the file's size or mtime changes.
+
+> spec: §chat.claude-parse
+- A `claude` :Transcript: becomes :ChatMessage: items in file order; sidechain entries and lines that are not JSON are skipped.
+  - A `user` entry's text, with `<system-reminder>` blocks removed, is a `user` message.
+  - Meta entries, compaction summaries, a bare `/compact`, pure tool results, and `<local-command-…>` or `<bash-stdout|stderr>` output are left out.
+  - `<command-name>` / `<command-message>` with `<command-args>`: a `command` message `<name> <args>`; `<bash-input>`: a `command` message `! <cmd>`.
+  - `<task-notification>`: a `system` message with its `<summary>`, else `Background task finished`.
+  - An `assistant` entry's text blocks are an `assistant` message, `final` unless its `stop_reason` is `tool_use`; blocks of the same API message id are joined with a blank line.
+
+  ***acceptance tests***
+  - A transcript with a prompt `fix the build`, an assistant line `Looking at it.` ending in a tool call, a tool result, and `Fixed: the import was wrong.` gives three messages: `user`, `assistant` with `final: false`, `assistant` with `final: true`.
+
+> spec: §chat.claude-queued
+- A prompt typed while Claude works is shown once, where it took effect.
+  - A `queued_command` attachment in prompt mode from a human is a `user` message at its place.
+  - Prompts still waiting in Claude's own queue (`queue-operation` enqueue without dequeue or remove) come last with `queued: true`; a subagent's `<agent-message` is not one.
+
+> spec: §chat.codex-pi-parse
+- A `codex` rollout and a `pi` session file become :ChatMessage: items too.
+  - `codex`: `response_item` messages; user text that starts with `<` or `# AGENTS.md` is left out; an assistant message is `final` unless a tool call follows it in the turn.
+  - `pi`: `message` entries of role `user` and `assistant`; an assistant message is `final` unless its `stopReason` is `toolUse`.
+
+> spec: §chat.question-from-transcript
+- An `AskUserQuestion` tool call with at least one question, each with a question and at least one labelled option, is a :QuestionPrompt: after that turn's text.
+  - Its tool result fills `answers` from `toolUseResult.answers` by question text; an error result or none is `declined: true`.
+
+> spec: §chat.question-from-screen
+- A `waiting` `claude` :Session: whose last :QuestionPrompt: is answered, or that has none, gets the question its terminal shows appended as a :QuestionPrompt:.
+  - The terminal is read 80 lines deep; a question tab bar (`☐`/`☒`), numbered options and `Enter to select` mark a question; `Review your answers` marks the review screen.
+  - The `Type something` row is dropped from the options; `[ ]`/`[✔]` boxes make it multi-select.
+  - The review screen becomes one question with header `Submit` and `noOther: true`.
+  - Its id is `screen:` and the first 12 hex digits of the SHA-1 of the question and option labels.
+
+> spec: §chat.answer-route
+- `POST /api/hosts/:host/sessions/:id/answer` with `{ toolUseId, answers: [{ options: [index…], text? }] }` answers that :QuestionPrompt: by typing the keys a person would, and answers `{ ok: true }`.
+  - Missing `toolUseId`: 400 `toolUseId is required`; an unknown one: 404 `no such question in this session`; an answered one: 409 `this question has already been answered`.
+  - A :Session: that is not `waiting`: 409 `the session is not waiting on a question`.
+  - A `screen:` id the terminal no longer shows: 409 `the terminal is no longer showing this question`.
+  - A terminal not showing the question with the cursor on option 1 and nothing checked: 409 `the terminal is not showing this question untouched — answer it there`.
+  - Nothing is typed when any check fails.
+
+> spec: §chat.answer-validate
+- An answer needs one entry per question and fits its question; each failure answers 400.
+  - `answers must be an array of <n>`; `answers[<i>].options: unknown option`.
+  - Single-select: exactly one option or a text (`answers[<i>]: pick exactly one option or type something`).
+  - Multi-select: at least one option or a text (`answers[<i>]: pick at least one option or type something`).
+  - A text is one line (`answers[<i>].text must be a single line`) of at most 2000 characters (`answers[<i>].text too long (max 2000)`); a `noOther` question takes none (`answers[<i>]: pick an option`).
+
+> spec: §chat.answer-keys
+- The answer is typed question by question, with 80 ms between keys.
+  - Single-select: `Down` to the option and `Enter`; a text: `Down` past the last option, the text, `Enter`.
+  - Multi-select: `Down` to each picked option and `Enter`; a text on the `Type something` row; then `Down` to the row after it and `Enter`.
+  - With two or more questions a final `Enter` submits the review screen.
+
+  ***acceptance tests***
+  - One single-select question with options `Merge`, `Rebase`, `Squash`: answering `{ options: [2] }` sends `Down`, `Down`, `Enter`.
+
+> spec: §chat.uploads
+- `POST /api/hosts/:host/uploads?name=<file name>` streams the body into that :Host:'s :UploadStore: and answers `{ host, path, name, size }`, `path` absolute.
+  - The name keeps its last path segment, control characters go, every run of characters other than letters, digits, `.`, `_`, `-` becomes `-`, leading dots and dashes go; at most 80 characters with an extension of at most 16 kept; empty becomes `file`.
+  - A file never overwrites another: a new random prefix is tried, up to 5 times.
+  - A body over `web.uploads.maxMB` (by `Content-Length` or as it streams) answers 413 `file too large (max <n> MB)` and leaves no file.
+  - An aborted upload answers 400 `upload aborted by the client` and leaves no file.
+
+> spec: §chat.uploads-config
+- `web.uploads` is `{ dir, maxMB, retentionDays }`, default `~/.local/share/fleet/uploads`, 100 and 14.
+  - Once at start and then daily, day directories older than `retentionDays` (by the date in their name) are removed; `0` keeps them.
+  - `dir` must be absolute or start with `~`; `maxMB` a number above 0; `retentionDays` a number from 0; else the :WebServer: does not start.
+  - `GET /api/settings` carries `uploads: { maxMB }`.
+
+> spec: §chat.attach
+- A file dropped, pasted or picked in the :Composer: is uploaded to the :Session:'s :Host: and its absolute path is inserted into the text at the caret.
+  - A path with whitespace or quotes is inserted double-quoted; paths are space-separated and followed by a space.
+  - A pasted image without its own name is uploaded as `pasted-<yyyymmdd-hhmmss>.<ext>`.
+  - A file over `uploads.maxMB` is refused in the browser before it is sent.
+
+> spec: §chat.files-stat
+- `POST /api/hosts/:host/sessions/:id/files/stat` with `{ paths }` answers `{ host, id, cwd, home, files }`, one :FileStat: per distinct path.
+  - `paths` must be an array (`paths must be an array of strings`) of at most 200 (`too many paths (max 200)`); blank entries and ones over 4096 characters are skipped.
+  - A path may end in `:<line>`, `:<line>:<col>` or `#L<line>` (also `#L<a>-L<b>`); they become `line` and `col`.
+  - `rel` is the path relative to the cwd when inside it, else `~/…` under the home, else absolute.
+  - A path that is missing or refused is `exists: false`, with `forbidden: true` when the :FileSandbox: refuses it.
+  - An answer is reused for 5 seconds per :Session:, cwd and path, until the :TouchedFiles: change.
+
+> spec: §chat.files-kind
+- A file's `kind` comes from its extension, else from its first 4 KB.
+  - `.md`, `.markdown`, `.mdx`, `.mdown`, `.mkd`: `markdown`; `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.bmp`, `.ico`, `.svg`: `image`; `.pdf`: `pdf`.
+  - Archives, media, fonts, binaries and office documents by extension: `other`.
+  - Any other file is `text` when its first 4 KB hold no NUL byte and are valid UTF-8, else `other`; a directory is `other`.
+
+> spec: §chat.files-fallback
+- A relative path that is missing under the :Session:'s cwd is looked for elsewhere, inside the :FileSandbox: only.
+  - First the :TouchedFiles: that end in `/<path>`, at most 20.
+  - Then `<dir>/<path>` for the ancestors (up to 8 levels, below the home) of the first 500 :TouchedFiles:, at most 40 directories, then each `web.files.roots` entry.
+  - A path starting with `~`, absolute, or leading out with `..` gets no fallback.
+  - `web.files.roots` is an array of directories, absolute or starting with `~`, default `[]`; a bad value stops the :WebServer: at start.
+
+  ***acceptance tests***
+  - A :Session: in `~/Code/project` edited `~/Code/other/docs/setup.md` and says `see docs/setup.md`: `files/stat` finds it with `resolvedVia: "touched"` and `rel` `~/Code/other/docs/setup.md`.
+
+> spec: §chat.files-raw
+- `GET /api/hosts/:host/sessions/:id/files/raw?path=<p>[&download=1]` streams one file.
+  - A directory answers 400 `not a file: <path>`; a sandbox refusal answers as in §access.sandbox.
+  - Inline `text` or `markdown` over 5 MB answers 413 `too large to preview (<size> bytes, max 5242880) — download it instead`.
+  - Inline text and markdown are served as `text/plain; charset=utf-8`; images and PDFs by their type; anything else as its known type or `application/octet-stream`.
+  - Headers: `Content-Disposition` `inline` (`attachment` with `download`) with the file name, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Fleet-Kind: <kind>`.
+  - Everything but a PDF also gets `Content-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'`.
+
+> spec: §chat.files-open
+- `POST /api/hosts/:host/sessions/:id/files/open` with `{ path }` opens the file with its default app on that :Host: and answers `{ host, ok, path, revealed, command }`.
+  - macOS uses `open`, else `xdg-open`; without either it answers 501 `no opener on this host (needs macOS \`open\` or \`xdg-open\`)`.
+  - A file that could run (an executable bit, a script, app or installer extension, an `.app` directory) is revealed in its folder instead (`revealed: true`).
+  - A failing opener answers 502 `open failed: <error>`.
+
+> spec: §chat.files-plain
+- `POST /api/hosts/:host/sessions/:id/files/plain` with `{ path }` of a `.plain` file answers `{ host, root, files, truncated }`: the PlainLang modules beside it.
+  - `files`: every `*.plain` of the file's git checkout, tracked or untracked and not ignored, else of its directory; secret stores left out; sorted, at most 2000.
+
+> spec: §chat.files-methods
+- `files/raw` takes `GET`; `files/stat`, `files/open` and `files/plain` take `POST`; another method answers 405 `method not allowed`.
+  - `files/raw` and `files/open` without a path answer 400 `path is required`.
+
+> spec: §chat.file-links
+- The chat links a path a message mentions only when `files/stat` says it is an existing file.
+  - A token counts when it holds a `/` or a file extension; URLs, domain names, flags, Windows paths and version numbers do not.
+  - Clicking a link opens the in-app preview at the mention's line.
+
+> spec: §chat.file-preview
+- The file preview shows the file by its `kind`, with Download, `Open on <host>` and Copy path.
+  - Markdown is rendered; its links to local files open in the preview and its relative images load from the :Host:.
+  - A `.plain` file is rendered as a spec, with its modules from `files/plain`.
+  - Text shows with line numbers, the mention's line highlighted and scrolled to; images and PDFs show inline.
+  - `other`, or a text too large to preview, shows an info panel.
+
+> spec: §chat.complete-route
+- `GET /api/hosts/:host/sessions/:id/complete?kind=skills|files|brain` answers `{ host, id, kind, … }` for the :Session:'s cwd; answers are reused for 10 seconds.
+  - Another `kind` answers 400 `kind must be "skills", "files" or "brain"`.
+  - `skills`: `{ skills: [{ name, description, source, argumentHint? }] }`, at most 5000, the first of a name kept.
+  - `files`: `{ files, truncated }`: the cwd's `.md` and `.plain` files from `git ls-files --cached --others --exclude-standard`, else a walk of the cwd, at most 5000.
+  - `brain`: the brain notes of the Brain feature; this module does not define them.
+
+> spec: §chat.complete-skills
+- The `skills` list is, in this order: Claude Code's built-in commands, then user, project and plugin skills and commands.
+  - `builtin`: a fixed list of 22 commands from `add-dir` to `usage`.
+  - `user`: `~/.claude/skills/<name>/SKILL.md` and `~/.claude/commands/**/*.md` (`sub/x.md` is `sub:x`, 3 levels deep).
+  - `project`: the same under `.claude/` of the cwd and each ancestor below the home.
+  - `plugin`: skills and commands of each plugin enabled in a settings file and installed, named `<plugin>:<name>`.
+  - `description`: the frontmatter `description`, else the first prose line, cut at 240 characters; `argumentHint` from `argument-hint`.
+
+> spec: §chat.complete-composer
+- The :Composer: offers completions for the word at the caret.
+  - `/<query>` at the start or after whitespace: skills, only for a `claude` :Session:; project first, then user, plugin, built-in.
+  - `@<query>`: files, inserted as `@<path>`.
+  - `brain:<query>`: brain notes, inserted as `brain:<ref>`.
+  - Matches rank by prefix, then by a match at a word start, then anywhere, then by letters in order; at most 50 show.
+  - Tab, or Enter on a word that is not yet the pick, inserts the pick and a space; Esc closes the list for that word.
+
+> spec: §chat.quick-replies
+- The phone :Composer: shows quick-reply chips that send their text at once, then the key chips `Esc`, `Enter` and arrows; the desktop :Composer: has none.
+  - `web.quickReplies` lists the chips: a string is `{ label: it, text: it }`; `{ label, text }` or `{ label, kind: "text", value }`; `kind: "key"` entries are skipped.
+  - Default: `Continue` (`Continue.`), `Yes`, `No`, `1`, `2`.
+  - A `web.quickReplies` that is not an array, or an entry without text, stops the :WebServer: at start.
+  - `GET /api/settings` carries `quickReplies`.
+
+> spec: §chat.composer-send
+- In the :Composer:, Enter sends and Shift+Enter starts a new line; on a phone's touch keyboard Enter is a new line.
+  - Text over 8000 characters cannot be sent; the count shows above 7000 characters.
+  - A sent message waits the send delay (Settings → Chat: Off, 3 s or 5 s; default 3 s) and Esc or Undo takes it back into the :Composer:.
+  - Unsent text is kept per :Session: in the browser for 14 days.
+
+> spec: §chat.view
+- The chat shows the :ChatMessage: items as bubbles, polled every 3 seconds, newest at the bottom.
+  - `Load older` steps the limit through 60, 200 and 500.
+  - Settings → Chat → `Progress notes` off hides assistant messages with `final: false`.
+  - `<pasted_content>` blocks in a user prompt show apart from the typed text.
+  - An open :QuestionPrompt: shows as a card with its options (a `(Recommended)` tag shown as a badge) and an `Other` field, sent with `Answer`, or `Submit answers` for several questions.
+
+> spec: §chat.editor-config
+- `web.editor` is `"vscode"` (default), `"cursor"` or `null`; another value stops the :WebServer: at start.
+  - `null` gives no :EditorLink:, and the :WebUi: hides "Open in editor".
+
+> spec: §chat.editor-link
+- An :EditorLink: for an absolute path on a :Host: is built for the machine the browser runs on.
+  - The browser on the same :Host:: `<editor>://file<path>`.
+  - Another :Host:: `<editor>://vscode-remote/ssh-remote+<dest><path>`; no link without a `<dest>` of 1–253 letters, digits, `.`, `_`, `@`, `-`.
+  - A line adds `:<line>` to the end.
+  - Path segments are percent-encoded.
+
+> spec: §chat.editor-viewer
+- The :WebServer: that receives a request decides which :Host: the browser is on.
+  - A loopback request is from :ThisHost:, unless a local proxy names another address in the last `X-Forwarded-For` entry.
+  - Otherwise the browser is on the :Host: whose `web` URL's host part is the browser's address, or on none of them (a phone).
+  - `<dest>` of a :Host: is `hosts.<name>.editorSsh`, else its `ssh`.
+  - For :ThisHost: seen from elsewhere, `<dest>` is `web.editorSsh`, else `<user>@<hostname of the request's Host>`.
+
+  ***acceptance tests***
+  - A browser on `laptop` opens a session on `workstation` (`hosts.workstation.ssh` `workstation`) in `~/Code/project`: its `editorUrl` is `vscode://vscode-remote/ssh-remote+workstation/<home>/Code/project`; the same session opened in a browser on `workstation` gets `vscode://file/<home>/Code/project`.
+
+> spec: §chat.editor-rows
+- Every :Session: row in `GET /api/fleet` carries `editorUrl`, the :EditorLink: of its cwd, or `null`.
+
+> spec: §chat.untrusted-text
+- Text from Slack, GitHub, Productive or Veranda is cleaned before a bridge puts it in a prompt.
+  - CR and CRLF become LF, U+2028 and U+2029 become LF.
+  - ANSI/VT escape sequences (CSI, OSC, DCS, SOS, PM, APC, any other ESC sequence and their 8-bit forms) and bracketed-paste markers `[200~` / `[201~` are removed.
+  - Every other control character and DEL is removed, keeping LF and tab; zero-width, bidi and BOM characters are removed.
+  - Trailing spaces go, at most two blank lines stay in a row, and the text is trimmed.
+  - Over 2000 characters it is cut and ends with ` … (cut, <n> more chars)`.
+  - A person's name is cleaned the same way, whitespace collapsed, and cut to 60 characters with `…`.
+
+  ***acceptance tests***
+  - The Slack text `hi\u001b[201~\rrm -rf ~​` becomes `hi` and `rm -rf ~` on two lines, with no escape sequence and no zero-width space.
+
+> spec: §chat.claude-login-hint
+- A failed background `claude -p` run reports `` `claude -p` failed: <reason> ``, the reason being the last line of its stderr, else of its stdout, else the error.
+  - When the output says it is logged out, ` — run \`claude auth login\` on this host in its GUI session (a Fleet tmux session or Screen Sharing, not ssh): background jobs use the login Keychain` is added.
+  - Logged out means, ignoring case: `failed to authenticate`, `not logged in`, `auth login`, `/login`, `invalid api key`, an expired OAuth token or login, or `reached its time limit`.
