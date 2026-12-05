@@ -1,0 +1,434 @@
+---
+description: "Session stacks: sessions on one or several hosts sharing one StackBrief; the stack file, members, the lead and the context lines siblings start with, `fleet stack`, `stacks.*` and `web.stacks.syncMinutes`, the stack routes and how the web UI groups a stack."
+key: stack
+import:
+  - internal/fleet
+requires:
+  - internal/core/discovery
+  - internal/core/briefs
+exported_concepts:
+  - ":Stack:"
+  - ":StackRef:"
+---
+
+***definitions***
+
+- :StacksDir: is the directory that holds the stack files of a :Host:: `$FLEET_STACKS_DIR`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/stacks`.
+
+- :StackBrief: is the markdown file `<StacksDir>/<stack id>.md` that is the whole state of a session stack; there is no index.
+  - Frontmatter keys: `stack`, `label`, `lead`, `host`, `cwd`, `created`, `updated`, `generatedAt`, `editedAt`, `members`.
+  - Body: a header blockquote, `## Summary`, `## Resources`, `## Sessions`, `## Notes`.
+
+- :Stack: is a set of :Session: items, on one :Host: or several, that share one context file, the :StackBrief:. Its id is `st-` plus 8 lowercase hex characters and never changes.
+
+- :StackHome: is the :Host: whose :StacksDir: holds a :Stack:'s file (frontmatter `host`); every `fleet stack` command about the :Stack: runs there.
+
+- :StackMember: is one entry of a :StackBrief:'s `members`: `{ session, host, name, added, closed, cwd?, firstPrompt? }`.
+  - `host`: where the :Session: runs; absent means the :StackHome:.
+  - `name`: its :DisplayTitle: at the last sync; `added`: ISO time.
+  - `closed`: `null` while live, the ISO time it was seen gone otherwise.
+  - `cwd`: `~/…`, or absolute on another :Host:; `firstPrompt`: at most 160 characters.
+
+- :StackLead: is the one :StackMember: a :Stack: may name in `lead` as its orchestrator.
+
+- :ContextLine: is the sentence every :Session: spawned into a :Stack: on its :StackHome: starts with: `You're running in the session stack with shared context: <absolute path of the StackBrief>.`
+
+- :RemoteContextLine: is the sentence a :Session: spawned into a :Stack: on another :Host: starts with instead, since it cannot read that path.
+
+- :ReportLine: is the sentence a sibling gets after its context line, telling it to report to the :StackLead:.
+
+- :StackView: is the JSON of one :Stack: that every `fleet stack … --json` prints and the stack routes serve.
+
+- :StackRef: is the `stack` field of a :ListRow:: `{ id, label, host, lead }` of the :Stack: the :Session: belongs to, or `null`; `host` is the :StackHome:.
+
+- :MembershipSync: is the model-free pass that updates every :StackMember: of this :Host:'s :Stack: items from the live :Session: items.
+
+***functional specs***
+
+> spec: §stack.storage
+- A :StackBrief: lives in the :StacksDir: of its :StackHome:.
+  - The directory has mode `0700`; files have mode `0600` and are written to a temporary file that is renamed into place.
+  - A new id is random and not taken by a file in the :StacksDir:.
+  - A name that is not a stack id fails with `not a stack id: <id>`.
+
+> spec: §stack.frontmatter
+- A :StackBrief:'s frontmatter uses the encoding of a :Brief:'s (§brief.frontmatter), in the key order `stack`, `label`, `lead`, `host`, `cwd`, `created`, `updated`, `generatedAt`, `editedAt`, `members`, then unknown keys.
+  - `cwd` is the source :Session:'s directory as `~/…`; `created` and `updated` are ISO times; `updated` is stamped on every write.
+  - `generatedAt` is set when the model wrote the content; `editedAt` on every human change.
+  - `members` is a one-line JSON array of :StackMember: items; unknown member keys are kept.
+  - Unknown frontmatter keys are kept.
+
+> spec: §stack.body
+- Every write regenerates the header blockquote and `## Sessions`; all other text is kept as written.
+  - The header: `> Shared context for the session stack **<label>** (`<id>`). Every session in`, then three fixed lines telling sessions to keep Summary and Resources current and not to edit Sessions.
+  - Sections are written in the order: text above the first heading, Summary, Resources, Sessions, Notes, then other `## ` sections.
+  - Reading is tolerant as for a :Brief:: headings case-insensitive, any order, missing sections empty.
+  - Resources bullets parse as :BriefResource: lines; `Folder:` bullets have the kind `Folder`.
+
+> spec: §stack.sessions-section
+- `## Sessions` has one line per :StackMember:, or `(no sessions yet)`.
+  - `- **<name>** (`<first 8 of id>`, <state>) — added <date> · brief `<path>` · transcript `<path>``.
+  - `<state>` is `live` or `closed <date>`, plus `, on <host>` for a member off the :StackHome:, plus `, lead` for the :StackLead:.
+  - The brief path is shown whether or not the file exists; the transcript path is derived from the member's cwd, else the stack's.
+  - Paths under the home directory are written `~/…`; dates are UTC `YYYY-MM-DD HH:MM`.
+  - A member with a first prompt gets a second line `  first prompt: "<first prompt>"`.
+
+  ***acceptance tests***
+  - A :Stack: on `laptop` has a live member `login-redirect` added on 2026-09-29 at 10:00 UTC and a closed member on `workstation`. Sessions shows `- **login-redirect** (`1a2b3c4d`, live) — added 2026-09-29 10:00 · …` and `(`5e6f7a8b`, closed 2026-09-29 12:00, on workstation)`.
+
+> spec: §stack.human-edit
+- A human edit (`fleet stack set`, `fleet stack edit`, `PUT …/stacks/:id`) saves the submitted text as the body, except the header and `## Sessions`, which are regenerated.
+  - The stored `stack`, `lead`, `host`, `cwd`, `created`, `updated`, `generatedAt`, `editedAt` and `members` win over submitted ones.
+  - A `label:` in the submitted frontmatter renames the :Stack: (cleaned as §stack.label).
+  - Other keys the submission adds are kept; `editedAt` is stamped.
+  - A text over 64 kB fails with `StackBrief too long (max 64 kB)`.
+
+> spec: §stack.label
+- A label is cleaned to one line, with surrounding whitespace and `*`, `_`, `` ` ``, `"`, `'`, `#` trimmed, and cut to 80 characters with `…`.
+  - An empty result is no label.
+
+> spec: §stack.context-line
+- A :Session: spawned into a :Stack: gets as its first prompt the :ContextLine:, a space and the trimmed prompt; with an empty prompt, only the :ContextLine:.
+  - On another :Host: than the :StackHome:, the :RemoteContextLine: replaces the :ContextLine::
+  - `You're running in the session stack with shared context: stack <id> on host <home>. Read it with `fleet -H <home> stack show <id>` and update it with `fleet -H <home> stack set <id>` (the whole markdown on stdin; `fleet -H <home> stack show <id> --json` has it under `markdown`).`
+  - When a :ReportLine: applies, it goes between the context line and the prompt, after a space.
+
+  ***acceptance tests***
+  - A :Stack: `st-1a2b3c4d` on `laptop` with file `/abs/stacks/st-1a2b3c4d.md`, no lead. A sibling spawned with prompt `add the e2e test` starts with `You're running in the session stack with shared context: /abs/stacks/st-1a2b3c4d.md. add the e2e test`.
+
+> spec: §stack.lead-prompts
+- The lead prompt and the :ReportLine: are templates with the placeholders `{label}`, `{id}`, `{home}`, `{context}`, `{fleet}`, `{lead}`, `{leadName}` and `{leadHost}`.
+  - `{context}` is the :StackBrief:'s path, or for a lead on another :Host: `stack <id> on host <home> (`fleet -H <home> stack show <id>`)`.
+  - `{fleet}` is `fleet`, or `fleet -H <home>` for a lead on another :Host:.
+  - `{lead}` is the lead's first 8 id characters; `{leadName}` its name, else that short id; `{leadHost}` its :Host:.
+  - Unknown placeholders stay as they are; the filled text is made one line.
+
+> spec: §stack.report-line
+- A :ReportLine: applies when the :Stack: has a :StackLead: and :Config: `stacks.siblingReports` is `true` (default `false`).
+  - Its template is `stacks.reportPrompt`, else the default `The stack's lead session, {leadName} ({lead} on {leadHost}), orchestrates the stack: report to it with `fleet -H {leadHost} send {lead} "<one or two lines>"` when you finish a task, get blocked or need a decision.`
+
+> spec: §stack.lead-default
+- The lead prompt is :Config: `stacks.leadPrompt`, else the default: it tells the :Session: it is the lead of `"{label}" ({id})`, names `{context}`, and tells it to follow, delegate to and organise the other sessions.
+  - It names `{fleet} stack show {id}`, `fleet peek <session>`, `fleet send <session> "…"` and `{fleet} stack spawn {lead} "<prompt>"`.
+  - It asks to keep the plan and progress in the Summary and Notes of the stack file.
+  - A blank `stacks.leadPrompt` or `stacks.reportPrompt` means the default.
+
+> spec: §stack.config
+- `stacks.*` in the :Config: of the :StackHome: govern its :Stack: items.
+  - `enabled` (default `true`): `false` never calls the model when a :Stack: is created.
+  - `model` (default `sonnet`): the model of the creation call.
+  - `leadPrompt`, `siblingReports`, `reportPrompt`: §stack.lead-default and §stack.report-line.
+
+> spec: §stack.resolve
+- `<stack>` in `fleet stack` resolves on the first rung with a hit, in this order.
+  - The exact id, with or without `st-`.
+  - The label: exact, then a case-insensitive prefix, then a case-insensitive substring.
+  - A member's session id: whole, or a prefix of at least 8 characters.
+  - A live session target of this :Host: that is a member.
+  - Two hits on one rung exit 2 with `"<q>" matches <n> stacks: <label> (<id>), … — be more specific`.
+  - A target that is in no :Stack: exits 3 with `<title> is not in a stack`; no hit exits 3 with `no stack matches "<q>"`.
+
+> spec: §stack.which-stack
+- The :Stack: a :Session: belongs to is the one where it is a live member, else the one that added it last.
+  - A :Session: is live in at most one :Stack: of a :Host:.
+
+> spec: §stack.list-stamp
+- `fleet list` sets each row's :StackRef: from this :Host:'s :StacksDir:, read-only, without a sync.
+  - A row of a :Session: that is a member of a :Stack: homed on another :Host: is stamped by the :WebServer: (§stack.fleet-stamp).
+
+> spec: §stack.sync
+- :MembershipSync: judges each :StackMember: only against the live :Session: items of its own :Host:.
+  - A member that is not live is marked `closed` with now, once.
+  - A live member gets `closed` cleared and `name` set to its :DisplayTitle:; a missing `cwd` or `firstPrompt` is filled in.
+  - A member of a :Host: whose sessions were not observed is left as it was.
+  - A member on this :Host: that is dormant after a reboot (session-recovery module) is left as it was.
+  - Only files whose members changed are rewritten; members are never removed by a sync.
+
+  ***acceptance tests***
+  - A :Stack: has members A (laptop, live), B (laptop, gone) and C (workstation). `fleet stack sync` on `laptop` without input marks B `closed`, refreshes A's name, and leaves C as it was.
+
+> spec: §stack.sync-input
+- `fleet stack sync [--input <src>] [--json]` runs :MembershipSync: and prints `stacks are in sync` or `updated <id>, …`.
+  - Without `--input`, only this :Host:'s sessions are observed.
+  - `--input <file>` or `-` (stdin) adds rows: a `fleet list --json` array (each row under its `host`, else this :Host:) or a `GET /api/fleet` body.
+  - In a `GET /api/fleet` body, a :Host: with `ok: false` is not observed.
+  - An unreadable session registry fails with `cannot read the session registry — nothing synced`.
+  - `--json` prints `{ host, changed: [ids], stacks: [StackView…] }`.
+
+> spec: §stack.implicit-sync
+- `fleet stack list`, `show`, `new`, `ensure`, `add`, `remove`, `lead`, `rename`, `edit` and `spawn` run a :MembershipSync: of this :Host:'s sessions first.
+
+> spec: §stack.view
+- A :StackView: has these fields.
+  - `host`, `id`, `label`, `path` (the file), `cwd`, `absCwd` (`cwd` with `~` expanded, or `null`).
+  - `created`, `updated`, `generatedAt`, `editedAt` (each `null` when unset).
+  - `contextLine`, `remoteContextLine`, `lead` (session id or `null`), `leadLine` (the :ReportLine: or `null`).
+  - `members`: each :StackMember: plus `host`, `live`, `dormant`, `status`, `briefPath` and `briefExists`.
+  - `markdown` (the whole file), `body` (without frontmatter).
+  - `parsed`: `{ summary, resources: [{ kind, label, url, path, text, branch, linked }], notes }`.
+  - A `lead` that names no member is `null`.
+
+> spec: §stack.view-members
+- A member's `live`, `dormant`, `status` and `briefPath` in a :StackView: follow its :Host:.
+  - Observed :Host:: `live` is whether it is among the live rows, and `status` is its row's status, else `null`.
+  - :Host: not observed: `live` is `closed == null`, `status` is `null`.
+  - `dormant` is `true` only for a member of this :Host: that is not live and is dormant here.
+  - `briefPath` is the path of its :Brief: on this :Host:, `null` for a member elsewhere; `briefExists` says whether that file exists.
+
+> spec: §stack.list
+- `fleet stack list [--json]` prints this :Host:'s :Stack: items, most recently updated first: label, id, `<n> live` or `<n> live · <m> closed`, cwd and updated time.
+  - None prints `no stacks on <host> — start one with `fleet stack spawn <session> "<prompt>"``.
+  - `--json` prints `{ host, stacks: [StackView…], settings }`.
+  - `settings`: `{ leadPrompt, leadPromptDefault, siblingReports, reportPrompt, reportPromptDefault }`; a prompt that is unset or blank is `null`.
+
+> spec: §stack.show
+- `fleet stack show <stack>` prints the :StackBrief:'s body without frontmatter; `--json` prints the :StackView:; `--path` prints only the file path.
+
+> spec: §stack.create
+- `fleet stack new --from <target> [--label <l>] [--no-llm] [--json]` creates a :Stack: around a live :Session: of this :Host:, with it as the first member.
+  - A :Session: already in a :Stack: fails with `<title> is already in stack <label> (<id>) — `fleet stack show <id>`, or spawn a sibling with `fleet stack spawn``.
+  - A :Session: without a cwd fails with `no working directory known for <title>`; one without a session id fails with `<title> has no session id yet`.
+  - The label is `--label`, else the model's, else the :DisplayTitle:, each cleaned as §stack.label, else `stack`.
+  - It prints `created stack <label> (<id>) around <title> — <path>`.
+  - `fleet stack ensure <target>` gives the :Session:'s :Stack: when it has one, printing `<title> is in stack <label> (<id>) — <path>`, else creates one as `new` does.
+
+> spec: §stack.create-json
+- `fleet stack new --json` and `ensure --json` print the :StackView: plus `created`, `createdAt`, `generated`, `warning` and `stack`.
+  - `created` is a boolean: made by this call; the view's timestamp moves to `createdAt`.
+  - `generated`: the model wrote the content; `warning`: a string or `null`.
+  - `stack`: the untouched :StackView:.
+
+> spec: §stack.generation
+- Creating a :Stack: makes one model call, unless `--no-llm`, :FixtureMode:, `stacks.enabled: false` or a dry run.
+  - The call runs `claude -p --model <stacks.model>` like a :BriefModelCall:, without `--no-session-persistence`, with a 120 s limit.
+  - Its input: the source's :DisplayTitle:, :Host:, cwd, :GitLine:, first prompt (600 characters), its :Brief: body (3000) and the last 6000 characters of its conversation.
+  - It asks for `Label: <2-5 words>`, `## Summary` (2 to 4 sentences, at most 1000 characters) and `## Resources` of things really in the input.
+  - The conversation is the user prompts and turn-ending assistant text of the main thread, each as `User: ` or `Assistant: ` clipped to 1200 characters, newest kept, from the last 1 MiB.
+
+> spec: §stack.generation-answer
+- A model answer is used when it has a non-empty `## Summary` that is not the template's placeholder.
+  - Code fences are ignored; a `Label:` of 1 to 8 words is taken.
+  - The Summary is cut to 1000 characters with `…`.
+  - Resources: up to 30 bullets, placeholders dropped.
+  - A :GitLine: is put first when no `Git:` bullet is there, and `` Folder: `<cwd>` `` is added when no `Folder:` bullet is there.
+
+> spec: §stack.skeleton
+- Without a usable model answer, the :StackBrief: is the skeleton: Summary `Started from <title> in <cwd>.`, Resources the :GitLine: (when in git) and `` Folder: `<cwd>` ``.
+  - A failed call never blocks the :Stack:: `generated: false` and the warning `StackBrief generation failed (<why>) — wrote the skeleton; edit it with `fleet stack edit``.
+  - No call is made again after creation.
+
+  ***acceptance tests***
+  - `fleet stack new --from app-3f --no-llm` on a :Session: titled `fix-login` in `~/Code/project` on branch `fix-login` writes Summary `Started from fix-login in ~/Code/project.` and Resources ``- Git: `fix-login` · repo `~/Code/project` `` and ``- Folder: `~/Code/project` ``.
+
+> spec: §stack.spawn
+- `fleet stack spawn <target> [prompt]` ensures the :Stack: of `<target>`, then starts a new :Session: on this :Host: as `fleet spawn` does, and adds it as a member.
+  - Flags: `--harness`, `--name`, `--model`, `--dir`, `--backend iterm|tmux`, `--tmux-session <s>`, `--window`, `--on <host>`, `--no-wait`, `--label`, `--no-llm`, `--json`.
+  - It starts in `<target>`'s cwd unless `--dir`; none known fails with `no working directory known for <title> — pass --dir`.
+  - The first prompt is §stack.context-line, through the file `~/.claude/fleet-handoffs/<YYYYMMDD-HHMMSS>-stack-<8 hex>.md`.
+  - It prints `→ <what opened> in <dir> — sibling in stack <label> (<id>) (prompt: <file>)`.
+  - It waits up to 75 s for the :Session: to register, then adds it and prints `  joined as <title> — steer it with `fleet send <label> "…"``.
+  - Not registered in time: `the new session has not registered yet — add it later: fleet stack add <id> <session>`.
+  - `--no-wait` skips the wait and prints `  once it has registered, add it: fleet stack add <id> <name or <new session>>`.
+
+> spec: §stack.spawn-on
+- `fleet stack spawn --on <host>` keeps the :Stack: here and starts the sibling on `<host>` over ssh with `fleet spawn --dir <dir> … -- <text>` there.
+  - `<dir>` is `--dir`, else the source's cwd as `~/…`.
+  - `<text>` is the :RemoteContextLine:, the :ReportLine: when it applies, and the prompt.
+  - It waits for the new :Session: in that :Host:'s `fleet list` and adds it as a member of that :Host:.
+  - It prints `→ <what opened> on <host> — sibling in stack <label> (<id>)`.
+
+> spec: §stack.spawn-dry-run
+- `fleet -n stack spawn` writes nothing, not even a new :Stack:.
+  - It prints `dry-run: would create stack <label> (<id>) around <title> — not written` when it would create one.
+  - Then `dry-run: would spawn a <backend> sibling in stack <label>: <launch line>` (or `… a sibling on <host> …: <ssh line>`) and the first prompt.
+
+> spec: §stack.spawn-json
+- `fleet stack spawn --json` prints `{ stack, created, generated, warning, spawned, session, addError, addCommand, contextLine }`.
+  - `spawned`: `{ desc, dir, promptFile, tmuxSession }`, plus `host` with `--on`.
+  - `session`: `{ session_id, pid, display_title }` of the joined :Session:, or `null`.
+  - `addError`: why it was not added, or `null`; `addCommand`: the `fleet stack add` to run, with `--no-wait` only.
+  - Under `-n`: `dryRun: true`, `prompt` and `session: null`.
+
+> spec: §stack.spawn-refusals
+- `fleet stack spawn` on this :Host: is refused like `fleet spawn` when the :Config: has `spawn: false`, before a :Stack: is created.
+  - A model at its subscription limit switches harness as `fleet spawn` does (usage module).
+
+> spec: §stack.add
+- `fleet stack add <stack> <target> [--on <host>] [--input <src>] [--json]` adds a live :Session: as a member, or reopens it when it was one.
+  - A :Session: live in another :Stack: of this :Host: fails with `<title> is already in stack <label> (<id>) — `fleet stack remove <id> <session id>` first`.
+  - `--on <host>` resolves `<target>` among that :Host:'s rows: from `fleet list --json` there over ssh, or from `--input`.
+  - `--input` without that :Host: fails with `--input has no sessions for host '<host>' (it did not answer, or is not in it)`.
+  - It prints `added <title>[ (on <host>)] to stack <label> (<id>, <counts>)`; `--json` prints the :StackView:.
+
+> spec: §stack.remove
+- `fleet stack remove <stack> <target|session_id> [--json]` drops a member; the file stays, also when empty.
+  - The member is found by its session id or a prefix of at least 4 characters, else its name (case-insensitive), else a live session target.
+  - Two id matches exit 2 with `"<target>" matches <n> members: <ids> — be more specific`.
+  - A non-member exits 3 with `<target> is not a member of stack <label> (<id>)`.
+  - Removing the :StackLead: clears `lead`.
+  - It prints `removed <name> from stack <label> (<counts>)`.
+
+> spec: §stack.lead
+- `fleet stack lead <stack> <member>` makes a live member the :StackLead: and types the filled lead prompt into it, as `fleet send` does, over ssh for a member on another :Host:.
+  - A non-member exits 3 with `<target> is not a member of stack <label> (<id>) — add it first: fleet stack add <id> <target>`.
+  - A closed member exits 3 with `<name> is closed — only a live member can lead`.
+  - `--quiet` sends nothing; a failed send still sets the lead, with the warning `lead set, but the message was not sent: <why>`.
+  - It prints `<name> leads stack <label>`, plus ` — told it so` when sent.
+  - `--clear` removes the lead and prints `stack <label> has no lead now`.
+  - Without a member it prints the lead as `<name> (<session id>)`, or `stack <label> has no lead`.
+  - `--json` prints the :StackView: plus `sent` and `warning`.
+
+> spec: §stack.rename
+- `fleet stack rename <stack> <label> [--json]` sets `label` and stamps `editedAt`; the header follows on the write.
+  - A label that cleans to nothing fails with `the label must be one non-empty line (up to 80 characters)`.
+  - It prints `renamed stack <old> → <new> (<id>)`; the same label saves nothing.
+
+> spec: §stack.set
+- `fleet stack set <stack> [--expect-updated <iso>] [--json]` saves the markdown on stdin as a human edit.
+  - Empty stdin fails with `empty StackBrief on stdin — nothing saved (pipe the markdown in)`.
+  - A stored `updated` other than `--expect-updated` exits 3 with `stack <label> (<id>) changed since it was opened (updated <iso or ->) — not saved`, and writes nothing.
+  - With `--json` that refusal also prints `{ error, id, updated }` with the stored `updated`.
+  - It prints `saved stack <label> (<id>)`; `--json` prints the :StackView:; `-n` prints what it would write.
+
+> spec: §stack.edit
+- `fleet stack edit <stack>` opens the body in `$VISUAL`, else `$EDITOR`, else `vi`, and saves a changed text as `set` does with `--expect-updated`.
+  - An unchanged text prints `no changes`.
+  - A failed save keeps the temporary file and adds `your edit is kept in <path>`.
+  - On another :Host:, the body is fetched with `fleet stack show <stack> --json` over ssh and written back with `fleet stack set <id> --expect-updated <updated>` there.
+
+> spec: §stack.rm
+- `fleet stack rm <stack> [-f] [--json]` deletes the :StackBrief: after asking `delete stack <label> (<id>, <counts>)? [y/N]` on the terminal; the sessions keep running.
+  - `-f` skips the question; no terminal exits 3 with `no terminal to confirm on (use -f)`.
+  - `--json` without `-f` fails with ``fleet stack rm --json` does not prompt — pass -f`.
+  - An answer other than yes prints `kept`; a delete prints `deleted stack <label> (<id>)`, or `{ removed: <id> }` with `--json`.
+
+> spec: §stack.via-web
+- `fleet -H <host> stack …` for a :Host: with a `web` URL and no ssh destination goes through that :Host:'s stack routes with `curl` (35 s limit).
+  - Only `list`, `show`, `set`, `rename` and `rm` work this way, with `<stack>` an id (`st-…` or the 8 hex).
+  - Another `<stack>` fails with `over the web a stack is addressed by its id (st-xxxxxxxx), not "<q>" — `fleet -H <host> stack list` shows them`.
+  - No answer exits 4 with `cannot reach <host>'s web server at <base> (hosts.<host>.web) — is fleet web running there?`.
+  - An error answer prints `<host>: <error> (HTTP <status>)`: exit 3 for a 404 or a stale-edit 409, exit 2 for another 409, else exit 1.
+
+> spec: §stack.web-cli
+- The :WebServer: runs `fleet --local stack … --json` for every stack route and serves the :StackView: it prints; it never parses a :StackBrief:.
+  - The CLI's errors map to statuses: a missing stack 404, exit 2 or 3 409, exit 1 400, a timeout 504, a CLI without `stack` 501, else 502.
+
+> spec: §stack.routes
+- The stack routes act on the :StackHome: named by `:host`, proxied to a :Peer:.
+  - `GET /api/hosts/:host/stacks`: `fleet stack list --json`.
+  - `POST …/stacks/sync`: a :MembershipSync: with the merged fleet as input; answers the sync's `--json`.
+  - `GET`, `PUT`, `DELETE /api/hosts/:host/stacks/:id`: show, a human edit, `rm -f`.
+  - `POST …/stacks/:id/rename` `{ label }`, `…/remove` `{ session }`, `…/lead` `{ session | null, quiet? }`, `…/add` and `…/spawn`.
+  - `POST /api/hosts/:host/sessions/:id/stack/spawn` and `…/stack/link`: a sibling of, or a link to, a :Session: of that :Host:.
+  - `:id` that is not a stack id answers 400 `invalid stack id: <id>`; a wrong method answers 405.
+  - Stack bodies carry `editor` and `editorUrl` for `absCwd`, built by the :WebServer: that received the request.
+
+> spec: §stack.route-put
+- `PUT /api/hosts/:host/stacks/:id` with `{ markdown, expectUpdated? }` saves a human edit.
+  - `markdown` must be a string (`markdown must be a string`) of at most 65536 bytes (`markdown too long (max 65536 bytes)`), else 400.
+  - `expectUpdated`, when given, must be an ISO time, else 400 `expectUpdated must be an ISO timestamp`.
+  - A stale `expectUpdated` answers 409 `{ error, updated }` with the stored `updated`.
+
+> spec: §stack.route-bodies
+- The stack routes check their bodies before calling the :FleetCli:.
+  - `rename`: a `label` that is not one non-empty line answers 400 `label must be one non-empty line`.
+  - `remove`: a `session` that is not a session id answers 400 `session must be a session id`.
+  - `lead`: a `session` that is neither a session id nor `null` answers 400 `session must be a session id or null`.
+  - A `label` over 80 characters or on several lines answers 400 `label must be one line of at most 80 characters`.
+
+> spec: §stack.route-spawn
+- A sibling spawn route starts a :Session: with this :Host:'s spawner and answers `{ host, stack, created, generated, spawn: { ok, host, … } }`.
+  - From a :Session: (`…/sessions/:id/stack/spawn`): `ensure` first, which may create the :Stack:; a :Session: without a cwd answers 409 `this session has no working directory`.
+  - From a :Stack: (`…/stacks/:id/spawn`): it starts in the :Stack:'s `absCwd`.
+  - Body: the fields of `POST /api/hosts/:host/spawn`, plus `label` (for a new :Stack:) and `host` (a :Peer: to start it on).
+  - The prompt is §stack.context-line with the view's `contextLine` and `leadLine`.
+  - The new :Session: is added in the background once it shows in `fleet list`, retried after 3, 4, 5, 6, 7, 10, 10, 15 and 15 s.
+  - A peer route waits up to 180 s.
+
+> spec: §stack.route-spawn-dir
+- A sibling on this :Host: starts in the source's directory, or in a requested `dir` inside it or inside one of this :Host:'s spawn dirs.
+  - A missing base answers 400 `not a directory on this host: <base>`.
+  - A requested directory that does not exist answers 400 `dir does not exist: <dir>`.
+  - One outside both answers 400 `dir must be inside <base> or one of this host's spawn dirs: <dir>`.
+  - A refused spawn on this :Host: answers as `POST /api/hosts/:host/spawn` does (spawn module).
+
+> spec: §stack.route-spawn-peer
+- A sibling spawn with `host` set to a :Peer: keeps the :Stack: here and POSTs the spawn to that :Peer:'s `/api/hosts/<peer>/spawn` with the :RemoteContextLine: prompt.
+  - `dir` is required: a path on that :Peer:; none answers 400 `dir is required for a sibling on <peer>`.
+  - A `host` that is not a :Peer: answers 400 `unknown host: <host> (not a peer with a web url)`.
+  - The :Peer:'s refusal answers `<peer>: <error>` with its status, 502 for a 5xx.
+  - The join watches that :Peer:'s list and adds the :Session: as a member of that :Host:.
+
+> spec: §stack.route-link
+- `POST …/stacks/:id/add` and `…/sessions/:id/stack/link` with `{ session, host?, label? }` put a live :Session: into a :Stack:.
+  - `session` is a full session id; `host` is the :Peer: it runs on, default this :Host:.
+  - `…/stack/link` ensures the :Stack: of the :Session: in the path first; linking a :Session: to itself answers 400 `a session cannot be linked to itself`.
+  - A :Session: not live there answers 404 `no live session <id>[ on <host>]`.
+  - One already in another :Stack: answers 409 `that session is already in the stack "<label>" — remove it there first`.
+  - One already a member answers the :Stack: as it is.
+  - It answers `{ host, stack, created, generated }`.
+
+> spec: §stack.settings-route
+- `GET /api/hosts/:host/stacks/settings` answers `{ host, leadPrompt, leadPromptDefault, siblingReports, reportPrompt, reportPromptDefault }`; `PUT` writes any of `leadPrompt`, `siblingReports`, `reportPrompt` to that :Host:'s `stacks.*` and answers the same.
+  - A prompt must be a string or `null`, at most 8000 characters; `null` or blank means the default.
+  - `siblingReports` must be `true` or `false`.
+  - A body with none of the three answers 400 `nothing to save: leadPrompt, siblingReports or reportPrompt`.
+  - Settings → Session stacks in the :WebUi: saves them on every reachable :Host:.
+
+> spec: §stack.web-sync
+- The :WebServer: runs a :MembershipSync: with its merged `GET /api/fleet` body as input.
+  - Once 30 s after start, then every `web.stacks.syncMinutes` (default 2, a number above 0) while a row of this :Host: is in a :Stack: or it knows a :Stack:.
+  - After a kill, after a restore has settled, and on `POST …/stacks/sync`.
+  - One sync runs at a time; one more is queued behind it.
+  - `$FLEET_WEB_STACKS` `0`, `false`, `off` or `no` turns the background sync off.
+  - `GET /api/health` carries `stacks: { sync, syncMinutes, lastSync, known }`.
+
+> spec: §stack.fleet-stamp
+- Each :Host: entry of `GET /api/fleet` carries `stacks`: its :Stack: items as `{ id, label, host, lead, members: [{ session, host, live }] }`, from the last stack calls.
+  - The :WebServer: stamps the :StackRef: of a :Stack: homed on another :Host: onto the rows of its live members on other :Host: items.
+  - A row's own :StackRef: wins.
+
+> spec: §stack.ui-list
+- The :WebUi: session list keeps the members of one :Stack: together under a header with the label and member count; the header opens the Stack sheet.
+  - A :Stack: is keyed by its :StackHome: and id, so members on several :Host: items cluster together.
+  - The stack moves to the place of its first member; the :StackLead: comes first with a Lead chip, else the most recently active member.
+  - The other members are behind a `<n> siblings` toggle, collapsed by default and remembered per stack.
+  - Collapsed, hidden members show as status dots that open them; a selected member still shows its row.
+  - Dormant members show as dimmed rows with Resume when open.
+  - A row outside a stack group shows a stack chip with the label that opens the Stack sheet.
+
+> spec: §stack.ui-board
+- On the :WebUi: board every :Stack: of a shown :Session: is its own column `stack:<id>`, before the other columns, its label as title.
+  - Its members leave the other columns, and a column they empty is dropped.
+  - Inside it, the :StackLead: comes first, then waiting :Session: items, then by last activity.
+  - A new stack column starts at the front of the remembered column order.
+  - The column menu offers StackBrief and Spawn sibling.
+
+> spec: §stack.ui-bar
+- A :Session: in a :Stack: shows a stack bar under its header in the :WebUi:: the label (a click renames), `<n> live · <m> closed`, a member switcher, StackBrief and Spawn sibling.
+  - The switcher lists live members, the :StackLead: first, then in :StackBrief: order, kept per stack in the browser.
+  - The bar is hidden when the :Host:'s server predates stacks.
+
+> spec: §stack.ui-sheet
+- The Stack sheet shows the label, the members and the :StackBrief:, and polls every 15 s while open.
+  - Members: live ones first (the :StackLead: first, then stack order), then closed ones, latest closed first; each opens its :Session:.
+  - A member's lead toggle makes it the :StackLead: or clears it, with a toast `<name> leads the stack` or `The stack has no lead now`.
+  - The StackBrief reads as Summary, Resources and Notes; Edit opens the whole markdown, and Save sends `expectUpdated`.
+  - A 409 shows `StackBrief changed elsewhere` and reloads, leaving the edit open.
+  - `Delete stack…` takes two clicks and shows `Deleted stack <label>` with `The sessions keep running.`
+
+> spec: §stack.ui-spawn
+- Spawn sibling in the :WebUi: opens the New session form (spawn module) in sibling mode for the :Session: or the :Stack:.
+  - `New session from here` offers Hand off and Sibling; the last choice is remembered.
+  - On the source's :Host:, the sibling starts in the source's directory; on another :Host: the :User: picks a directory there.
+  - A new :Stack: shows `StackBrief written from this session.`, or `StackBrief skeleton — the model call was skipped or failed.`
+
+  ***acceptance tests***
+  - The :User: picks Sibling on `fix-login` (in no stack) on `laptop` and sends `write the e2e test`. A :Stack: is created around `fix-login`, a new :Session: starts in the same directory with the :ContextLine: and the prompt, and within 75 s both rows show in one stack group.
+
+> spec: §stack.ui-link
+- The stack picker puts a :Session: into a :Stack: or moves it out.
+  - For a :Session: in no :Stack:: join an existing :Stack:, or start a new one with another :Session: in none.
+  - For a :Session: in a :Stack:, `add` offers live sessions in no :Stack: to join it.
+  - `move` removes it from its :Stack: first, then joins the picked one, starts a new one, or leaves; a refused second step puts it back.
+  - A :Session: in another :Stack: is never offered as the one to add.
