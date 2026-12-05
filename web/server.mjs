@@ -643,7 +643,7 @@ const handleApi = createApi({
   files: createFiles({ home: os.homedir(), run, touched, roots: config.files.roots }),
   touched,
   // `brain:` completes from the same folder as the Brain explorer.
-  completer: createCompleter({ home: os.homedir(), run, brainRoot: config.brain?.root ?? null }),
+  completer: createCompleter({ home: os.homedir(), run, brainRoot: config.brain?.root ?? null, brainExclude: config.brain?.exclude ?? [] }),
   differ,
   // The diff reviewer's entries: each checkout's repo + PR, the brief's PRs without a worktree.
   reviewPrs: createReviewPrs({ gh: (args, opts) => run(ghBin, args, opts), differ, clones: () => cli.repos({ all: false }) }),

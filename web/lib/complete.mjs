@@ -11,6 +11,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import { parseBrainrc } from './config.mjs';
+import { isIgnored, parseIgnore } from './notes.mjs';
 
 export { parseBrainrc };
 
@@ -189,8 +190,11 @@ export function brainRefs(notes) {
  *   now        clock, for the caches
  *   brainRoot  the brain folder (config web.brain.root; null: no brain). Absent: `brain_root:`
  *              from ~/.brainrc
+ *   brainExclude  web.brain.exclude: names or root-relative paths the notes explorer hides; the
+ *              brain folder's root .gitignore hides more, as in the explorer
  */
-export function createCompleter({ home, run, now = Date.now, brainRoot = undefined } = {}) {
+export function createCompleter({ home, run, now = Date.now, brainRoot = undefined, brainExclude = [] } = {}) {
+  const exclude = new Set(brainExclude);
   const cache = new Map(); // `${kind}\0${cwd}` → { at, value }
   const titles = new Map(); // abs → { mtimeMs, title }
 
@@ -251,8 +255,8 @@ export function createCompleter({ home, run, now = Date.now, brainRoot = undefin
     return fs.existsSync(dir) ? dir : null;
   }
 
-  /** Paths (relative to `root`) of files with `exts`, skipping hidden and build dirs. */
-  async function walk(root, exts) {
+  /** Paths (relative to `root`) of files with `exts`, skipping hidden and build dirs (and what `skip` says). */
+  async function walk(root, exts, skip = null) {
     const out = [];
     async function visit(dir, rel, depth) {
       if (depth > MAX_DEPTH || out.length >= MAX_ITEMS) return;
@@ -261,6 +265,7 @@ export function createCompleter({ home, run, now = Date.now, brainRoot = undefin
         if (out.length >= MAX_ITEMS) return;
         if (e.name.startsWith('.')) continue;
         const r = rel ? `${rel}/${e.name}` : e.name;
+        if (skip?.(r, e.name, e.isDirectory())) continue;
         if (e.isDirectory()) {
           if (!SKIP_DIRS.has(e.name)) await visit(path.join(dir, e.name), r, depth + 1);
         } else if (e.isFile() && exts.some((x) => e.name.endsWith(x))) out.push(r);
@@ -301,7 +306,9 @@ export function createCompleter({ home, run, now = Date.now, brainRoot = undefin
   async function brain() {
     const root = brainRoot !== undefined ? brainRoot : parseBrainrc(await fsp.readFile(path.join(home, '.brainrc'), 'utf8').catch(() => null), home);
     if (!root || !fs.existsSync(root)) return { available: false, notes: [] };
-    const rels = await walk(root, ['.md']);
+    // What the notes explorer hides stays out of the list too: web.brain.exclude, the root .gitignore.
+    const rules = parseIgnore(await fsp.readFile(path.join(root, '.gitignore'), 'utf8').catch(() => ''));
+    const rels = await walk(root, ['.md'], (rel, name, isDir) => exclude.has(name) || exclude.has(rel) || isIgnored(rel, name, isDir, rules));
     const notes = [];
     for (const rel of rels) notes.push({ path: rel, title: await titleOf(path.join(root, rel)) });
     return { available: true, notes: brainRefs(notes), truncated: rels.length >= MAX_ITEMS };

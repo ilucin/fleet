@@ -151,6 +151,15 @@ test('brain: notes under brain_root with titles and refs; absent without a ~/.br
   assert.deepEqual(await createCompleter({ home: fx.home, run: noGit }).list('brain', null), { available: false, notes: [] });
 });
 
+test('brain: what the notes explorer hides (web.brain.exclude, the root .gitignore) is not listed', async (t) => {
+  const fx = fixture(t);
+  fs.writeFileSync(path.join(fx.home, 'brain', '.gitignore'), 'b/\n*.secret.md\n');
+  fs.writeFileSync(path.join(fx.home, 'brain', 'keys.secret.md'), '# Keys');
+  const c = createCompleter({ home: fx.home, run: noGit, brainRoot: path.join(fx.home, 'brain'), brainExclude: ['dev/fleet', 'sheds.md'] });
+  const b = await c.list('brain', null);
+  assert.deepEqual(b.notes.map((n) => n.path), ['a/log.md']);
+});
+
 test('brain: the configured brain folder (web.brain.root) wins over ~/.brainrc; null = no brain', async (t) => {
   const fx = fixture(t);
   const c = createCompleter({ home: fx.home, run: noGit, brainRoot: path.join(fx.home, 'brain', 'dev') });

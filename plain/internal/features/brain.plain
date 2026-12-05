@@ -196,7 +196,7 @@ import:
 > spec: §brain.complete
 - The composer's `brain` completions (the chat module's complete route) list the markdown notes under the :BrainRoot: of the :Session:'s :Host:: `{ available, notes: [{ ref, path, title? }], truncated }`.
   - `path`: the :NotePath: of each `.md` file, walked 12 folder levels deep, sorted bytewise.
-  - The walk skips names starting with `.` and the folders `node_modules`, `__pycache__`, `target`, `dist`, `build` and `vendor`.
+  - The walk skips names starting with `.` and the folders `node_modules`, `__pycache__`, `target`, `dist`, `build` and `vendor`, and whatever the explorer hides by an `exclude` entry or the root's `.gitignore` (§brain.hidden).
   - It lists at most 5000; `truncated` is `true` when it reached 5000.
   - `ref`: the file name without `.md`; when two notes share it, the :NotePath: without `.md`.
   - `title`: the frontmatter `title`, else the first `# ` heading, cut at 240 characters; absent without either.
