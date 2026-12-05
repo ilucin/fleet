@@ -1,0 +1,228 @@
+---
+description: "Host load: how a web server samples its machine, the `ok` / `hot` / `critical` levels and the working-session cap that hold new sessions, relief (what it stops or deactivates while critical and restores afterwards), the `resources` config, the owner's alerts and Settings → Host load."
+key: load
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :LoadSettings: are the :Config: key `resources` of one machine, read by its :WebServer: at start and changed live from Settings → Host load.
+  - `enabled`, `load: { hot, critical }`, `memory: { hot, critical }`, `psi: { hot, critical }`, `enterSeconds`, `criticalEnterSeconds`, `exitSeconds`, `alerts`, `maxBusy`, `relief`, `reliefBusySeconds`, `reliefMinMb`, `processes`, `reliefBrowserMinutes`.
+
+- :LoadSample: is one measurement of the machine a :WebServer: runs on.
+  - `cores`, `load1`, `load5`, and `perCore`: the 5-minute load average divided by the cores.
+  - macOS: `pressure` (`normal`, `warn` or `critical`, from `kern.memorystatus_vm_pressure_level` 1, 2 and 4), `freePct` (`kern.memorystatus_level`) and `swapUsedMb` (`vm.swapusage`).
+  - Linux: `psi: { some, full }`, the `avg60` values of `/proc/pressure/memory`, or `null` when that file is missing.
+
+- :LoadLevel: is `ok`, `hot` or `critical`, in rising order.
+
+- :LoadVerdict: is what a :WebServer: concludes about its machine; it decides whether new :Session: items wait.
+  - `state`: the :LoadLevel: after hysteresis; `since`: when it took that state; `reasons`: why, empty when `ok`.
+  - `level` and `latest`: the :LoadLevel: and reasons of the newest :LoadSample:; `sample`: that sample.
+  - `working: { count, max }`: the working-session count and `maxBusy`, when the count is known.
+  - `cap: { reason }`, while the working-session cap holds.
+  - `relief`: what relief did in the last hour; `override: { until, held }` during a :LoadOverride:; `error` when the sample failed; `updatedAt`.
+
+- :LoadStateFile: is `${XDG_STATE_HOME:-~/.local/state}/fleet/load.json` (or `$FLEET_LOAD_FILE` for the :FleetCli:), where the :WebServer: writes the :LoadVerdict: (mode 0600) for the :FleetCli: to read.
+
+- :HeavyLoadRefusal: is the message a new :Session: on a busy :Host: is refused with: `<host> is under heavy load (<reasons>) — new sessions wait until it recovers`; the parenthesis is left out without reasons.
+
+- :LoadOverride: is a time until which a :WebServer: lets new :Session: items start whatever the load; it is kept in memory only.
+
+- :WatchedProcess: is one entry of `resources.processes`: a program outside the :Session: items that relief may restart: `{ name, match, minMb, minCpu?, command?, cooldownMinutes? }`.
+
+- :OrphanBrowser: is a Chrome-family main process of this user that a tool drove and whose launcher is gone.
+  - Its command names Google Chrome, Google Chrome for Testing, Chromium, `chrome-headless-shell`, `chrome`, `chromium` or Microsoft Edge, and carries no `--type=`.
+  - Its command carries `--headless`, `--remote-debugging-port` or `--remote-debugging-pipe`.
+  - Its parent is pid 1.
+
+- :SessionWeight: is what one :Session: uses: its agent process with all descendants, plus the process group its agent leads; memory summed in MB and CPU summed in %.
+  - Memory is the macOS footprint from `top -l 1 -stats pid,mem` where it has the process, else RSS.
+
+- :ReliefRecord: is the file `${XDG_STATE_HOME:-~/.local/state}/fleet/relief.json` (mode 0600), `{ slept: [{ id, name, at, mb, status }] }`, oldest first: what relief deactivated and has not restored yet.
+
+***functional specs***
+
+> spec: §load.settings
+- :LoadSettings: default to off; load 3 / 5 × cores; memory 10 / 5 % free; PSI 10 / 10 %; 300, 180 and 300 seconds; alerts on; maxBusy 10; relief on; reliefBusySeconds 180; reliefMinMb 300; reliefBrowserMinutes 30.
+  - `processes` defaults to `[{ "name": "watchman", "match": "watchman", "minMb": 1024 }]`; `[]` means none.
+  - `enabled` is on only when it is `true`; `alerts` and `relief` are on unless they are `false`.
+  - A threshold or a seconds value that is not a number above 0 keeps its default.
+  - `maxBusy`, `reliefBusySeconds`, `reliefMinMb` and `reliefBrowserMinutes` must be whole numbers from 0, else they keep their default.
+  - A :WatchedProcess: without a non-blank `match` or a `minMb` above 0 is left out; `name` defaults to `match`.
+  - A `processes` that is not a list keeps the default list.
+
+> spec: §load.sample
+- A :WebServer: takes a :LoadSample: every 15 seconds and at start, whether or not :LoadSettings: `enabled` is on.
+  - A sample that cannot be read counts as level `ok` and sets the verdict's `error`.
+
+> spec: §load.classify
+- A :LoadSample: has the highest :LoadLevel: any of these rules gives, and every rule that fires adds its reason.
+  - macOS pressure `critical`: `critical`, `memory pressure critical`; pressure `warn` alone gives nothing.
+  - `freePct` below `memory.critical`: `critical`; else below `memory.hot`: `hot`; reason `<n>% memory free`.
+  - PSI `full` at or above `psi.critical`: `critical`, `memory stalls <n>% (full)`; else PSI `some` at or above `psi.hot`: `hot`, `memory stalls <n>% (some)`.
+  - `perCore` at or above `load.critical`: `critical`; else at or above `load.hot`: `hot`; reason `5-min load <n>× cores`.
+
+  ***acceptance tests***
+  - On a 10-core Mac with a 5-minute load of 32 and 8 % memory free, the sample is `hot` with reasons `8% memory free` and `5-min load 3.2× cores`.
+
+> spec: §load.hysteresis
+- The verdict's `state` follows the sampled level only after it has held long enough.
+  - Up to `hot`: once levels above the state have held for `enterSeconds`.
+  - Up to `critical`: once levels above the state have held for `criticalEnterSeconds`, counted from the first sample above the state.
+  - Down: once levels below the state have held for `exitSeconds`; it goes to the level of that last sample.
+  - A sample at the state's own level restarts both waits; while `hot` or `critical` it refreshes `reasons`.
+
+  ***acceptance tests***
+  - Defaults, sampled `critical` from second 0 on: at second 179 the state is still `ok`; from second 180 it is `critical`. Sampled `ok` from then on, it stays `critical` for another 300 seconds.
+
+> spec: §load.state-file
+- While :LoadSettings: `enabled` is on, every sample writes the :LoadVerdict: to the :LoadStateFile:; while it is off, the file is removed.
+
+> spec: §load.cap
+- With `maxBusy` above 0, the working-session cap holds new :Session: items once the `busy` :Session: items of this :Host:, plus the spawns this :WebServer: made in the last 30 seconds, reach `maxBusy`.
+  - Its reason is `<n> sessions working (cap <max>)`; the verdict carries it as `cap`, and `state` stays what the load says.
+  - The cap holds nothing while the working count is unknown, while :LoadSettings: are off, or during a :LoadOverride:.
+
+> spec: §load.busy
+- A :Host: is busy when :LoadSettings: are on and its verdict's `state` is `hot` or `critical`, or its `cap` holds.
+  - The :HeavyLoadRefusal: then names the verdict's `reasons`, or the cap's reason when the state is `ok`.
+
+> spec: §load.web-refuse
+- A web route that starts a new agent on a busy :Host: answers 409 `{ error: <HeavyLoadRefusal>, overloaded: true }` and starts nothing, unless the request has `ignoreLoad: true`.
+  - This holds for `POST /api/hosts/:host/spawn` and the PR, task, stack, bot-run and restore spawns of the other modules.
+  - Sending, peeking, keys, kill, tmux and the prompt queue are never held.
+
+> spec: §load.ui-confirm
+- In the :WebUi:, a 409 with `overloaded: true` opens the dialog `Host under heavy load` with `<error>. Start the session anyway?`.
+  - `Start anyway` sends the same request again with `ignoreLoad: true`; `Cancel` fails the request with the server's message.
+
+  ***acceptance tests***
+  - `workstation` is `hot`: the :User: starts a session from New session, sees `workstation is under heavy load (5-min load 3.2× cores) — new sessions wait until it recovers. Start the session anyway?`, picks `Start anyway`, and the session starts.
+
+> spec: §load.cli-refuse
+- The :FleetCli: refuses to start an agent on a busy :ThisHost: with `<HeavyLoadRefusal>; add --ignore-load to start it anyway`.
+  - It reads the :LoadStateFile:; a missing, unreadable, malformed file, one without `updatedAt`, or one more than 90 seconds old or ahead counts as not busy.
+  - Busy means `state` `hot` or `critical`, or a `cap`.
+  - It covers every spawn path (`spawn`, `handoff`, `pr` / `task` / `stack spawn`), `fleet restore <target>|--all` and `fleet bots run`; a dry run is not refused.
+  - The global flag `--ignore-load`, or `FLEET_IGNORE_LOAD` set to `1` or `true`, skips the check.
+
+> spec: §load.ticks-hold
+- `fleet bots tick` and `fleet schedule tick` on a busy :Host: start nothing in that round and log `holding: <HeavyLoadRefusal>`.
+  - A due bot slot fires once the :Host: recovers, within the bots' catch-up window; a due scheduled entry fires on a later round.
+
+> spec: §load.override
+- A :LoadOverride: of up to 1440 minutes makes the verdict read `state` `ok`, with no `reasons` and no `cap`, to every reader: spawns, the :FleetCli: and the alerts.
+  - The verdict carries `override: { until, held }`, `held` being the state underneath.
+  - It ends at its time, on `0` minutes, or when the :WebServer: restarts.
+  - Relief does nothing during a :LoadOverride:.
+
+> spec: §load.api-fleet
+- The row of :ThisHost: in `GET /api/fleet` carries `load: { state, since, reasons, updatedAt, override? }` while :LoadSettings: are on.
+
+> spec: §load.api-load
+- `GET /api/load` answers `{ host, enabled, alerts, load }`: `load` is the full :LoadVerdict:, or `null` while :LoadSettings: are off.
+  - Any other method answers 405 `method not allowed`.
+
+> spec: §load.api-host-load
+- `GET /api/hosts/:host/load` answers that :Host:'s `{ host, enabled, settings, defaults, load, restart }`.
+  - `settings`: its :LoadSettings: after §load.settings; `defaults`: the built-in ones; `load`: its :LoadVerdict:; `restart`: whether `…/load/restart` works there.
+  - A :WebServer: without a load monitor answers 501 `host load is not available on this server — update fleet there`.
+  - Methods: `load` takes `GET` and `PUT`, `load/processes` `GET`, `load/sample`, `load/override` and `load/restart` `POST`; any other answers 405 `method not allowed`.
+
+> spec: §load.api-put
+- `PUT /api/hosts/:host/load` with any :LoadSettings: keys stores them with `fleet config set resources` and applies them at once, keeping the state history; it answers like `GET`.
+  - `enabled`, `alerts`, `relief`: booleans (`<k> must be true or false`).
+  - `load`, `memory`, `psi`: objects (`<group> must be an object`) whose `hot` and `critical` are numbers above 0 and at most 64 for `load`, 100 for the others (`<group>.<k> must be a number above 0 and at most <max>`).
+  - `load.critical` below `load.hot` answers `load.critical must be at least load.hot`; `memory.critical` above `memory.hot` answers `memory.critical must be at most memory.hot`.
+  - `enterSeconds`, `criticalEnterSeconds`, `exitSeconds`: numbers above 0 and at most 3600.
+  - `maxBusy` (0–200), `reliefBusySeconds` (0–3600), `reliefMinMb` (0–65536): whole numbers (`<k> must be a whole number from 0 to <max>`).
+  - Every error answers 400; a failed write answers 502 `could not save the load settings: <error>` (504 on a timeout).
+  - The stored `resources` holds `enabled` and only the values that differ from the defaults; this route cannot change `processes` or `reliefBrowserMinutes`.
+
+  ***acceptance tests***
+  - `PUT { "enabled": true, "load": { "hot": 4 } }` stores `resources` as `{ "enabled": true, "load": { "hot": 4 } }`; `PUT { "memory": { "critical": 20 } }` then answers 400 `memory.critical must be at most memory.hot`.
+
+> spec: §load.api-actions
+- The other Host load routes act on that :Host: and answer like `GET …/load`, except where said.
+  - `POST …/load/sample` takes a :LoadSample: now.
+  - `POST …/load/override` with `{ minutes }`, a whole number from 0 to 1440 (else 400 `minutes must be a whole number from 0 to 1440`), sets or ends a :LoadOverride:.
+  - `GET …/load/processes` answers `{ host, sessions, others, totalMb, sessionsMb }`: each :Session:'s :SessionWeight: as `{ id, name, status, pid, processes, pids, rssMb, cpu }` heaviest first, and the 8 heaviest other processes as `{ pid, name, rssMb, cpu }`.
+  - `POST …/load/restart` restarts the :WebServer: and answers `{ host, restarting: true }`, when launchd (`XPC_SERVICE_NAME` `fleet.web`) or systemd (`INVOCATION_ID`) runs it; otherwise 501 `this web server does not run under launchd / systemd, so it would not come back — restart it by hand`.
+
+> spec: §load.relief-when
+- Relief acts while :LoadSettings: `enabled` and `relief` are on, the verdict's `state` and the newest sample's level are both `critical`, and no :LoadOverride: runs.
+  - It acts at most one round per 2 minutes.
+  - A round does the first of these that applies: stop :OrphanBrowser: processes, restart one :WatchedProcess:, deactivate :Session: items.
+
+> spec: §load.relief-browsers
+- A relief round first stops every :OrphanBrowser: at least `reliefBrowserMinutes` old, unless that is 0.
+  - Each gets `SIGTERM`; 5 seconds later it and every descendant still there get `SIGKILL`.
+  - The round records one entry `{ id: null, status: "browsers", name: "<n> orphaned browser(s)", rssMb, cpu }`.
+
+> spec: §load.relief-process
+- Without :OrphanBrowser: processes to stop, a relief round restarts at most one :WatchedProcess:, before any :Session:.
+  - It sums this user's processes whose command contains `match`.
+  - When the critical is memory-bound, an entry qualifies at or above `minMb` MB; when it is CPU-only, only an entry with `minCpu` at or above that CPU.
+  - An entry restarted less than `cooldownMinutes` (default 30) ago does not qualify.
+  - The first qualifying entry, or the busiest when CPU-only, is restarted: its `command` in `$SHELL -lc` with a 5-minute limit, else `SIGTERM` to its processes.
+  - The round records `{ id: null, status: "process", name, rssMb, cpu }`; a failed restart moves on to the sessions in the same round.
+
+> spec: §load.relief-memory-bound
+- A critical verdict is memory-bound when its sample has macOS pressure `critical`, `freePct` below `memory.critical`, or PSI `full` at or above `psi.critical`; otherwise it is CPU-only.
+
+> spec: §load.relief-sessions
+- A relief round with nothing else to do deactivates the heaviest :Session: items with `fleet sleep`, then ends what each left running.
+  - Weight is the :SessionWeight: memory when memory-bound, its CPU when CPU-only; an `idle` :Session: counts double.
+  - A :Session: below `reliefMinMb` MB (memory-bound) or 25 % CPU (CPU-only) is never picked.
+  - Only `idle` :Session: items are picked until the verdict has been `critical` for `reliefBusySeconds`; then `busy` ones too, unless that is 0.
+  - CPU-only: one :Session: per round.
+  - Memory-bound: as many as it takes to free `(memory.hot − freePct) %` of the machine's memory, at least one and at most three, and at most one `busy` one.
+  - Every process of its :SessionWeight: but the agent gets `SIGTERM` after the sleep; an iTerm :Session:'s tab is closed.
+  - Each one is added to the :ReliefRecord: and recorded as `{ at, id, name, status, rssMb, cpu }`.
+
+  ***acceptance tests***
+  - Memory-bound critical at 3 % free on a 64 GB machine (memory.hot 10): idle sessions of 2.5 GB and 1.2 GB and a busy one of 4 GB, critical for 60 s. Relief deactivates the 2.5 GB one, then the 1.2 GB one; the busy one is left (before 180 s), and a 200 MB idle one is never picked.
+
+> spec: §load.relief-protected
+- Relief never deactivates the voice operator's :Session:, a resident bot's :Session: (`on.slack`), a stack's lead, a `waiting` :Session:, one without a session id or with a `pid-` id, or one relief restored in the last 15 minutes.
+
+> spec: §load.relief-recent
+- The verdict's `relief` lists what relief did in the last hour, at most the last 20 entries.
+
+> spec: §load.restore
+- Once the verdict's `state` (the held state during a :LoadOverride:) and the newest sample's level are both `ok`, relief restores the :ReliefRecord: entries with `fleet restore <id>`, one at a time.
+  - Each restore waits until the :Host: has been `ok` for 3 minutes since it recovered or since the last restore; any non-`ok` sample starts the wait over.
+  - First the entries whose :Session: has an active Slack, GitHub or Productive connection, then the oldest.
+  - An entry comes back only when its `mb` fits in the memory left before `memory.hot` (`(freePct − memory.hot) %` of the machine's memory).
+  - An entry whose :Session: is running again is dropped; one deactivated more than 7 days ago is dropped and stays in Inactive.
+  - A restore refused for heavy load is tried again later; one that is no longer dormant is dropped; any other failure is dropped after 3 tries.
+  - A restored entry that was `busy` when deactivated gets, through the prompt queue, the text `Fleet deactivated this session while you were working, because the machine ran critically low on resources. It has recovered and the session is back. Continue the task you were on where you left off (check what was already done before redoing anything).`
+
+  ***acceptance tests***
+  - Relief deactivated `api-tests` (busy, 1.5 GB) first and `docs` (idle, 400 MB, linked to a Slack thread) two minutes later. The :Host: turns `ok`: 3 minutes later `docs` is restored, 3 minutes after that `api-tests`, which then gets the go-on prompt once it is idle.
+
+> spec: §load.restore-connected
+- The connected :Session: items are asked of the bridge that links this :Host:'s sessions for each kind (`<kind>.bridges[<host>]`, else `<kind>.host`), on a :Peer: through `GET /api/<slack|github|productive>`.
+  - When a :Peer: bridge does not answer 200, no entry goes first in that round.
+
+> spec: §load.alerts
+- The :WebServer: that runs the Slack bridge, with `slack.owner` set, reads every :Host:'s verdict every 30 seconds and DMs the owner.
+  - :ThisHost: is read from its own monitor; a :Peer: through `GET /api/load` with a 5-second timeout.
+  - A :Host: that does not answer, has :LoadSettings: off or `alerts: false`, or whose verdict is malformed or more than 90 seconds old is skipped.
+  - It DMs when a :Host: becomes `critical` and when it is no longer `critical` after that; `hot` alone gets no DM, and nothing is said during a :LoadOverride:.
+  - Critical, after the Slack emoji `rotating_light`: `*<host>* is critically loaded: <reasons>. New automatic sessions wait until it recovers; one you start asks first.`
+  - Recovered, after the Slack emoji `white_check_mark`: `*<host>* is no longer critical (after <n> min).`, then ` It is still busy, so automatic sessions keep waiting a little.` when `hot`, else ` New sessions start again; held ones go in now.`
+  - What relief did since the last DM gets one DM, after the Slack emoji `zzz`: `To bring *<host>* back from critical, Fleet <stopped …, restarted … and deactivated …>.`, naming each with its size and `, was working` for a busy one.
+  - What it told is kept in `load-alerts.json` under `${XDG_STATE_HOME:-~/.local/state}/fleet/`, so a restart does not repeat it; a failed DM is tried again on the next read.
+
+> spec: §load.ui-badge
+- The :WebUi: shows a gauge beside the name of a :Host: under heavy load: amber while `hot`, red while `critical`, the reasons in its title.
+
+> spec: §load.ui-panel
+- Settings → Host load shows every :Host:'s verdict and numbers, read again every 15 seconds, and per :Host: its actions.
+  - `Allow new sessions 30 min` and `2 h` set a :LoadOverride: of 30 or 120 minutes.
+  - The process list shows each :Session:'s :SessionWeight: with a Deactivate button (`POST …/sessions/:id/sleep`), and the heaviest other processes.
+  - A settings form saves through `PUT …/load`; `processes` and `reliefBrowserMinutes` are not in it.
+  - A sample-now button and, where `restart` is true, `Restart web`.
