@@ -1234,6 +1234,39 @@ export function loadConfig({ env = process.env, home = os.homedir(), webRoot = n
 }
 
 /**
+ * The config keys a web spawn reads at each spawn, as the CLI does on every run — `ghIdentities`
+ * (the identities a session may act as) and `usage` (the subscription fallback) — re-read when the
+ * file changes (`fleet config set`, a new identity), with no restart. Returns a check to call
+ * before each spawn: true when it took new values. A file that does not parse keeps the old ones.
+ */
+export function createSpawnSettingsReloader({ config, env = process.env, home = os.homedir(), fsImpl = fs, log = () => {} }) {
+  const file = configPath(env, home);
+  const mtime = () => {
+    try {
+      return fsImpl.statSync(file).mtimeMs;
+    } catch {
+      return null;
+    }
+  };
+  let seen = mtime();
+  return function reload() {
+    const m = mtime();
+    if (m === seen) return false;
+    let fresh;
+    try {
+      fresh = loadConfig({ env, home, fsImpl, log: { warn() {} } });
+    } catch (err) {
+      log(`[spawn] config changed but did not load, keeping the old settings: ${err?.message ?? err}`);
+      return false;
+    }
+    seen = m;
+    config.ghIdentities = fresh.ghIdentities;
+    config.usage = fresh.usage;
+    return true;
+  };
+}
+
+/**
  * The config keys the Slack bridge takes live — `slack.owner(s)` and `slack.spawn` — re-read when the
  * file changes (`fleet config set`), with no restart. The rest of `slack` (host, bridges) is read at
  * start. Returns a check to call now and then: true when it took new values. A file that does not

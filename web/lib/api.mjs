@@ -252,6 +252,8 @@ export const DEFAULT_QUICK_REPLIES = [
  *               Features shows and checks its values; default: read config.configFile
  *   inboxTokens on the inbox host: which token sources it has ({ slack, productive, github },
  *               lib/inbox.mjs inboxTokens); null elsewhere
+ *   reloadSpawnSettings () => re-read config.ghIdentities / config.usage when the file changed
+ *               (lib/config.mjs createSpawnSettingsReloader); absent: the start-time values
  *   codeCli     () => the VS Code CLI this host would run (lib/code.mjs findCodeCli), or null;
  *               absent: not checked (Settings → Features does not report a missing CLI)
  *   warmFleet   keep the merged /api/fleet warm in the background (lib/snapshot.mjs)
@@ -312,6 +314,7 @@ export function createApi({
   inbox = null,
   inboxTokens = null,
   codeCli = null,
+  reloadSpawnSettings = () => false,
   readConfigFile = null,
   slack = null,
   veranda = null,
@@ -2670,6 +2673,7 @@ export function createApi({
    */
   let harnessCache = null; // { at, rows }
   async function localHarnesses(url) {
+    reloadSpawnSettings(); // a new GitHub identity is listed at once
     const refresh = url.searchParams.get('refresh') === '1';
     if (!refresh && harnessCache && Date.now() - harnessCache.at < HARNESSES_TTL_MS) {
       return { status: 200, body: { host: config.self, harnesses: withDefaults(harnessCache.rows), ghIdentities: config.ghIdentities ?? [] } };
@@ -3296,6 +3300,7 @@ export function createApi({
    */
   /** Settings → Usage, this host's: the settings, an active override, both harness families' check. */
   async function usageView() {
+    reloadSpawnSettings();
     const settings = usageSettings(config.usage);
     const checks = {};
     if (typeof cli?.usageCheck === 'function') {

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { configPath, createSlackSettingsReloader, expandHome, ghIdentitiesOf, loadConfig, normalizeConfig, resolveBinary, resolveFleetBin, spawnAllowed, spawnRoots } from '../lib/config.mjs';
+import { configPath, createSlackSettingsReloader, createSpawnSettingsReloader, expandHome, ghIdentitiesOf, loadConfig, normalizeConfig, resolveBinary, resolveFleetBin, spawnAllowed, spawnRoots } from '../lib/config.mjs';
 
 function tmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-web-cfg-'));
@@ -247,6 +247,30 @@ test('createSlackSettingsReloader: slack.owner / slack.spawn follow the file; a 
   assert.equal(reload2(), false);
   assert.equal(config.slack.owner, 'UBBBBB');
   assert.match(logged[0], /did not load/);
+});
+
+test('createSpawnSettingsReloader: ghIdentities and usage follow the file, as the CLI reads them; a broken file keeps them', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-cfg-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'config.json');
+  const env = { FLEET_CONFIG: file };
+  const write = (obj, at) => {
+    fs.writeFileSync(file, typeof obj === 'string' ? obj : JSON.stringify(obj));
+    fs.utimesSync(file, at, at);
+  };
+  write({ self: 'ws' }, 1000);
+  const config = loadConfig({ env, home: dir, log: { warn() {} } });
+  const reload = createSpawnSettingsReloader({ config, env, home: dir });
+  assert.equal(reload(), false);
+  assert.deepEqual(config.ghIdentities, []);
+  assert.equal(config.usage.enabled, false);
+  write({ self: 'ws', ghIdentities: { bot: { command: 'gh-bot', login: 'the-bot' } }, usage: { enabled: true } }, 2000);
+  assert.equal(reload(), true);
+  assert.deepEqual(config.ghIdentities, [{ name: 'bot', login: 'the-bot' }]);
+  assert.equal(config.usage.enabled, true);
+  write('{ not json', 3000);
+  assert.equal(reload(), false);
+  assert.equal(config.usage.enabled, true);
 });
 
 test('slack.owners: a list, merged with slack.owner (first); bad ids refused', () => {

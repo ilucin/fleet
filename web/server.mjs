@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { DEFAULT_VOICE_FAILED_DIR, configPath, createSlackSettingsReloader, expandHome, fleetStateDir, loadConfig, ensurePath, ensureUtf8Locale, noSpawnMessage, resolveBinary } from './lib/config.mjs';
+import { DEFAULT_VOICE_FAILED_DIR, configPath, createSlackSettingsReloader, createSpawnSettingsReloader, expandHome, fleetStateDir, loadConfig, ensurePath, ensureUtf8Locale, noSpawnMessage, resolveBinary } from './lib/config.mjs';
 import { createPrStates } from './lib/pr-state.mjs';
 import { run } from './lib/run.mjs';
 import { createFleetCli } from './lib/fleet-cli.mjs';
@@ -473,12 +473,15 @@ const elevenKey = createKeySource({ name: ELEVENLABS_KEY_NAME, run });
 const transcriber = createTranscriber({ getKey: transcribeKey, getElevenKey: elevenKey, keepDir: expandHome(DEFAULT_VOICE_FAILED_DIR), ...config.voice, log });
 // Voice memos: segments transcribed with the same key, titled by `claude -p`.
 const memos = !featureOn(config.features, 'memos') ? null : createMemos({ ...config.memos, transcriber, ask: createClaudeAsk({ bin: claudeBin, run }), log });
+// ghIdentities and usage as the config file has them now: a spawn sees a `fleet config set` (a new
+// identity, usage.enabled) at once, like the CLI, with no restart.
+const reloadSpawnSettings = createSpawnSettingsReloader({ config, log });
 const spawner = createSpawner({
   run,
   tmux: config.tmux,
   launcher: config.claude,
   launchers: config.launchers,
-  ghIdentities: config.ghIdentities,
+  ghIdentities: () => (reloadSpawnSettings(), config.ghIdentities),
   ghIdentityLauncher: (name, launcher) => cli.ghIdentityLauncher(name, launcher),
   harnessDefaults: () => config.harnessDefaults,
   refuse: config.spawn === false ? noSpawnMessage(config.self) : null,
@@ -488,7 +491,7 @@ const spawner = createSpawner({
     return held;
   },
   // Subscription fallback (lib/usage.mjs): the CLI decides; off unless config `usage.enabled`.
-  place: (q) => (config.usage?.enabled ? cli.usageCheck(q) : Promise.resolve(null)),
+  place: (q) => (reloadSpawnSettings(), config.usage?.enabled ? cli.usageCheck(q) : Promise.resolve(null)),
 });
 // Switched off (web.features.operator: false): no operator at all.
 const operator = featureOn(config.features, 'operator') ? createOperator({ config, fleet, spawner, backend, log }) : null;
@@ -682,6 +685,7 @@ const handleApi = createApi({
   grouper,
   inbox,
   inboxTokens: inboxTokenSources,
+  reloadSpawnSettings,
   // Settings → Features: VS Code in Fleet lacks its CLI on this host.
   codeCli: () => findCodeCli({ explicit: config.code.cli }),
   slack,
@@ -846,7 +850,7 @@ servers[0].listen(config.port, addresses[0], () => {
       const usageAlerts = createUsageAlerts({
         hosts: () => config.hosts,
         check: async (host, harness) => {
-          if (host === config.self) return config.usage?.enabled ? cli.usageCheck({ harness }) : null;
+          if (host === config.self) return (reloadSpawnSettings(), config.usage?.enabled) ? cli.usageCheck({ harness }) : null;
           if (!config.peers[host]) return null;
           const r = await proxyToPeer(config.peers[host], {
             method: 'GET',

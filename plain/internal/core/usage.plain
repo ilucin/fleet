@@ -244,6 +244,7 @@ import:
 
 > spec: §usage.web-spawn
 - A web spawn asks `fleet usage check` on its :Host: when that :Host:'s :FallbackSettings: are `enabled`.
+  - `usage` is read from the config file at each spawn (re-read when the file changed), so a `fleet config set usage.enabled` takes effect for web spawns at once, as for the CLI.
   - The request's `ctx` is `auto` only when it says `"auto"`, else `manual`; `noFallback: true` skips the check.
   - A held spawn answers 409 `{ error: <hold>, overloaded: true, usage: true }`, unless the request has `ignoreLoad: true`.
   - A spawn on the fallback drops the model asked for and gets the pane option `@fleet_fallback`.

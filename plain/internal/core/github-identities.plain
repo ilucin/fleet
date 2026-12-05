@@ -84,6 +84,7 @@ requires:
 - `POST /api/hosts/:host/spawn` takes `ghIdentity`; `""` or absent means none.
   - A value that is not a :GhIdentityName: answers 400 `ghIdentity must be 1-64 chars of letters, digits, - or _`; with a :Harness: other than `claude`, 400 `only Claude sessions take a GitHub identity`.
   - An identity the :Host:'s :Config: does not list answers 400 `no GitHub identity "<name>" in this host's fleet config`.
+  - The list is read from the config file at each spawn (re-read when the file changed), as the CLI does on every run, so a new identity is taken with no restart; `GET …/harnesses` lists it the same way.
   - The launcher comes from `fleet --local gh-identity launcher <name> --launcher <launcher>` (10 s), and the new pane gets `@fleet_gh_identity`.
   - The spawn's answer carries `ghIdentity`; `prs/spawn`, `tasks/spawn`, the stack spawns, `POST …/schedule` and a Slack `slack.spawn.ghIdentity` pass it the same way.
 

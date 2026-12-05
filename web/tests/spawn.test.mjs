@@ -305,6 +305,18 @@ test('spawner launches under a GitHub identity: wrapped launcher, pane option, u
   await assert.rejects(sp.spawn({ name: 'job2', dir: '/tmp', prompt: '', ghIdentity: 'nope' }), /no GitHub identity "nope"/);
 });
 
+test('spawner reads the GitHub identities at each spawn when given a function: one added later is accepted', async () => {
+  const run = async (bin, args) => {
+    if (args[0] === 'has-session') throw new Error('no such session');
+    return { stdout: '', stderr: '' };
+  };
+  let ids = [];
+  const sp = createSpawner({ run, tmux: 'tmux', launcher: 'claude', sleep: async () => {}, ghIdentities: () => ids, ghIdentityLauncher: async (name, l) => l });
+  await assert.rejects(sp.spawn({ name: 'a', dir: '/tmp', prompt: '', ghIdentity: 'bot' }), /no GitHub identity "bot"/);
+  ids = [{ name: 'bot', login: 'bot' }];
+  assert.equal((await sp.spawn({ name: 'b', dir: '/tmp', prompt: '', ghIdentity: 'bot' })).ghIdentity, 'bot');
+});
+
 test('validateSpawnRequest takes an embed label; the spawner puts it on the pane', async () => {
   const opts = { spawnDirs: ['/tmp'] };
   assert.equal(validateSpawnRequest({}, opts).embed, null);

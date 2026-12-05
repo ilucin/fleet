@@ -207,6 +207,7 @@ export function createSpawner({
   enterDelayMs = 150,
   // (name, launcher) → the launcher of a session acting as GitHub identity `name`.
   ghIdentityLauncher = null,
+  // The identities a session may act as: a list, or () → the list (read at each spawn).
   ghIdentities = [],
   // () → { <harness>: { model, effort } }: the defaults a spawn uses when it picks none (live:
   // Settings → Models updates them without a restart).
@@ -276,7 +277,7 @@ export function createSpawner({
         usage = { primary: harness, note: d.note, fellBack: false };
       }
     }
-    if (ghIdentity && !ghIdentities.some((i) => i.name === ghIdentity)) {
+    if (ghIdentity && !(typeof ghIdentities === 'function' ? ghIdentities() : ghIdentities).some((i) => i.name === ghIdentity)) {
       throw Object.assign(new Error(`no GitHub identity "${ghIdentity}" in this host's fleet config`), { status: 400 });
     }
     if (ghIdentity && !ghIdentityLauncher) {
