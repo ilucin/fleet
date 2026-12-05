@@ -114,7 +114,7 @@ import:
 
 > spec: §repos.web-get
 - `GET /api/hosts/:host/repos` answers `{ host, settings, repos, error, service, limits }` for that :Host:, forwarding a :Peer:'s request.
-  - `settings`: the stored :ReposSettings: with defaults filled in; a value that is not a span with a unit (`m`, `h`, `d`) falls back to its default.
+  - `settings`: the stored :ReposSettings: with defaults filled in; a value that is not a span (1–5 digits with `m`, `h` or `d`, or a bare number of hours, as the CLI reads it) falls back to its default.
   - `repos`: the rows of `fleet --local repos --json --all`; when that fails, `[]` and `error` holds the reason.
   - `service`: `{ installed, supported, tickMinutes: 10 }`, `installed` whether `~/Library/LaunchAgents/fleet.repos.plist` exists, `supported` only on macOS.
   - `limits`: `{ maxRoots: 20, maxEntries: 300, maxPath: 1024, maxNames: 300 }`.
@@ -123,7 +123,7 @@ import:
 > spec: §repos.web-put
 - `PUT /api/hosts/:host/repos` with `{ roots, every, overrides, exclude }` validates the settings and stores them with `fleet --local config set repos`, keeping keys it does not know, then answers the GET shape with `saved: true`.
   - `roots`: 1–20 entries, each `~`, `~/…` or absolute, at most 1024 characters, no control character; duplicates are dropped.
-  - `every` and each override value: `<1–5 digits><m|h|d>`, from 1 minute to 3650 days (`interval must look like 30m, 12h or 7d (at least 1m)`).
+  - `every` and each override value: `<1–5 digits><m|h|d>` or `<1–5 digits>` (hours), from 1 minute to 3650 days (`interval must look like 30m, 12h, 7d or a number of hours (at least 1m)`).
   - `overrides` an object and `exclude` a list, each at most 300 entries; a key with a `/` is checked as a root path.
   - Invalid: 400 `{ host, error, errors: [{ field, error }] }`, `error` the first one.
   - Writes run one at a time.

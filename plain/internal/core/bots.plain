@@ -273,7 +273,7 @@ requires:
 - The bot actions run the matching `fleet --local jobs` command and answer 200.
   - `POST …/jobs/:name/run` with `{ force? }` answers `{ host, name, output }`; `force` must be a boolean (`force must be true or false`); a busy refusal answers 409 `{ error, busy: true }`; a load refusal 409 `{ error, overloaded: true }`; a :Host: with `spawn: false` answers 403.
   - `POST …/jobs/:name/enabled` with `{ enabled }` answers `{ host, name, enabled, output, job }`; a non-boolean answers 400 `enabled must be true or false`.
-  - `POST …/jobs/:name/retention` with `{ keep?, closeDone? }` answers `{ host, name, output, job }`; a value other than `never` or a number (decimals allowed) with an optional `m`, `h` or `d` answers 400 `keep / closeDone: a span like 6h, 2d, 30m, or never`; neither answers 400 `nothing to set: keep and/or closeDone`.
+  - `POST …/jobs/:name/retention` with `{ keep?, closeDone? }` answers `{ host, name, output, job }`; a value other than `never` or a whole number with an optional `m`, `h` or `d` (as the CLI's spans) answers 400 `keep / closeDone: a span like 6h, 2d, 30m, or never`; neither answers 400 `nothing to set: keep and/or closeDone`.
   - `job` is the :Bot: as `show` reports it after the change.
 
 > spec: §bots.web-screen

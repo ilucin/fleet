@@ -100,6 +100,8 @@ async function startPair(t) {
 test('spanSeconds / reposSettings: CLI-compatible intervals, defaults filled in', () => {
   assert.equal(spanSeconds('30m'), 1800);
   assert.equal(spanSeconds('7d'), 7 * 86400);
+  assert.equal(spanSeconds('12'), 12 * 3600, 'a bare number is hours, as in the CLI');
+  assert.equal(reposSettings({ every: '12' }).every, '12');
   for (const bad of ['0m', '30s', '1w', '', 30, null, '3651d']) assert.equal(spanSeconds(bad), null, String(bad));
   assert.deepEqual(reposSettings(undefined), { roots: ['~/Code'], every: '24h', overrides: {}, exclude: [] });
   assert.deepEqual(reposSettings({ roots: ['~/a', 3], every: 'soon', overrides: { x: '1h', y: 'no' }, exclude: ['z'] }), {

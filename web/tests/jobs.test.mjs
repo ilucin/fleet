@@ -213,7 +213,7 @@ test('POST jobs/:name/retention', async (t) => {
   assert.equal(r.status, 200);
   assert.match(r.body.output, /close 6h after done/);
   assert.ok(hosts.workstation.calls.some((a) => a.join(' ') === '--local jobs set --close-done 6h -- triage'));
-  for (const bad of [{}, { closeDone: '6 hours' }, { keep: 3 }, { closeDone: '6h; rm -rf' }]) {
+  for (const bad of [{}, { closeDone: '6 hours' }, { keep: 3 }, { closeDone: '6h; rm -rf' }, { keep: '1.5h' }, { closeDone: '2.5' }]) {
     assert.equal((await call(`${urls.laptop}/api/hosts/laptop/jobs/triage/retention`, 'POST', bad)).status, 400, JSON.stringify(bad));
   }
 });

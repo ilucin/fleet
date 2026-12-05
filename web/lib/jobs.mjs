@@ -102,7 +102,8 @@ export function createJobs({ cli, self, home = os.homedir(), exists = fs.existsS
    */
   async function setRetention(name, body) {
     if (!validJobName(name)) return { status: 400, body: { error: 'bad job name' } };
-    const span = (v) => v == null || (typeof v === 'string' && /^(never|\d+(\.\d+)?[mhd]?)$/.test(v.trim()));
+    // Whole numbers only, like the CLI's span parser (a bare number = hours).
+    const span = (v) => v == null || (typeof v === 'string' && /^(never|\d+[mhd]?)$/.test(v.trim()));
     if (!span(body?.keep) || !span(body?.closeDone)) return { status: 400, body: { error: 'keep / closeDone: a span like 6h, 2d, 30m, or never' } };
     if (body?.keep == null && body?.closeDone == null) return { status: 400, body: { error: 'nothing to set: keep and/or closeDone' } };
     try {

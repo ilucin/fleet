@@ -15,18 +15,19 @@ export const REPOS_TICK_MINUTES = 10;
 export const REPOS_LAUNCHD_LABEL = 'fleet.repos';
 
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
-const SPAN_RE = /^(\d{1,5})([mhd])$/;
+// A bare number is hours, as in the CLI (crates/fleet/src/core/tmux.rs parse_span).
+const SPAN_RE = /^(\d{1,5})([mhd]?)$/;
 const UNIT = { m: 60, h: 3600, d: 86400 };
 
 function isObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
-/** `30m` / `12h` / `7d` → seconds, or null. Like the CLI: at least 1m, at most 3650d. */
+/** `30m` / `12h` / `7d` / `12` (hours) → seconds, or null. Like the CLI: at least 1m, at most 3650d. */
 export function spanSeconds(v) {
   const m = SPAN_RE.exec(typeof v === 'string' ? v.trim() : '');
   if (!m) return null;
-  const s = Number(m[1]) * UNIT[m[2]];
+  const s = Number(m[1]) * UNIT[m[2] || 'h'];
   return s >= 60 && s <= 3650 * 86400 ? s : null;
 }
 
@@ -86,7 +87,7 @@ export function validateReposSettings(body) {
     }
   }
   const every = typeof b.every === 'string' ? b.every.trim() : '';
-  if (!spanSeconds(every)) errors.push({ field: 'every', error: 'interval must look like 30m, 12h or 7d (at least 1m)' });
+  if (!spanSeconds(every)) errors.push({ field: 'every', error: 'interval must look like 30m, 12h, 7d or a number of hours (at least 1m)' });
   const overrides = {};
   if (b.overrides != null && !isObject(b.overrides)) errors.push({ field: 'overrides', error: 'overrides must be an object' });
   else {
@@ -96,7 +97,7 @@ export function validateReposSettings(body) {
       const key = k.trim();
       const bad = checkKey(key);
       if (bad) errors.push({ field: 'overrides', error: bad });
-      else if (!spanSeconds(v)) errors.push({ field: 'overrides', error: `${key}: interval must look like 30m, 12h or 7d` });
+      else if (!spanSeconds(v)) errors.push({ field: 'overrides', error: `${key}: interval must look like 30m, 12h, 7d or a number of hours` });
       else overrides[key] = v.trim();
     }
   }

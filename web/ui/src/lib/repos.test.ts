@@ -12,6 +12,7 @@ describe('repos helpers', () => {
     expect(spanSeconds('30m')).toBe(1800)
     expect(spanSeconds('0m')).toBeNull()
     expect(spanSeconds('1w')).toBeNull()
+    expect(spanSeconds('12')).toBe(12 * 3600)
     expect(spanLabel(1800)).toBe('30m')
     expect(spanLabel(86400)).toBe('24h')
     expect(spanLabel(7 * 86400)).toBe('7d')

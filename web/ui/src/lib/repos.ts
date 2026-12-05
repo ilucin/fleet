@@ -6,11 +6,11 @@ export const REPO_INTERVALS = ['30m', '1h', '6h', '24h', '7d'] as const
 
 const UNIT: Record<string, number> = { m: 60, h: 3600, d: 86400 }
 
-/** `30m` → 1800; null when it isn't one (mirrors the CLI: ≥ 1m). */
+/** `30m` → 1800, `12` (hours) → 43200; null when it isn't one (mirrors the CLI: ≥ 1m). */
 export function spanSeconds(v: string): number | null {
-  const m = /^(\d{1,5})([mhd])$/.exec(v.trim())
+  const m = /^(\d{1,5})([mhd]?)$/.exec(v.trim())
   if (!m) return null
-  const s = Number(m[1]) * UNIT[m[2]]
+  const s = Number(m[1]) * UNIT[m[2] || 'h']
   return s >= 60 ? s : null
 }
 
