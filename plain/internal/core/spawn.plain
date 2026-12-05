@@ -1,0 +1,249 @@
+---
+description: "Starting a new agent session: `fleet spawn` and `fleet handoff`, the web's New session form and `POST /api/hosts/:host/spawn`, start directories (`spawnDirs`), and each harness's launcher, models and default model and effort."
+key: spawn
+import:
+  - internal/fleet
+exported_concepts:
+  - :HarnessLauncher:
+---
+
+***definitions***
+
+- :HarnessLauncher: is the command a spawn or a resume types to start a :Harness:. Blank values count as unset.
+  - `claude`: `$FLEET_CMD`, else :Config: `claude`, else `claude`.
+  - `codex` and `pi`: :Config: `harnesses.<id>.command`, else the bare id.
+
+- :ModelId: is a model name a spawn types into a shell: 1–100 characters of letters, digits and `. _ [ ] - / :`. The empty id means the :Harness:'s own default: no `--model` is passed.
+
+- :EffortLevel: is a reasoning-effort level: 1–20 lowercase letters (`low`, `high`, `max`, …).
+
+- :HarnessDefault: is what a spawn of one :Harness: uses when it picks no model: :Config: `harnesses.<id>.model` (a :ModelId:) and `harnesses.<id>.effort` (an :EffortLevel:), for `<id>` `claude`, `codex` or `pi`.
+
+- :SpawnDir: is one entry of :Config: `spawnDirs`, a directory offered for new sessions and allowed for web spawns.
+  - `label`: its name in the New session form; default the basename of its path.
+  - `paths`: `{ "<host>": "<dir>" }`, one directory per :Host:; an entry with `path` instead means the same directory on every :Host:; a bare string means `{ path }`.
+  - `hidden`: `true` keeps it allowed but not offered up front.
+  - Keys the :FleetCli: and the :WebServer: do not know are kept on rewrite.
+
+- :SpawnAllowList: is the set of directories a web spawn on :ThisHost: may start in: every :SpawnDir: path of :ThisHost:, hidden ones included, and their subdirectories.
+
+- :OfferedDirs: is what a :Host: offers in the New session form: its non-hidden :SpawnDir: entries as `{ label, path }` (`~` expanded, absolute).
+
+- :LaunchLine: is the text a spawn types into the new pane's shell, so the user's profile and `PATH` apply.
+
+- :NewSessionForm: is the :WebUi: form that starts a session, opened from `+` in the session list header.
+
+***functional specs***
+
+> spec: §spawn.refuse-no-spawn
+- A :Host: whose :Config: has `spawn: false` starts no agent session through `fleet spawn`, `fleet spawn --from` or `fleet handoff`, nor through `POST /api/hosts/:host/spawn`.
+  - The :FleetCli: refuses before anything opens, with exit 1 and a message that starts `<host> does not run agent sessions (config spawn: false)`; it does so also when reached with `-H <host>`.
+  - The :WebServer: answers 403 `{ error: "<host> does not run agent sessions (config spawn: false)", noSpawn: true }` before it reads the request.
+  - That :Host:'s row in `GET /api/fleet` carries `spawn: false`, `spawnDirs: []` and `hiddenSpawnDirs: []`; the row has no `spawn` key otherwise.
+  - The :NewSessionForm: does not offer that :Host:.
+
+> spec: §spawn.cli-dir
+- `fleet spawn [prompt] [--dir <path>]` starts the new :Session: in `--dir`, default the current directory.
+  - A leading `~` is expanded.
+  - A directory that does not exist fails with `dir does not exist: <dir>` before anything opens.
+  - The :FleetCli: does not check `--dir` against `spawnDirs`.
+
+> spec: §spawn.cli-harness-flag
+- `fleet spawn --harness claude|codex|pi` picks the :Harness: (default `claude`) and starts it with its :HarnessLauncher:.
+
+> spec: §spawn.cli-backend
+- `fleet spawn --backend iterm|tmux` picks the :Backend: of the new :Session:.
+  - Without `--backend`: `tmux` when `$TMUX` or `$SSH_CONNECTION` is set or the machine is not macOS; `iterm` otherwise.
+  - `iterm` opens a new iTerm tab, or a new window with `--window` or when no window is open.
+  - `--ask-done` and `--slack` always use `tmux`.
+
+> spec: §spawn.cli-tmux-placement
+- A `tmux` spawn opens its own new :TmuxSession: (one :TmuxSession: per job), in the spawn's directory.
+  - The :TmuxSession: is named from `--name`, else from the directory's basename, else `claude`.
+  - The name is sanitised: every character other than `A–Z a–z 0–9 _ -` becomes `-`, runs of `-` collapse, and leading and trailing `-` go.
+  - A `--name` whose sanitised form is empty fails with `--name is empty after sanitising for tmux`.
+  - A `--name` whose :TmuxSession: exists fails with ``tmux session `<n>` already exists — pick another --name, or pass --tmux-session <n> to open a window in it``.
+  - A basename that is taken gets `-2`, `-3`, … (`app`, `app-2`).
+  - `--tmux-session <s>` opens a new window in :TmuxSession: `s` instead, and creates `s` when it does not exist.
+  - The new shell's environment has `DISABLE_AUTO_UPDATE=true`.
+  - It prints `spawned tmux session <s>  (attach: tmux attach -t <s>)`, or `spawned tmux window <s>:<index>  (attach: tmux attach -t <s>)` for a window in an existing :TmuxSession:.
+
+  ***acceptance tests***
+  - Live :TmuxSession: items `app` and `api`: `fleet spawn --dir ~/Code/app` opens `app-2`; `fleet spawn --dir ~/Code/app --name api` fails and opens nothing; `fleet spawn --dir ~/Code/app --tmux-session api` opens a second window in `api`.
+
+> spec: §spawn.launch-line
+- The :LaunchLine: of a spawn is the :HarnessLauncher: followed, in order, by `--model '<id>'`, the effort arguments, `-n '<name>'` and the quoted prompt.
+  - `-n '<name>'` is added only for `claude` and `pi`, and only when a name was given; `codex` gets no name flag.
+  - A prompt is single-quoted; a prompt holding a newline, carriage return or tab is typed as ANSI-C `$'…'` with `\n`, `\r`, `\t`, `\\` and `\'` escapes.
+  - An empty prompt adds nothing.
+  - The :FleetCli: prefixes `cd '<dir>' && ` when it types the line into an iTerm tab.
+  - The line is typed with tmux `send-keys -l`, then `Enter` is sent separately.
+
+> spec: §spawn.long-prompt-file
+- A :LaunchLine: longer than 900 bytes carries the prompt through a file instead: the prompt is written under `~/.claude/fleet-prompts/` and the line ends with `"$(cat '<file>')"`.
+  - The :WebServer: names the file `<YYYYMMDD-HHMMSS>-<name>.md` (directory mode `0700`, file mode `0600`).
+  - The :FleetCli: names the file `<YYYYMMDD-HHMMSS>-<sub-second number>.md`.
+  - Prompt files are kept after the spawn.
+
+> spec: §spawn.cli-model-flag
+- `fleet spawn --model <id>` starts the :Harness: with `--model '<id>'`.
+  - A blank `--model` means the :Harness:'s default.
+  - An id that is not a :ModelId: fails with `invalid model id "<id>" — letters, digits and . _ [ ] - / : only`.
+
+> spec: §spawn.harness-defaults
+- A spawn that picks no model uses the :HarnessDefault: of its :Harness:, through `fleet spawn`, `fleet handoff` and `POST /api/hosts/:host/spawn` alike.
+  - A picked model wins over the default model.
+  - The default model is not added when the :HarnessLauncher: already has `--model` (for `codex` also `-m`), as a word or as `--model=…`.
+  - The default effort is not added when the :HarnessLauncher: already has `--effort` or `--thinking`, or contains `model_reasoning_effort`.
+  - Effort arguments: `claude` `--effort <level>`, `codex` `-c model_reasoning_effort=<level>`, `pi` `--thinking <level>`.
+  - A default model that is not a :ModelId:, or a default effort that is not an :EffortLevel:, is ignored; an unset default adds nothing.
+
+  ***acceptance tests***
+  - `harnesses.codex` is `{ model: "gpt-x", effort: "high" }` and the codex :HarnessLauncher: is `codex`: a codex spawn with no model types `codex --model 'gpt-x' -c model_reasoning_effort=high`; one with model `gpt-y` types `codex --model 'gpt-y' -c model_reasoning_effort=high`.
+
+> spec: §spawn.codex-trust
+- A `tmux` spawn of `codex` answers Codex's folder-trust prompt.
+  - For up to ~10 s the pane is read every 500 ms; once it shows `Trust this folder?` and, after 1.2 s, `› 1. Trust and continue` is selected, `Enter` is sent.
+  - Once the pane shows `OpenAI Codex`, `Ask Codex` or `for shortcuts`, nothing is sent.
+
+> spec: §spawn.cli-dry-run
+- `fleet -n spawn …` opens nothing and prints `dry-run: would spawn a <backend> session: <line>`, where `<line>` is `cd '<dir>' && ` plus the :LaunchLine:.
+
+> spec: §spawn.cli-output
+- After a spawn the :FleetCli: prints where the :Session: landed and its directory, plus the prompt in double quotes when there was one.
+
+> spec: §spawn.from
+- `fleet spawn --from <target> [prompt]` continues a :Session:'s work in a new one on the same :Host:, in its cwd (`--dir` overrides it).
+  - Its first prompt is the source's brief continue prompt, a blank line, then `prompt` (the briefs module defines the continue prompt and the default task).
+  - The prompt goes through a file under `~/.claude/fleet-handoffs/`.
+  - A source with no brief yet is an error; a source with no known cwd and no `--dir` fails with `no working directory known for <label> — pass --dir`.
+  - With `-n` it prints the launch command and the prompt and writes nothing.
+
+> spec: §spawn.handoff
+- `fleet handoff [brief] [--file <f|->] [--dir <path>] [--harness <h>] [--name <n>] [--model <id>] [--backend iterm|tmux] [--tmux-session <s>] [--tab] [--no-wait]` starts a new :Session: seeded with a brief.
+  - The brief comes from the argument, from `--file` (`-` is stdin), else from stdin; an empty brief fails with `empty brief — pass it as an argument, via --file, or on stdin`.
+  - The brief is saved as `~/.claude/fleet-handoffs/<YYYYMMDD-HHMMSS>-<slug>.md` and passed as the first prompt through that file.
+  - Placement, :Backend: default, name, model and :HarnessDefault: follow `fleet spawn`; an iTerm handoff opens a new window, a tab with `--tab`.
+  - It waits up to 75 s for the new :Session: to register and prints its name, unless `--no-wait`.
+
+> spec: §spawn.harness-list
+- `fleet harness list [--json] [--no-models]` lists the three :Harness: items of :ThisHost:.
+  - `--json`: `[{ id, label, command, installed, models: [{ id, label }], efforts, defaultModel, defaultEffort }]`.
+  - `label`: `Claude Code`, `Codex`, `pi`; `command`: its :HarnessLauncher:; `installed`: the launcher's first word resolves to an executable.
+  - `models`: Claude's built-in list (`""` Default, `claude-fable-5-1` Fable 5.1, `claude-opus-5-5` Opus 5.5, `claude-sonnet-5-5` Sonnet 5.5, `claude-haiku-5-5` Haiku 5.5); Codex's from its `models_cache.json`; pi's from `pi --list-models`.
+  - `models` is empty with `--no-models` or when the :Harness: is not installed.
+  - `efforts`: `claude` `low, medium, high, xhigh, max`; `codex` the levels its model cache lists, else `minimal, low, medium, high, xhigh`; `pi` `off, minimal, low, medium, high, xhigh, max`.
+  - `defaultModel` and `defaultEffort`: the :HarnessDefault:, `null` when unset.
+
+> spec: §spawn.web-request
+- `POST /api/hosts/:host/spawn` takes `{ name?, dir?, prompt?, model?, harness? }` and answers 400 with every problem joined by `; `.
+  - `name`: lowercased, every run of characters other than `a–z 0–9 _ -` becomes `-`, leading and trailing `-` go, cut to 40; it must then match `[A-Za-z0-9][A-Za-z0-9_-]{0,39}` (`name must be 1-40 chars of letters, digits, - or _`).
+  - `dir`: absolute after a leading `~` or `~/` is expanded to :ThisHost:'s home (`dir must be an absolute path`); absent or blank means the first :OfferedDirs: entry.
+  - `prompt`: a string of at most 8000 characters (`prompt too long (max 8000 chars)`).
+  - `model`: a :ModelId:, `""` or absent for the default (`model must be 1-100 chars of letters, digits, . _ [ ] / : or -`).
+  - `harness`: `claude` (default), `codex` or `pi` (`harness must be one of claude, codex, pi`).
+  - The GitHub-identity, Slack, subscription-fallback and host-load fields belong to their own modules.
+
+> spec: §spawn.web-allow-list
+- A web spawn starts only in a directory of the :SpawnAllowList:.
+  - `dir` is resolved to its real path (symlinks followed, `..` collapsed) and must equal a resolved :SpawnAllowList: root or lie beneath one, path segment by path segment.
+  - A root that does not exist on disk allows nothing; with no roots at all, :ThisHost:'s home is the only root.
+  - A missing `dir` answers 400 `dir does not exist: <dir>`; a file answers 400 `not a directory: <dir>`.
+  - A `dir` outside answers 400 `dir is not inside one of this host's spawn dirs (<roots, comma-separated>): <dir>`.
+
+  ***acceptance tests***
+  - `spawnDirs` offers `~/Code/project` and `~/Code` holds a symlink `out` to `/tmp`: a spawn in `~/Code/project/web` starts; `~/Code/project/../other` and `~/Code/project/out` answer 400.
+
+> spec: §spawn.web-tmux-session
+- A web spawn opens a new :TmuxSession: named after the checked `name` in `dir`, and types the :LaunchLine: once the shell's prompt has drawn.
+  - An existing :TmuxSession: of that name answers 409 `tmux session "<name>" already exists`.
+  - The shell counts as ready when its pane shows the same non-empty text on two reads 100 ms apart, or after ~8 s.
+  - The new shell's environment has `DISABLE_AUTO_UPDATE=true`.
+
+> spec: §spawn.web-default-name
+- A web spawn without a `name` gets the :TmuxSession: name `fw-<HHMMSS>` (local time).
+  - It passes `-n` only when a `name` was given or the web auto-namer (`web.autoName`) is off.
+  - An unnamed `claude` spawn with a prompt is named by the auto-namer once it has replied.
+
+> spec: §spawn.web-trust-prompt
+- A web spawn answers a first-run trust prompt within ~10 s.
+  - `claude`: on `trust this folder` it waits 1.2 s, then sends `Down` and reads the pane, up to 4 times, and sends `Enter` once `Yes, I trust` is highlighted (`❯` or `>`).
+  - `codex`: as §spawn.codex-trust.
+  - `pi`: no trust prompt.
+
+> spec: §spawn.web-not-started
+- A web spawn whose agent never started answers 502 and leaves nothing behind.
+  - When no trust prompt was answered, the pane's foreground command is read; a shell (`zsh`, `bash`, `sh`, `fish`, `dash`, `ksh`, `tcsh`, `csh`, `nu`) means the agent did not start.
+  - The :TmuxSession: is killed and the error is `<Claude|Codex|pi> did not start:` followed by the pane's last 4 non-empty lines, each cut at 200 characters.
+  - A :TmuxSession: gone by then answers 502 `<label> did not start: tmux session "<name>" is gone`.
+
+> spec: §spawn.web-response
+- A successful web spawn answers 200 `{ ok: true, host, name, dir, tmuxSession, command, trusted, model, harness, ghIdentity, usage }`.
+  - `dir`: the resolved directory; `command`: the typed :LaunchLine:; `trusted`: a trust prompt was answered; `model`: the model passed, `null` for the default.
+
+> spec: §spawn.offered-dirs
+- Each :Host: offers its :OfferedDirs: in `GET /api/fleet` as `spawnDirs`, and its hidden :SpawnDir: entries as `hiddenSpawnDirs`.
+  - A :Host: with no non-hidden entry offers `[{ label: "Home", path: <home> }]`; its hidden entries stay allowed.
+  - `hiddenSpawnDirs` is present only when the :Host: has hidden entries.
+  - The host row also carries `home`, the :Host:'s home directory.
+  - The :WebServer: treats a :SpawnDir: path that is neither absolute nor starts with `~` as a :Config: error.
+
+> spec: §spawn.dirs-get
+- `GET /api/hosts/:host/spawn-dirs` answers `{ host, hosts, spawnDirs, checks, offered, hiddenSpawnDirs, limits }` for that :Host:.
+  - `spawnDirs`: the stored list as `{ label, paths, hidden? }`, a `path` entry spelled out for every :Host: of the :Config:, unknown keys kept, `hidden` only when `true`.
+  - `checks`: per entry, `{ path, resolved, exists, isDir }` for this :Host:'s path, `null` when it has none.
+  - `limits`: `{ maxEntries: 30, maxLabel: 40, maxPath: 1024, maxHost: 64 }`.
+
+> spec: §spawn.dirs-put
+- `PUT /api/hosts/:host/spawn-dirs` with `{ spawnDirs, dryRun? }` validates the list on that :Host: and stores it with `fleet --local config set spawnDirs`; new spawns and `/api/fleet` use it at once.
+  - At most 30 entries; a label is required, at most 40 characters, one line, unique ignoring case.
+  - A path is absolute or `~`/`~/…`, at most 1024 characters, with no control character; an empty path means "not offered on that host"; every entry needs a path for at least one :Host: (`set a directory for at least one host`).
+  - This :Host:'s own path must be an existing directory (`no such directory on <host>`, `not a directory on <host>`); other hosts' paths are stored as given.
+  - `hidden` must be a boolean and is stored only when `true`; other keys on an entry are kept.
+  - Invalid: 400 `{ host, error, errors: [{ index, field, host?, error }], checks }`; `error` is the first problem, prefixed with `<label>: ` (or `entry <n>: `).
+  - `dryRun: true` answers the GET shape with `saved: false` and writes nothing; a write answers it with `saved: true`.
+  - A failing `fleet config set` answers 502 and keeps the old list.
+
+> spec: §spawn.settings-start-dirs
+- Settings → Start directories in the :WebUi: edits one shared list and saves it to every reachable :Host:.
+  - Save first sends the list as a dry run to every reachable :Host:; if any refuses, nothing is written anywhere.
+  - Then it writes the same list to each reachable :Host: and reports, per :Host:, saved (with what it offers) or why not.
+
+> spec: §spawn.harnesses-route
+- `GET /api/hosts/:host/harnesses[?refresh=1]` answers `{ host, harnesses, ghIdentities }`, the rows of `fleet --local harness list --json`.
+  - The rows are cached for 10 minutes; `refresh=1` skips the cache; `defaultModel` and `defaultEffort` always come from the current :Config:.
+  - Claude's `models` are the `web.models` list.
+  - A row without `efforts` gets the fixed lists of §spawn.harness-list.
+  - A :FleetCli: without `harness` yields one row `{ id: "claude", label: "Claude Code", command, installed: true }`.
+
+> spec: §spawn.web-models
+- :Config: `web.models` is Claude's model list in the :NewSessionForm:: `[{ id, label }]` or bare ids.
+  - `id` is a :ModelId: or `""`; a missing label is the id, or `Default` for `""`.
+  - Unset, the list is `""` Default, `claude-fable-5-1` Fable 5.1, `claude-opus-5-5` Opus 5.5, `claude-sonnet-5` Sonnet 5.
+  - Any other shape is a :Config: error.
+
+> spec: §spawn.harness-defaults-route
+- `PUT /api/hosts/:host/harness-defaults` with `{ harness, model, effort }` sets that :Host:'s :HarnessDefault: and answers `{ host, harness, model, effort }`.
+  - It runs `fleet --local config set harnesses.<harness>.model` and `….effort`; new spawns use them at once.
+  - `null` or `""` clears one.
+  - 400: a `harness` other than `claude`, `codex`, `pi`; a `model` that is not a :ModelId:; an `effort` that is not an :EffortLevel: (`effort must be a lowercase level like "high"`).
+  - A failing `fleet config set` answers 502 (504 on a timeout).
+
+> spec: §spawn.settings-models
+- Settings → Models in the :WebUi: sends a :HarnessDefault: change to every reachable :Host: with `PUT …/harness-defaults` and reports which hosts took it and which failed.
+
+> spec: §spawn.new-session-form
+- The :NewSessionForm: starts a :Session: from a :Host:, a directory, a :Harness:, a model and an optional first prompt; it has no name field.
+  - It offers the :Host: items that answered and do not have `spawn: false`, own hosts first and shared ones last.
+  - Directories are the chosen :Host:'s `spawnDirs`; a `+N hidden` button also shows its `hiddenSpawnDirs`.
+  - The last :Host:, the last directory label per :Host: and the last :Harness: are remembered in the browser.
+  - Start sends `POST /api/hosts/<host>/spawn` with `dir`, `prompt`, `model` and `harness` (left out for `claude`).
+  - A 409 shows the error with ` — try again.` appended; other errors show as they are.
+
+> spec: §spawn.new-session-follow
+- After a spawn the :NewSessionForm: closes and the :WebUi: shows `Starting <name> on <host>…`, polls `GET /api/fleet` every 1.5 s and opens the new :Session: once it appears (by its :TmuxSession:).
+  - After 45 s without it, it shows `<name> has not shown up yet`, with a Copy prompt action when there was a prompt.
+  - An unsent first prompt is kept as a draft in the browser for 7 days, until the :Session: it started appears.
+
+  ***acceptance tests***
+  - On `workstation` the user picks Project, types `fix the login test` and starts: the form closes, `Starting fw-101502 on workstation…` shows, and 6 s later the new :Session: opens; the draft is gone.
