@@ -1,0 +1,92 @@
+---
+description: "The embed view (`#/embed`): Fleet's session chat for one directory, for another app to frame in an `<iframe>` panel. Its URL and parameters, which directories it allows, the session list and New session, the session screen without Fleet's navigation, the framing app's label on the sessions it starts (`embed`) and how Fleet's own list sets them aside."
+key: embed
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :EmbedView: is the :WebUi: tree a page opened with embed parameters shows instead of Fleet's own: no sidebar, no Fleet navigation, no global panels (scratchpad, stacks, diff reviewer).
+
+- :EmbedParams: are the parameters of an :EmbedView:: `host`, `dir`, `theme` and `app`.
+  - `host`: the :Host: whose sessions it shows; `dir`: a directory on it, absolute or `~/…`, as given.
+  - `theme`: `dark` or `light`, else none; any other value counts as none.
+  - `app`: the framing app's label, matching `[A-Za-z0-9_-]{1,40}`; otherwise the last folder of `dir` with every other character removed, cut to 40, or `app` when that is empty.
+  - Without a non-blank `host` and `dir` there are no :EmbedParams:.
+
+- :EmbedDir: is the absolute path the :EmbedView: resolves `dir` to on its `host`.
+
+- :EmbedSession: is a :Session: whose `embed` field is set: started from an app's :EmbedView: (§spawn.web-embed).
+
+***functional specs***
+
+> spec: §embed.url
+- A page has :EmbedParams: when its hash is `#/embed` or `#/embed/` with a query, or else when the page's own query string holds them.
+  - The page reads them once at load and then shows the :EmbedView: for good, while its hash moves on to `#/s/…`.
+  - The canonical URL is `https://<fleet>/?host=<host>&dir=<dir>&app=<app>[&theme=<theme>]#/embed`: the hash router moves a route's query into the page's query string.
+  - So a reload inside the frame stays in the :EmbedView:; Fleet's own pages never carry these parameters.
+
+  ***acceptance tests***
+  - A Fin page frames `https://workstation:7443/#/embed?host=workstation&dir=~/Code/fin&theme=dark`; the frame shows the :EmbedView: for `~/Code/fin` with `app` `fin`, its URL becomes `/?host=workstation&dir=~%2FCode%2Ffin&app=fin&theme=dark#/embed`, and a reload shows it again.
+
+> spec: §embed.routes
+- The :EmbedView: has two routes: `/embed` (the list) and `/s/<host>/<id>` (a session).
+  - A session on another :Host: than `host`, and any other route, redirect to the list.
+  - Every move inside the :EmbedView: replaces the history entry, so the framing page's Back stays its own.
+
+> spec: §embed.dir
+- The :EmbedDir: is resolved from `dir` and the `host` row of `GET /api/fleet`.
+  - `spawn: false` on the :Host:: error `this host runs no agent sessions (config spawn: false)`.
+  - An absolute `dir` is used as is, trailing `/` dropped.
+  - `~` or `~/…` is expanded with the row's `home`; without `home` (an older server) it is the `spawnDirs` or `hiddenSpawnDirs` path that ends with the same tail.
+  - Anything else: error `dir must be absolute or start with ~/: <dir>`; nothing found: `cannot resolve <dir> on this host`.
+  - A path with a `..` segment: error `dir must not contain ..: <dir>`.
+  - It must be one of the :Host:'s `spawnDirs` or `hiddenSpawnDirs` paths or beneath one, else error `<dir> is not one of this host's start directories (or inside one)`.
+  - The server checks the spawn directory again on spawn (§spawn.web-allow-list).
+
+> spec: §embed.home
+- Every :Host: row of `GET /api/fleet` carries `home`, its user's home directory, so a `~/…` path from the :WebUi: matches absolute paths.
+
+> spec: §embed.list
+- The list shows the folder name of `dir`, the :Host:, the :EmbedDir: (else `dir` as given) and `New session`, then the live sessions on `host` whose cwd is the :EmbedDir: or beneath it, most recently active first.
+  - Each row: status, display title, time since its last update, status label and its last prompt when that differs from the title.
+  - A row opens `#/s/<host>/<session id>`.
+  - No such session: `No sessions in <dir> yet.` and `Start one`.
+  - While the fleet loads: `Loading sessions…`.
+
+> spec: §embed.problems
+- The list shows one error and offers no spawn when it cannot work.
+  - `host` not among the fleet's hosts: `<host> is not in this Fleet.`
+  - The :Host: unreachable: `<host> unreachable: <error | no response>`.
+  - An :EmbedDir: error (§embed.dir), or the fleet's own load error.
+
+> spec: §embed.new-session
+- `New session` and `Start one` open the New session form with `host` and the :EmbedDir: fixed: no Host or Directory field, no Later option and no Slack field.
+  - Agent, model, first prompt, attachments and voice work as usual; it posts `POST /api/hosts/<host>/spawn` with `embed` = `app`.
+  - Once started, the frame opens the new session.
+
+> spec: §embed.session
+- A session in the :EmbedView: is the mobile session screen: chat, composer, AskUserQuestion answers, attachments, dictation and the details drawer with Close.
+  - It has no Review, no Code, no stack menu, no stack bar and no voice-mode button.
+  - Back, and closing the session, return to the list.
+
+> spec: §embed.theme
+- `theme` sets the :EmbedView:'s light or dark mode; it never changes the viewer's Fleet theme setting. Without it the viewer's own theme choice applies.
+
+> spec: §embed.framing
+- Any page that can reach a :WebServer: may frame it: the server sends no `X-Frame-Options` and no `frame-ancestors`.
+  - The frame calls only its own origin's :HttpApi:, like the rest of the :WebUi:; there is no `postMessage` contract.
+  - Dictation in the frame needs the framing page to allow it: `allow="microphone"`.
+  - A desktop profile app frames it only with the Fleet origin in its `frameOrigins` (§desk.frame-origins).
+
+> spec: §embed.label
+- An :EmbedSession: shows, in Fleet's own :WebUi:, a chip with the app's name (`Started from <app>'s Fleet panel`) on its rows and cards.
+  - The label lives only in the pane's `@fleet_embed` option: a session restored after a reboot loses it.
+
+> spec: §embed.set-aside
+- Fleet's own session list leaves every :EmbedSession: out of every status filter but `Apps`, unless it is `waiting`, like bot and connected sessions.
+  - `Apps` shows only :EmbedSession: items.
+
+  ***acceptance tests***
+  - A session spawned from Fin's panel (`embed` `fin`) and `idle` is not under `All` or `Idle`; it shows under `Apps` with the chip `fin`. Once it waits on AskUserQuestion it shows under `All` and `Waiting` too.
