@@ -101,8 +101,9 @@ exported_concepts:
 
 > spec: §slack.wake
 - A :Bridge: wakes the :Session: of an asleep :Connection: when something for it arrives.
-  - It runs `fleet restore <session id>`, then `fleet restore --closed <session id>`, on the :Session:'s :Host:.
-  - On a :Peer: that is `POST /api/hosts/:host/dormant/restore` with `{ target, closed }`.
+  - It runs `fleet restore <session id>`, then `fleet restore --closed --wake <session id>`, on the :Session:'s :Host:.
+  - On a :Peer: that is `POST /api/hosts/:host/dormant/restore` with `{ target, closed }`, plus `wake: true` with `closed`.
+  - A :Session: the :User: closed (§recov.restore-wake) is not woken and no new :Session: takes over: the :Connection: ends with `closed-by-owner`; a :SlackConnection: first posts `_<name> was closed by its owner and no longer answers here._` in its thread, a Veranda room closes.
   - When the restore launches the :Session: under another session id, the :Connection: follows the new one.
   - A restore the :Host: refuses because it is under heavy load does not count as a failure: the :Connection: waits and tries again until the :Host: recovers.
   - What waits is typed in once the woken :Session: is listed `idle`.

@@ -577,6 +577,7 @@ makes them dormant instead.
 | `fleet restore --closed [--json]` | the recently closed sessions, newest first: title, cwd, `closed 2h ago` (text `fleet restore` ends with `N recently closed (fleet restore --closed)` when there are any) |
 | `fleet restore --closed <target> [-n] [--json]` | bring one closed session back (same targets and rules as above). A Claude session whose tmux session still exists comes back in a new window of it; otherwise as below. No `--closed --all` |
 | `fleet restore --closed --forget <target> \| --forget-all [--json]` | drop recently closed entries |
+| `fleet restore --closed --wake <target>` | (hidden) what connections run to wake their session: refuses with exit 4 a session you closed yourself (`closed` reason), so a Slack/Veranda/GitHub/Productive message does not bring it back |
 
 What a restore does:
 

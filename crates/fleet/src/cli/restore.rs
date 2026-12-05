@@ -3,7 +3,7 @@
 //! `--closed`, the same (minus `--all`) for the sessions closed recently within a boot.
 //!
 //! Exit codes: 1 a restore failed, 2 ambiguous target, 3 no dormant session matches,
-//! 127 tmux missing.
+//! 4 (`--closed --wake`) the session was closed by you, 127 tmux missing.
 
 use colored::Colorize;
 use serde_json::json;
@@ -21,6 +21,8 @@ pub struct RestoreOpts {
     pub forget: Option<String>,
     pub forget_all: bool,
     pub json: bool,
+    /// A connection waking its session: a closed one comes back only if it was not closed by you.
+    pub wake: bool,
 }
 
 pub fn run(o: RestoreOpts) -> Result<()> {
@@ -43,6 +45,12 @@ pub fn run(o: RestoreOpts) -> Result<()> {
     match (o.target.as_deref(), o.all) {
         (Some(q), _) if o.closed => {
             let t = snapshot::resolve_closed(&snap, q)?;
+            if o.wake && snapshot::closed_by_owner(&snap, &t) {
+                return Err(Error::exit(
+                    4,
+                    "closed by you: a connection does not bring it back (restore it without --wake)",
+                ));
+            }
             restore_all(&snap, Pool::Closed, vec![t], o.json)
         }
         (Some(q), _) => {

@@ -35,6 +35,8 @@ export function dormantHttpError(err) {
     return e;
   }
   if (err?.exitCode === 3) return new HttpError(msg, 404);
+  // `--wake` and the session was closed by its owner: a connection does not bring it back.
+  if (err?.exitCode === 4) return Object.assign(new HttpError(msg, 409), { body: { error: msg, closedByYou: true } });
   if (msg.includes(BUSY_MARK)) return Object.assign(new HttpError(msg, 409), { body: { error: msg, overloaded: true } });
   return new HttpError(`fleet restore failed: ${msg}`, 502);
 }
@@ -42,7 +44,8 @@ export function dormantHttpError(err) {
 /**
  * The body of POST …/dormant/restore and …/dormant/forget: `{ target }` or `{ all: true }`
  * (+ `dryRun` for a restore), + `closed: true` for the recently closed list (no `all` restore
- * there — only a forget of all). Throws HttpError(400).
+ * there — only a forget of all). `wake: true` (a connection waking its session, with `closed`):
+ * refused (409 `closedByYou`) when the owner closed that session. Throws HttpError(400).
  */
 export function validateDormantRequest(body, { allowDryRun = false, allowAll = true } = {}) {
   const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
@@ -51,6 +54,7 @@ export function validateDormantRequest(body, { allowDryRun = false, allowAll = t
   const closed = b.closed === true;
   // A restore on a host under heavy load asks first (lib/load.mjs); the confirm sends this.
   const ignoreLoad = b.ignoreLoad === true ? { ignoreLoad: true } : {};
+  const wake = b.wake === true && closed ? { wake: true } : {};
   if (b.all === true) {
     if (b.target != null) throw new HttpError('give either target or all, not both', 400);
     if (closed && !allowAll) throw new HttpError('recently closed sessions are resumed one at a time (no all)', 400);
@@ -61,7 +65,7 @@ export function validateDormantRequest(body, { allowDryRun = false, allowAll = t
   if (!target || target.length > MAX_DORMANT_TARGET || /[\0\r\n]/.test(target)) {
     throw new HttpError(`target must be one non-empty line of at most ${MAX_DORMANT_TARGET} characters`, 400);
   }
-  return { all: false, target, dryRun, closed, ...ignoreLoad };
+  return { all: false, target, dryRun, closed, ...ignoreLoad, ...wake };
 }
 
 /**
@@ -89,9 +93,9 @@ export function createDormant({ cli, log = () => {} }) {
    * `{ host, restored: [Restored], failed: [{ target, error }] }`. `closed`: a recently closed
    * session (`--closed`; never with `all`).
    */
-  async function restore({ target = null, all = false, dryRun = false, closed = false, ignoreLoad = false } = {}) {
+  async function restore({ target = null, all = false, dryRun = false, closed = false, ignoreLoad = false, wake = false } = {}) {
     if (closed && all) throw new HttpError('recently closed sessions are resumed one at a time (no all)', 400);
-    const args = [...(ignoreLoad ? ['--ignore-load'] : []), ...(dryRun ? ['--dry-run'] : []), ...(closed ? ['--closed'] : []), ...(all ? ['--all'] : ['--', target])];
+    const args = [...(ignoreLoad ? ['--ignore-load'] : []), ...(dryRun ? ['--dry-run'] : []), ...(closed ? ['--closed'] : []), ...(closed && wake ? ['--wake'] : []), ...(all ? ['--all'] : ['--', target])];
     const report = await call(args, { timeoutMs: all ? RESTORE_ALL_MS : RESTORE_ONE_MS });
     if (!dryRun) {
       const ok = (report.restored ?? []).map((r) => r?.session ?? r?.from).filter(Boolean);

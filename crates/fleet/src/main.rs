@@ -608,6 +608,10 @@ enum Commands {
         /// `{ host, restored: […], failed: […] }`; with --forget `{ host, forgotten: […] }`
         #[arg(long)]
         json: bool,
+        /// A connection waking its session (Fleet's bridges): with --closed, refuse (exit 4) a
+        /// session you closed yourself
+        #[arg(long, hide = true)]
+        wake: bool,
     },
 
     /// Attach to, or create, a tmux session (= tmux new)
@@ -2423,6 +2427,7 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
             forget,
             forget_all,
             json,
+            wake,
         } => restore::run(restore::RestoreOpts {
             target,
             closed,
@@ -2430,6 +2435,7 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
             forget,
             forget_all,
             json,
+            wake,
         })?,
         Commands::New(a) => tmux_cmds::new(a.name.as_deref(), a.detach, a.dir.as_deref(), &a.cmd)?,
         Commands::Exec { dir, tty, argv } => {

@@ -62,6 +62,7 @@ const END_LABEL: Record<string, string> = {
   'session-gone': 'session could not be woken',
   closed: 'closed',
   merged: 'merged',
+  'closed-by-owner': 'session closed by you',
   gone: 'session gone',
 }
 

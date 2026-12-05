@@ -1546,6 +1546,18 @@ pub fn closed_views(s: &Snapshot) -> Vec<ClosedView> {
     out
 }
 
+/// Whether the recently closed `target` was closed by its owner (reason `closed`): a connection
+/// (Slack, Veranda, GitHub, Productive) does not bring such a session back (`restore --wake`).
+pub fn closed_by_owner(s: &Snapshot, target: &Target) -> bool {
+    let want = match target {
+        Target::Tmux(n) => n.as_str(),
+        Target::Claude(id) => id.as_str(),
+    };
+    closed_views(s)
+        .iter()
+        .any(|c| c.view.target == want && c.view.kind == target.kind() && c.view.reason == "closed")
+}
+
 /// [`closed_views`] of this machine's [`current`] snapshot, empty when the list is off
 /// (`restore.keepClosedDays: 0`).
 pub fn closed_now(s: &Snapshot) -> Vec<ClosedView> {
@@ -1593,6 +1605,13 @@ pub enum Target {
 }
 
 impl Target {
+    fn kind(&self) -> &'static str {
+        match self {
+            Target::Tmux(_) => "tmux",
+            Target::Claude(_) => "claude",
+        }
+    }
+
     pub fn label(&self, s: &Snapshot) -> String {
         self.label_in(&s.dormant)
     }
@@ -2724,6 +2743,29 @@ mod tests {
                 .reason,
             "auto"
         );
+    }
+
+    #[test]
+    fn only_a_session_closed_by_you_is_closed_by_owner() {
+        let s = transition(
+            Snapshot::default(),
+            live(
+                vec![tmux("mine", &["aaaa1111"]), tmux("bot", &["bbbb2222"])],
+                vec![],
+            ),
+            Some("boot1"),
+            "laptop",
+            at(0),
+        );
+        let mut s = s;
+        s.reasons
+            .insert("aaaa1111".into(), reason("closed", None, 10));
+        s.reasons
+            .insert("bbbb2222".into(), reason("auto", Some("PR #3 merged"), 10));
+        let s = transition(s, Live::default(), Some("boot1"), "laptop", at(20));
+        assert!(closed_by_owner(&s, &Target::Tmux("mine".into())));
+        assert!(!closed_by_owner(&s, &Target::Tmux("bot".into())));
+        assert!(!closed_by_owner(&s, &Target::Claude("aaaa1111".into())));
     }
 
     #[test]

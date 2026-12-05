@@ -60,6 +60,7 @@ const END_LABEL: Record<string, string> = {
   'session-gone': 'session ended',
   closed: 'closed',
   merged: 'merged',
+  'closed-by-owner': 'session closed by you',
 }
 
 /** The passphrase of the last Veranda link made here, per session: shown once, kept until dismissed or the page reloads. */

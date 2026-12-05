@@ -233,6 +233,18 @@ test('config: restore.onBoot defaults to false; a non-boolean is refused', () =>
   assert.throws(() => normalizeConfig({ ...base, restore: { onBoot: 'yes' } }, { env: {}, home: '/home/tester' }), /restore\.onBoot/);
 });
 
+test('wake: a connection restoring a closed session passes --wake; closed by you (exit 4) is a 409 closedByYou', async () => {
+  assert.deepEqual(validateDormantRequest({ target: 'x', closed: true, wake: true }), { all: false, target: 'x', dryRun: false, closed: true, wake: true });
+  assert.deepEqual(validateDormantRequest({ target: 'x', wake: true }), { all: false, target: 'x', dryRun: false, closed: false }, 'only with closed');
+  const { calls, run } = fakeRun('laptop');
+  const d = createDormant({ cli: createFleetCli({ run }) });
+  await d.restore({ target: 'fleet-test-c', closed: true, wake: true, dryRun: true });
+  assert.deepEqual(calls, [['--local', 'restore', '--json', '--dry-run', '--closed', '--wake', '--', 'fleet-test-c']]);
+  const e = dormantHttpError(Object.assign(new Error('closed by you: a connection does not bring it back'), { exitCode: 4 }));
+  assert.equal(e.status, 409);
+  assert.equal(e.body.closedByYou, true);
+});
+
 test('recently closed: closed: true → --closed on restore / forget; never with all on a restore', async (t) => {
   assert.deepEqual(validateDormantRequest({ target: 'x', closed: true }), { all: false, target: 'x', dryRun: false, closed: true });
   assert.deepEqual(validateDormantRequest({ all: true, closed: true }), { all: true, target: null, dryRun: false, closed: true });

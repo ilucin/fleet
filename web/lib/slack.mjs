@@ -1450,6 +1450,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
             overloaded = err;
             break;
           }
+          if (err?.closedByYou) return closedByOwner(l);
           // 404: not in that list; the next, then a new session.
           if (err?.status !== 404 && err?.exitCode !== 3) log(`[slack] ${l.id}: restore failed: ${err?.message ?? err}`);
         }
@@ -1466,6 +1467,25 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       return;
     }
     await takeOver(l);
+  }
+
+  /**
+   * Its owner closed the session (Close in the app, `fleet kill`): it is done, so a message does
+   * not bring it back, nor does a new session take over. The thread is told once; the link ends.
+   */
+  async function closedByOwner(l) {
+    const thread = noticeThread(l);
+    try {
+      await call('chat.postMessage', {
+        channel: l.channel,
+        ...(thread ? { thread_ts: thread } : {}),
+        text: `:wave: _${short(l.sessionName || 'This session')} was closed by its owner and no longer answers here._`,
+        unfurl_links: false,
+      });
+    } catch (err) {
+      log(`[slack] ${l.id}: closed notice not posted: ${err.message}`);
+    }
+    await end(l, 'closed-by-owner');
   }
 
   /** The session cannot come back: a new one on the same host takes the link over, the thread so far first. */

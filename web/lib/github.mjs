@@ -814,6 +814,8 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
         } catch (err) {
           // Under heavy load: not a failure — it waits, and is tried again until the host recovers.
           if (err?.overloaded) return holdWake(l, err);
+          // Its owner closed it: done — no resume and no new session taking over.
+          if (err?.closedByYou) return end(l, 'closed-by-owner');
           // 404: not in that list; try the next, then a new session.
           if (err?.status !== 404 && err?.exitCode !== 3) log(`[github] ${l.id}: resume failed: ${err?.message ?? err}`);
         }

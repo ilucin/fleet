@@ -138,6 +138,11 @@ requires:
   - Several hits naming different entries exit 2 with `"<q>" matches <n> dormant sessions: <a>, <b> — be more specific` (`recently closed` with `--closed`).
   - No hit exits 3 with `no dormant session matches "<q>"` (`no recently closed session matches "<q>"`).
 
+> spec: §recov.restore-wake
+- `fleet restore --closed --wake <target>` (hidden, for a Slack, Veranda, GitHub or Productive connection waking its :Session:) refuses a :ClosedEntry: whose :CloseReason: is `closed`, before anything opens.
+  - It exits 4 with `closed by you: a connection does not bring it back (restore it without --wake)`.
+  - Every other :CloseReason: restores as without `--wake`; without `--closed`, `--wake` changes nothing.
+
 > spec: §recov.restore-tmux
 - Restoring a :TmuxSnap: recreates the :TmuxSession: under its recorded name, or `<name>-restored` (then `-restored-2`, …) when a live :TmuxSession: has that name.
   - Windows are recreated in order, each named as recorded unless tmux had named it itself.
@@ -258,7 +263,8 @@ requires:
   - A restore with `all` and `closed`: 400 `recently closed sessions are resumed one at a time (no all)`; a forget allows it.
 
 > spec: §recov.dormant-restore-route
-- `POST …/dormant/restore` runs `fleet --local restore [--dry-run] [--closed] (-- <target> | --all) --json` and answers its report `{ host, restored, failed }`.
+- `POST …/dormant/restore` runs `fleet --local restore [--dry-run] [--closed [--wake]] (-- <target> | --all) --json` and answers its report `{ host, restored, failed }`.
+  - `wake: true` with `closed: true` adds `--wake`; without `closed` it is ignored.
   - On a `spawn: false` :Host: it answers 403 `{ error, noSpawn: true }`, except for a dry run.
   - Nothing restored and something failed: 502 `{ error: <the first failure>, host, restored: [], failed }`.
   - A partial `--all` is 200 with `failed` filled.
@@ -280,6 +286,7 @@ requires:
 - The dormant routes map the :FleetCli:'s outcome to HTTP statuses.
   - Exit 2: 409 `{ error, candidates }`, the candidates parsed from the message's list.
   - Exit 3: 404.
+  - Exit 4: 409 `{ error, closedByYou: true }`.
   - A timeout: 504 `fleet restore timed out: <message>`.
   - A :FleetCli: without `restore` or `restore --closed`: 501 ``this host's fleet CLI has no `restore` command (or no `restore --closed`) — update fleet there``.
   - Exit 1 with a printed report: the report is passed on; any other failure: 502 `fleet restore failed: <message>`.

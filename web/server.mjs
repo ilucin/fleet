@@ -288,16 +288,22 @@ async function closeLinked(sessionId, host, note = null) {
   if (r.status !== 200) throw new Error(r.body?.error ?? `HTTP ${r.status} from ${host || config.self}`);
   return r.body;
 }
-/** A restore the host refused because it is under heavy load: `overloaded`, so a bridge waits instead of giving up. */
+/**
+ * A restore the host refused because it is under heavy load: `overloaded`, so a bridge waits
+ * instead of giving up. One the owner closed (exit 4 / 409 `closedByYou`): `closedByYou`, so the
+ * bridge ends the connection instead of bringing it back or starting a new session.
+ */
 const restoreFailure = (err) => {
   if (err && (err.overloaded || String(err.message ?? '').includes(BUSY_MARK))) err.overloaded = true;
+  if (err && err.exitCode === 4) err.closedByYou = true;
   return err;
 };
-// `args` as for `fleet restore`: [id] or ['--closed', id].
+// `args` as for `fleet restore`: [id] or ['--closed', id]. Always a connection waking its session
+// (`--wake`): a session the owner closed stays closed.
 async function restoreLinked(args, host) {
   if (!host || host === config.self) {
     try {
-      return await cli.restore(args);
+      return await cli.restore(args[0] === '--closed' ? ['--closed', '--wake', ...args.slice(1)] : args);
     } catch (err) {
       throw restoreFailure(err);
     }
@@ -308,13 +314,14 @@ async function restoreLinked(args, host) {
   const r = await proxyToPeer(peerUrl, {
     method: 'POST',
     pathname: `/api/hosts/${encodeURIComponent(host)}/dormant/restore`,
-    body: JSON.stringify({ target: String(closed ? args[1] : args[0]), closed }),
+    body: JSON.stringify({ target: String(closed ? args[1] : args[0]), closed, ...(closed ? { wake: true } : {}) }),
     timeoutMs: 90000,
   });
   if (r.status !== 200) {
     const err = new Error(r.body?.error ?? `HTTP ${r.status} from ${host}`);
     err.status = r.status;
     if (r.body?.overloaded === true) err.overloaded = true;
+    if (r.body?.closedByYou === true) err.closedByYou = true;
     throw restoreFailure(err);
   }
   return r.body;

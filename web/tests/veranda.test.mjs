@@ -579,6 +579,34 @@ test('asleep: a gone session keeps its room; a guest message wakes it (restore, 
   assert.equal((await bridge.list()).ended[0].endReason, 'session-gone');
 });
 
+test('asleep: a session its owner closed is not woken by a guest: the link ends and the room closes', async (t) => {
+  const fx = await fixture(t);
+  const restores = [];
+  const bridge = createVerandaBridge({
+    ...fx.opts,
+    file: path.join(fx.dir, 'closed-by-owner.json'),
+    restore: async (args) => {
+      restores.push(args);
+      if (args[0] === '--closed') throw Object.assign(new Error('closed by you'), { status: 409, closedByYou: true });
+      throw Object.assign(new Error('no match'), { status: 404 });
+    },
+  });
+  t.after(() => bridge.stop());
+  await bridge.link({ pane: '%5', room: 'demo' });
+  await bridge.tick();
+  fx.sessions.splice(0, 1);
+  fx.advance(10000);
+  await bridge.tick();
+  fx.veranda.guest('demo', 'anyone there?');
+  fx.advance(10000);
+  await bridge.tick();
+  assert.deepEqual(restores, [[SID], ['--closed', SID]]);
+  const v = await bridge.list();
+  assert.equal(v.links.length, 0);
+  assert.equal(v.ended[0].endReason, 'closed-by-owner');
+  assert.notEqual(fx.veranda.rooms.get('demo').status, 'open');
+});
+
 test('keep: an idle session sleeps after its keep (default from defaultKeep), never while guest text waits', async (t) => {
   const fx = await fixture(t);
   const slept = [];

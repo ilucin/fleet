@@ -304,7 +304,7 @@ export function guestPrompt(l, messages) {
 
 /** The note typed into a session whose link ended (when it is idle). */
 export function endedPrompt(l, reason) {
-  const why = { expired: 'its time ran out', unlinked: 'the owner disconnected it', 'room-closed': 'the room was closed in Veranda' }[reason] ?? reason;
+  const why = { expired: 'its time ran out', unlinked: 'the owner disconnected it', 'room-closed': 'the room was closed in Veranda', 'closed-by-owner': 'the owner closed this session' }[reason] ?? reason;
   return `[veranda ${l.room}] The connection to the Veranda room has ended (${why}). Do not run \`fleet veranda reply\` for it any more; the guests can no longer reach you.`;
 }
 
@@ -1257,6 +1257,8 @@ export function createVerandaBridge({ settings = {}, self = null, client, listSe
           w.why = err.message;
           return;
         }
+        // Its owner closed it: done, a guest message does not bring it back (the room closes).
+        if (err?.closedByYou) return end(l, 'closed-by-owner');
         if (err?.status !== 404 && err?.exitCode !== 3) log(`[veranda] ${l.id}: restore failed: ${err?.message ?? err}`);
       }
     }

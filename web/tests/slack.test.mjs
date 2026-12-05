@@ -1283,6 +1283,41 @@ test('asleep: a message for a link whose session is gone waits out heavy load (s
   assert.equal(after.id, link.id);
 });
 
+test('asleep: a session its owner closed is not brought back nor taken over: the thread is told, the link ends', async (t) => {
+  const restores = [];
+  const spawns = [];
+  let fx = null;
+  fx = fixture(t, {
+    restore: async (args) => {
+      restores.push(args);
+      if (args[0] === '--closed') throw Object.assign(new Error('closed by you'), { status: 409, closedByYou: true });
+      throw notDormant();
+    },
+    spawn: async (host, body) => {
+      spawns.push({ host, body });
+      return { name: 'fleet-x', tmuxSession: 'fleet-x' };
+    },
+  });
+  await fx.bridge.link({ session: SID, url: URL_, minutes: '1d', host: 'h' });
+  await fx.bridge.tick();
+  fx.advance(10_000);
+  fx.sessions.shift(); // closed in the app
+  await fx.bridge.handleEvent(msg(1, '<@UBOT> still there?'));
+  await settle();
+  await fx.bridge.tick();
+  assert.deepEqual(restores, [[SID], ['--closed', SID]]);
+  const told = fx.slack.calls.filter((c) => c.method === 'chat.postMessage' && /closed by its owner/.test(c.params.text));
+  assert.equal(told.length, 1);
+  assert.equal(told[0].params.thread_ts, THREAD);
+  const v = await fx.bridge.list();
+  assert.equal(v.links.length, 0);
+  assert.equal(v.ended[0].endReason, 'closed-by-owner');
+  fx.advance(120_000);
+  await fx.bridge.tick();
+  assert.equal(spawns.length, 0, 'no new session takes over');
+  assert.equal(restores.length, 2);
+});
+
 test('asleep: a session that cannot be restored is taken over by a new one in its directory, which catches up first', async (t) => {
   const restores = [];
   const spawns = [];

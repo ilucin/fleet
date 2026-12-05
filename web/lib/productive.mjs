@@ -816,6 +816,8 @@ export function createProductiveBridge({ settings = {}, self = null, api, listSe
         } catch (err) {
           // Under heavy load: not a failure — it waits, and is tried again until the host recovers.
           if (err?.overloaded) return holdWake(l, err);
+          // Its owner closed it: done — no resume and no new session taking over.
+          if (err?.closedByYou) return end(l, 'closed-by-owner');
           if (err?.status !== 404 && err?.exitCode !== 3) log(`[productive] ${l.id}: resume failed: ${err?.message ?? err}`);
         }
       }
