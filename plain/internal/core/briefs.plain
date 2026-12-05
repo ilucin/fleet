@@ -1,0 +1,416 @@
+---
+description: "Session briefs: the brief file and its merge rules, model-free extraction from the transcript, background generation (`web.briefs.*`) and the titles it writes, the continue prompt, `fleet brief`, the brief routes and the brief in the web UI."
+key: brief
+import:
+  - internal/fleet
+requires:
+  - internal/core/discovery
+exported_concepts:
+  - ":Brief:"
+  - ":BriefResource:"
+  - ":GitLine:"
+  - ":BriefModelCall:"
+---
+
+***definitions***
+
+- :BriefsDir: is the directory that holds the brief files of a :Host:: `$FLEET_BRIEFS_DIR`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/briefs`.
+
+- :Brief: is a small markdown file per :Session:, `<BriefsDir>/<session id>.md` on the :Host: the :Session: runs on: what it is doing, what it produced and its todos, enough to start a new :Session: that continues the work. It outlives its :Session:.
+  - Frontmatter keys: `session`, `host`, `cwd`, `updated`, `generatedThrough`, `generatedAt`, `editedAt`, `todos`, `dismissed`, `git`, `dirs`.
+  - Body sections: `## Summary`, `## Resources`, `## Todos`.
+
+- :BriefResource: is one bullet of a :Brief:'s Resources, `- <Kind>: <value>`, where the value is a markdown link `[label](url)` or a code span `` `path` ``.
+  - Kinds: `Origin` (where the work came from), `PR`, `Issue`, `Artifact`, `Spec`, `File`, `Git`, `Link`, and the legacy `Branch` and `Worktree`.
+  - A bullet with no known kind is a hand-written line.
+
+- :ResourceKey: is the identity of a :BriefResource: for de-duplication and `dismissed`.
+
+- :GitLine: is the one :BriefResource: of kind `Git` that says where the :Session:'s checkout is: ``Git: `<branch>` · worktree `<root>` `` for a linked worktree, `` · repo `<root>` `` for the main checkout.
+
+- :HumanEdit: is a change of a :Brief: by a person: the :WebUi:'s save, `fleet brief --set` and `fleet brief --edit`.
+
+- :BriefExtraction: is what the :WebServer: reads from a :Session:'s :Transcript: without a model: its :BriefResource: items, its todo list and the directories it worked in.
+
+- :BriefModelCall: is one `claude -p` call of the :WebServer: that writes a :Brief:'s Summary, and its Todos when the :Session: keeps no todo list.
+
+- :BriefSettings: are the :Config: keys under `web.briefs` that turn background generation on and budget its :BriefModelCall: items.
+
+- :ContinuePrompt: is the first prompt of a new :Session: that picks up a :Brief:'s work: where it ran, the Summary, the Origin and PR links, the linked worktree, then a separator line under which the task goes.
+
+- :BriefView: is the JSON of one :Brief: that the brief routes and `fleet brief --json` answer with.
+
+***functional specs***
+
+> spec: §brief.storage
+- A :Brief: is read and written in the :BriefsDir: of the :Host: its :Session: runs on, by the :WebServer: and by the :FleetCli: alike.
+  - The directory is created with mode `0700`; files are written with mode `0600`.
+  - Every write goes to a temporary file in the same directory that is then renamed into place.
+  - A relative `$FLEET_BRIEFS_DIR` is resolved against the current directory; `~` is expanded.
+  - A session id that does not match `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$` names no :Brief: and fails with `not a session id: <id>`.
+
+> spec: §brief.frontmatter
+- A :Brief:'s frontmatter is `key: value` lines between two `---` lines at the top of the file.
+  - Numbers are bare; arrays and objects are one-line JSON.
+  - A string that would read back as a number, `null`, `~`, JSON, or that holds ` #`, is written as a JSON string.
+  - A key whose value is null, empty or an empty array is not written.
+  - Keys are written in the order `session`, `host`, `cwd`, `updated`, `generatedThrough`, `generatedAt`, `editedAt`, `todos`, `dismissed`, `git`, then unknown keys as found.
+  - Unknown keys are kept on every write.
+
+> spec: §brief.frontmatter-keys
+- The frontmatter keys of a :Brief: mean the following.
+  - `session`: the session id; `host`, `cwd`: where the :Session: runs (informational).
+  - `updated`: the last write of any kind (ISO 8601); every write stamps it and `session`.
+  - `generatedThrough`: the byte offset into the :Transcript: up to which the Summary has read, always at a line boundary.
+  - `generatedAt`: the start of the last :BriefModelCall:; `editedAt`: the last :HumanEdit:, absent until one.
+  - `todos`: a 12-hex hash of the todo list last copied into Todos.
+  - `dismissed`: the :ResourceKey: items a person deleted, at most 200, the most recent kept.
+  - `git`: the :GitLine: last written by the :WebServer:.
+  - `dirs`: up to 30 absolute directories the :Session: worked in, oldest first.
+
+> spec: §brief.body
+- A :Brief:'s body is written as `## Summary`, `## Resources` and `## Todos`, in that order, each followed by its text.
+  - Text before the first heading is written before `## Summary`.
+  - Any other `## ` section is kept and written after `## Todos`, in the order found.
+
+> spec: §brief.parse
+- Reading a :Brief: accepts what a person may have written.
+  - Headings match case-insensitively, in any order; a missing section is empty.
+  - A `## Plan` section is read as `## Todos` and written back as `## Todos`.
+  - Bullets may start with `-`, `*` or `+`.
+  - A todo is a `[ ]` or `[x]` (also `[X]`) bullet; other lines in Todos are kept as text.
+  - A file without frontmatter has no keys.
+
+  ***acceptance tests***
+  - A file with body `## plan\n* [X] reproduce\n## Summary\nFixing login.` is written back with `## Summary` `Fixing login.`, an empty `## Resources`, and `## Todos` holding `* [X] reproduce`, with one done todo `reproduce`.
+
+> spec: §brief.resource-key
+- The :ResourceKey: of a :BriefResource: is one of the following.
+  - A :GitLine:: `git`.
+  - A link: its URL with any `#` fragment and trailing `/` dropped.
+  - A legacy `Branch` or `Worktree` path: `branch:<path>` or `worktree:<path>`.
+  - Another path: the path.
+  - A hand-written line: its text, trimmed and lowercased.
+
+> spec: §brief.url-kinds
+- A URL found in a transcript or a bullet without a kind is classified as follows.
+  - `github.com/<owner>/<repo>/pull/<n>`: `PR`, label `<owner>/<repo>#<n>`, the URL cut after the number.
+  - `github.com/<owner>/<repo>/issues/<n>`: `Issue`, labelled and cut the same way.
+  - `claude.ai/artifact/<id>`, `claude.ai/artifacts/<id>` or `claude.ai/code/artifact/<id>`: `Artifact`, label `artifact <first 8 of id>`, query and fragment dropped.
+  - Any other: `Link`, label host plus path (no path for `/`), cut to 77 characters plus `…` past 80.
+  - Trailing `.,;:!?'"` and unbalanced closing parentheses are stripped first.
+
+> spec: §brief.paths
+- A file :BriefResource: path is shown relative to the :Session:'s cwd when inside it, else as `~/…` under the home directory, else absolute.
+  - A file that no longer exists is not added.
+
+> spec: §brief.git-line
+- The :WebServer: keeps one :GitLine: in Resources, from one `git rev-parse` in the cwd with a 2 s limit, cached for 60 s.
+  - `<branch>` is the branch, or the word `detached`; `<root>` is the checkout root as `~/…` or absolute.
+  - A :GitLine: in exactly the written form is the automatic one and is replaced in place when the branch or root changes.
+  - With no `Git` bullet at all, one is inserted at the top of Resources, unless `git` is in `dismissed`.
+  - A `Git` bullet in any other form is a person's and is left alone; none is added.
+  - Outside git no :GitLine: is written.
+
+> spec: §brief.git-migration
+- While a :Brief: has no `git` key, the bullets exactly `` - Branch: `<name>` `` or `` - Worktree: `<path>` `` are dropped on the next write, and the :GitLine: takes the place of the first one.
+  - Other `Branch` or `Worktree` bullets stay.
+
+> spec: §brief.merge-resources
+- New :BriefResource: items from :BriefExtraction: are merged into Resources without dropping any existing line.
+  - Every existing line stays as it is, hand-written ones included.
+  - A new item is appended, oldest first, unless its :ResourceKey: is already there or is in `dismissed`.
+  - No item is appended once Resources holds 80 bullets.
+  - An `Origin` item whose link is already an automatic `Link:` or `Issue:` bullet turns that bullet into `Origin:`.
+
+  ***acceptance tests***
+  - Resources holds `- PR: [o/r#12](https://github.com/o/r/pull/12)` and `- my notes`; `dismissed` holds `https://x.dev/a`.
+    - Extraction finds that PR, `https://x.dev/a` and file `src/login.ts`.
+    - Resources becomes the two lines plus `` - File: `src/login.ts` ``.
+
+> spec: §brief.todos-from-session
+- When the :Session: keeps a todo list, the Todos section is that list, rewritten only when the list's hash differs from `todos`.
+  - A finished todo is `- [x] <text>`; an open one `- [ ] <text>`; one in progress `- [ ] <text> (in progress)`.
+  - A :HumanEdit: of the Todos stands until the :Session:'s todo list changes.
+
+> spec: §brief.human-edit
+- A :HumanEdit: saves the submitted markdown as the :Brief:'s body; the stored frontmatter keys win over the submitted ones.
+  - Keys the submission adds that the stored file lacks are kept.
+  - The :ResourceKey: of each Resources bullet the edit removed is added to `dismissed`.
+  - `editedAt` and `updated` are stamped with now; `cwd` is set from the live :Session:; `host` defaults to :ThisHost:.
+  - A submission over 60000 characters is refused, and nothing is written.
+
+  ***acceptance tests***
+  - A :Brief: lists `- File: \`a.ts\`` and `- File: \`b.ts\``. A person saves it without the `b.ts` line. `dismissed` gains `b.ts`, and extraction never adds `b.ts` again.
+
+> spec: §brief.extract-files
+- :BriefExtraction: adds a `File` item for each file the :Session: wrote, and a `Spec` item when the path ends in `SPEC.md` or `FINAL.md` or has a `/spec/` or `/specs/` segment.
+  - Written files: the targets of `Edit`, `Write`, `MultiEdit` and `NotebookEdit`, and files a `Bash` command writes by a redirect or `tee`.
+  - Files under `/tmp`, `/private/tmp`, `/var/folders` or `/private/var/folders` are skipped.
+
+> spec: §brief.extract-links
+- :BriefExtraction: adds links as follows.
+  - The URLs printed by a `gh pr create` or `gh issue create` command: `PR` and `Issue`.
+  - The artifact an `Artifact` publish made or updated, labelled with its title: `Artifact`.
+  - Links in the assistant's text: any kind.
+  - Links in the :User:'s prompts: `PR`, `Issue` and `Artifact` only.
+  - Read-only tool output never adds a link.
+
+> spec: §brief.extract-origin
+- The `Origin` items are the `Issue` and other links of the :Session:'s first prompt, plus the `Origin:` list of a :ContinuePrompt: that prompt carries.
+  - A link that became an `Origin` stays one.
+  - When the first read of a :Transcript: starts past its beginning, no `Origin` is taken.
+
+> spec: §brief.extract-handed-brief
+- In a prompt that holds a :ContinuePrompt:, the part from `Continue the work of … Its brief:` to the `---` line is another session's brief.
+  - Only its `PR` links and its `Origin:` list are taken from that part.
+  - The text below the `---` line counts as the :User:'s own prompt.
+  - Without a `---` line, the rest of the prompt is the handed brief.
+
+> spec: §brief.extract-junk
+- :BriefExtraction: drops links that cannot be a resource.
+  - A host that is an IP literal, has no dot, or ends in `.local`, `.localhost`, `.internal` or `.ts.net`.
+  - `example.com`, `example.org`, `example.net`, `w3.org`, `schema.org` and `json-schema.org`.
+  - A URL holding `{`, `}`, `<`, `>`, `$` or `…`, or longer than 500 characters.
+
+> spec: §brief.extract-limits
+- :BriefExtraction: keeps the most recent items per kind: `Origin` 10, `PR` 20, `Issue` 20, `Artifact` 20, `Spec` 10, `File` 30, `Link` 15.
+  - It reads a :Transcript: incrementally; the first read scans at most its last 16 MiB.
+  - Subagent (sidechain) entries are ignored.
+
+> spec: §brief.extract-todos
+- The :Session:'s todo list is its latest `TodoWrite` list, else the task list its `TaskCreate` and `TaskUpdate` calls built.
+  - A `TaskUpdate` with status `deleted` removes the task; a `TodoWrite` replaces any task list.
+  - A :Session: that never used either has no todo list.
+
+> spec: §brief.settings
+- :BriefSettings: and their defaults.
+  - `enabled`: `false`; `true` starts the background pass.
+  - `model`: `haiku`, a model id.
+  - `idleMs`: `60000`; `minIntervalMs`: `900000`; `maxCallsPerHour`: `12`.
+  - `minNewTurns`: `2`; `minNewChars`: `2000`.
+  - `maxDeltaChars`: `12000`, at least 500; `maxBriefChars`: `3000`, at least 200.
+  - A bad value stops the :WebServer: with `config.web.briefs.<key> must be a number >= <min>: <value>`.
+  - `$FLEET_WEB_BRIEFS` overrides `enabled`: `0`, `false`, `off` or `no` (any case) is off; any other non-empty value is on.
+
+> spec: §brief.background-pass
+- With `web.briefs.enabled`, the :WebServer: checks this :Host:'s live :Session: items every 30 s.
+  - A :Session: whose status is not `idle` or `waiting` is skipped.
+  - A :Session: idle for less than `idleMs` since its registry `updated_at` is skipped.
+  - For the rest, :BriefExtraction: runs when the :Transcript: grew, and the :Brief: is saved when it changed.
+  - Then one :BriefModelCall: is made when every gate of §brief.gates passes.
+  - A :Session: that is gone is forgotten.
+  - Without `web.briefs.enabled`, no background pass and no automatic :BriefModelCall: run.
+
+> spec: §brief.gates
+- An automatic :BriefModelCall: for a :Session: needs all of the following.
+  - At least `minIntervalMs` since that :Session:'s last call.
+  - The :Transcript: grew past `generatedThrough`.
+  - At least `minNewTurns` new user prompts, or at least `minNewChars` characters of new conversation.
+  - No other :BriefModelCall: running on this :Host:, and none queued.
+  - Fewer than `maxCallsPerHour` calls in the last hour.
+  - A call held back by the interval, a running call or the hourly cap runs once the gate opens, without more growth.
+
+  ***acceptance tests***
+  - A :Session: idle for 2 minutes has 3 new prompts and its last call was 20 minutes ago; no other call runs and 4 ran this hour. One call is made.
+  - The same :Session: with a last call 5 minutes ago makes no call; 10 minutes later the next pass makes it.
+
+> spec: §brief.model-call
+- A :BriefModelCall: runs `claude -p --model <model> --no-session-persistence --strict-mcp-config --disallowed-tools Bash,Edit,Write,Read,WebFetch,WebSearch,Task`.
+  - The prompt goes on stdin; the process runs in the system temp directory with a 120 s limit.
+  - A `claude` that rejects `--no-session-persistence` is called again without it, and from then on.
+  - A timeout fails with ``` `claude` did not answer within 120s ```.
+
+> spec: §brief.model-input
+- The prompt of a :BriefModelCall: holds where the :Session: runs, its current brief and the conversation since `generatedThrough`, and asks for an update, not a rewrite.
+  - Where: `host <host>`, `directory <cwd>`, `git branch <branch>`, as known.
+  - The current brief: Summary and Todos, capped at `maxBriefChars` with ` […]`; Todos are left out when the :Session: keeps a todo list.
+  - A :Brief: with `editedAt` adds that the hand-written content is authoritative.
+  - It asks for `## Summary` (at most 2 sentences, under 50 words), `## Todos` (3 to 8 todos) unless the :Session: keeps a todo list, and `## Title`.
+  - The `## Title` request names the :Session:'s current title in the :NameCache: and asks to repeat it unless the focus of the work changed.
+
+> spec: §brief.delta
+- The conversation fed to a :BriefModelCall: is the :User:'s prompts and the assistant's turn-ending replies since `generatedThrough`.
+  - Each is `[user] <text>` clipped to 1200 characters, or `[assistant] <text>` clipped to 1600, the middle replaced by ` […] `.
+  - The newest are kept until `maxDeltaChars`; the rest become one line `[… <n> earlier message(s) omitted]`.
+  - At most the last 8 MiB of the growth is read.
+  - A :Transcript: smaller than `generatedThrough` is read from its start.
+  - The new `generatedThrough` is the end of the last complete line read.
+
+> spec: §brief.model-answer
+- A model answer is used only when it holds a `## Summary` heading and a usable Summary; otherwise the :Brief: is kept as it was.
+  - A ``` fence around the whole answer is removed first.
+  - The Summary is non-empty, at most 1200 characters, with no line starting with `#` or equal to `---`.
+  - `## Todos` (or `## Plan`) is optional: its checkbox items with text of at most 300 characters, at most 20.
+  - `## Title` is optional; it is sanitized as a model title for the :NameCache: is (discovery module), and an unusable title still lets the brief count.
+
+> spec: §brief.model-apply
+- A usable answer replaces the Summary, sets `generatedThrough`, and sets `generatedAt` to the call's start.
+  - Its Todos replace the section only when the :Session: keeps no todo list and the answer has at least one todo.
+  - When `editedAt` is at or after the call's start, the answer is discarded and the :Brief: is not changed.
+  - A failed call or an unusable answer still counts against the interval and the hourly cap.
+
+  ***acceptance tests***
+  - A call starts. A person saves the :Brief: 20 s later. The answer arrives 30 s after the start and is discarded; the Summary the person wrote stays.
+
+> spec: §brief.title
+- A usable `## Title` answer is written to the :NameCache: under the session id, with `source` `brief`, an empty `input_hash` and `generated_at` now.
+  - It is written on every usable answer, also when unchanged.
+  - The write keeps the file's other entries and drops those older than 30 days.
+  - It goes through a temporary file and a rename.
+
+> spec: §brief.regenerate
+- A manual regenerate makes one :BriefModelCall: for a live :Session: without the idle, interval and new-content gates.
+  - It waits for a running call to end, and counts against `maxCallsPerHour`.
+  - With nothing new since `generatedThrough`, the call is fed the recent conversation from the start of the :Transcript:.
+  - When calls in the last hour plus queued ones reach `maxCallsPerHour`, it is refused with `brief model calls are capped at <n>/hour — try again later`.
+  - The refusal carries `retryAfterMs`: when the oldest call of the last hour turns one hour old.
+  - A :Session: whose call is already running or queued gets `started: false` and no second call.
+
+> spec: §brief.extract-on-get
+- Reading the :Brief: of a live :Session: through the :HttpApi: runs :BriefExtraction: first and saves the :Brief: when it changed; no model is called.
+
+> spec: §brief.continue-prompt
+- The :ContinuePrompt: of a :Brief: is these parts, separated by blank lines.
+  - `Continue the work of session <id> on <host> in <cwd>. Its brief:`; a missing part is left out, and without an id it says `a previous session`.
+  - The Summary, when there is one.
+  - `Origin:` and one `- <link>` line per `Origin` item, when there are any.
+  - `PRs:` and one `- <link>` line per `PR` item, when there are any.
+  - ``Worktree: `<root>` (branch `<branch>`)`` for a :GitLine: of a linked worktree, or the path of a legacy `Worktree` item.
+  - The separator line `---`.
+  - Files, artifacts, links and todos are never included.
+  - `<host>` is the :Brief:'s `host`, else :ThisHost:; `<cwd>` is the live :Session:'s cwd, else the :Brief:'s `cwd`.
+  - A `<link>` is `[label](url)`, the bare URL when the label is the URL, else the item's label or text.
+
+  ***acceptance tests***
+  - A :Brief: of session `1a2b` on `laptop` in `~/Code/project`, Summary `Fixing the login loop.`, one Origin `[Task 42](https://tasks.example.dev/42)`, PR `[o/r#12](https://github.com/o/r/pull/12)` and Git line ``Git: `fix-login` · worktree `~/Code/project-wt` ``:
+    - `Continue the work of session 1a2b on laptop in ~/Code/project. Its brief:\n\nFixing the login loop.\n\nOrigin:\n- [Task 42](https://tasks.example.dev/42)\n\nPRs:\n- [o/r#12](https://github.com/o/r/pull/12)\n\nWorktree: \`~/Code/project-wt\` (branch \`fix-login\`)\n\n---`
+
+> spec: §brief.continue-default-task
+- A :ContinuePrompt: sent with nothing below its separator gets the task `Pick up where it left off. Check the current state (git status, the PRs above) before changing anything, and tell me briefly what you found first.` after a blank line.
+  - `fleet spawn --from <target> [prompt]` sends the :ContinuePrompt:, a blank line, then the trimmed `prompt`, else that task.
+  - The New session form (spawn module) adds that task when the prompt holds `Continue the work of … Its brief:` and ends with the `---` line.
+  - `fleet spawn --from` on a :Session: with no :Brief: fails with `<label> has no brief yet — nothing to continue from (generate one: fleet brief <id> --regenerate)`.
+
+> spec: §brief.cli-target
+- `fleet brief <target>` resolves `<target>` like any session target; when no live :Session: matches, a full session id whose :Brief: exists names that gone :Session:.
+  - A live :Session: with no session id fails with `<label> has no session id yet`.
+  - With `-H <host>` every form runs on that :Host:; `--edit` and `--open` reach it themselves (§brief.cli-edit, §brief.cli-open).
+
+> spec: §brief.cli-show
+- `fleet brief <target>` prints the :Brief:'s body without frontmatter.
+  - With no :Brief: yet it prints the empty skeleton and, on stderr, `no brief yet for <label> — the web server writes one (or: fleet brief <id> --edit)`.
+  - `--prompt` prints only the :ContinuePrompt:.
+  - `--json` prints the :BriefView: of §brief.view, without `generating`, `enabled`, `worktrees` and the editor fields, plus `body` (the markdown without frontmatter) and `path` (the file).
+  - `--json` cannot be combined with `--prompt`.
+
+> spec: §brief.cli-set
+- `fleet brief <target> --set [--expect-updated <iso>] [--json]` saves the markdown on stdin as a :HumanEdit:.
+  - Empty stdin fails with `empty brief on stdin — nothing saved (pipe the markdown in)`.
+  - A stored `updated` other than `--expect-updated` (`""` = no :Brief: yet) fails with exit 3 and `the brief of <label> changed since it was opened (updated <iso or ->) — not saved`.
+  - It prints `saved the brief of <label>`, plus ` (<n> resource(s) dismissed — they won't be re-added)` when the edit removed resources.
+  - `--json` prints the :BriefView: instead; `-n` prints `dry-run: would write <path>:` on stderr and the file it would write, and writes nothing.
+
+> spec: §brief.cli-edit
+- `fleet brief <target> --edit` opens the body in `$VISUAL`, else `$EDITOR`, else `vi`, and saves a changed text as a :HumanEdit: with `--expect-updated` of the stored `updated`.
+  - An unchanged text prints `no changes` and saves nothing.
+  - A failed save keeps the edited temporary file and adds `your edit is kept in <path>` to the error.
+  - For a :Session: on another :Host:, the :Brief: is fetched with `fleet brief <target> --json` over ssh and written back with `fleet brief <id> --set --expect-updated <updated>` there.
+  - `-n` prints `dry-run: would open <editor> on the brief of <label> (<path>)`.
+
+> spec: §brief.cli-open
+- `fleet brief <target> --open` opens the :Session:'s git root, else its cwd, in the editor command of `web.editor` (`code`, or `cursor` for `cursor`).
+  - Here: `<bin> <path>`; on another :Host:: `<bin> --remote ssh-remote+<ssh destination> <path>`, the path being `gitRoot` or `absCwd` from `fleet brief <target> --json` there.
+  - No directory known fails with `<label>: no directory known for this session`.
+  - A command that cannot start fails with ``cannot run `<bin>` (<why>) — put the editor's command on PATH (VS Code: "Shell Command: Install 'code' command in PATH")``.
+  - Success prints `opened <label> in <bin>: <path>`; `-n` prints the command only.
+
+> spec: §brief.cli-regenerate
+- `fleet brief <target> --regenerate [--json]` POSTs `{}` to `/api/hosts/<self>/sessions/<id>/brief/regenerate` on this :Host:'s :WebServer: with `curl` (20 s limit), with the web auth token when `web.auth` has one.
+  - The server's address: `web.bind` when it names one address, else `hosts.<self>.web`, else `http://127.0.0.1:<web.port>`.
+  - A gone :Session: fails with `<id> is not a live session — a brief is regenerated from a live session's transcript`.
+  - 202 prints `regenerating the brief of <label> (in the background — read it with: fleet brief <id>)`, or `queued: another brief is being generated; <label> is next`, or `already generating the brief of <label>`.
+  - 429 fails with exit 3 and the server's error plus ` (retry in <m> min)`.
+  - No answer fails with `cannot reach the web server at <base> — briefs are generated by it (start it: fleet web serve; or set hosts.<self>.web)`.
+  - Any other status fails with `web server answered <status>: <error>`.
+  - `--json` prints the server's answer; `-n` prints the `curl` command only.
+
+> spec: §brief.view
+- A :BriefView: has these fields.
+  - `host`, `id`, `exists` (a file was there), `markdown` (the whole file).
+  - `parsed`: `summary`; `resources` as `{ kind, label, url, path, text, branch, linked }`; `todos` as `{ done, text }`; `plan`, a deprecated alias of `todos`.
+  - `branch` and `linked` are set on a `Git` item only.
+  - `updated`, `editedAt`, `generatedAt` (each `null` when unset), `generatedThrough` (`0` when unset), `continuePrompt`.
+  - `absCwd`: the :Session:'s directory, absolute; `gitRoot`: its checkout root, `null` outside git.
+  - `generating` (a call runs or is queued for it) and `enabled` (`web.briefs.enabled`).
+  - `worktrees`: the checkouts it works in, `[{ path, display, branch, linked, repo, editorUrl, codeUrl }]`.
+  - `editor`, `editorUrl`, `codeUrl`: the editor links of the serving :WebServer:, built by the :WebServer: that received the request.
+  - A `PR` resource with a URL also has `prState` (`draft`, `open`, `merged`, `closed` or `null`) and `prBranch` (its head branch or `null`).
+
+> spec: §brief.worktrees
+- `worktrees` lists the cwd's checkout first, then the checkouts of the directories in `dirs` and of the `File` and `Spec` resources, deduplicated by root.
+  - A directory's checkout is its nearest ancestor holding a `.git`.
+  - At most 20 checkouts beyond the cwd's are looked up.
+
+> spec: §brief.pr-state
+- `prState` and `prBranch` come from one `gh pr view <url> --json state,isDraft,headRefName` per PR on the answering :Host:, cached.
+  - An open or draft state is kept 3 minutes, a merged or closed one 6 hours, a failure 5 minutes.
+  - A read waits up to 3 s for missing states; the rest come with a later read.
+
+> spec: §brief.routes
+- `GET` and `PUT /api/hosts/:host/sessions/:id/brief`, and `POST /api/hosts/:host/sessions/:id/brief/regenerate`, act on that :Host:'s :Brief:, proxied to a :Peer:.
+  - `:id` is a live :Session: target; for `GET` and `PUT` also the exact session id of a gone :Session: whose :Brief: exists.
+  - An unknown :Session: answers 404 `unknown session: <id>`; one with no session id answers 409 `this session has no session id yet`.
+  - Another method answers 405 `method not allowed`.
+  - A :WebServer: without briefs answers 501 `session briefs are not available on this server`.
+
+> spec: §brief.route-get-put
+- `GET …/brief` answers 200 with the :BriefView:, or the empty skeleton with `exists: false`.
+  - `PUT …/brief` with `{ markdown }` saves a :HumanEdit: and answers 200 with the new :BriefView:.
+  - A `markdown` that is not a string answers 400 `markdown must be a string`.
+  - One over 60000 characters answers 413 `markdown too long (max 60000 chars)`.
+
+> spec: §brief.route-regenerate
+- `POST …/brief/regenerate` starts §brief.regenerate in the background and answers 202 `{ host, id, started, queued, generating }`.
+  - `started`: the call starts now; `queued`: it waits for another call.
+  - At the cap it answers 429 `{ error, retryAfterMs }`.
+  - A gone :Session: answers 404; a :Session: whose :Transcript: is not found answers 404 `transcript not found for this session`.
+
+> spec: §brief.health
+- `GET /api/health` carries `briefs: { enabled, model, callsLastHour, maxCallsPerHour, generating, lastRun }`.
+  - `generating`: the session id of the running call, or `null`.
+  - `lastRun`: `{ at, ms, id, reason, ok, error?, inputChars, outputChars?, title? }` of the last call, `reason` `idle` or `manual`, or `null`.
+
+> spec: §brief.ui-section
+- The :WebUi: session details show the Brief: a header with the update time, Regenerate and Edit, then its parts in this order.
+  - The header says `updated <age> ago`, plus ` · edited` after a :HumanEdit:, `not generated yet`, or `updating…` while a call runs.
+  - Summary, clamped to four lines with More and Less.
+  - Origin, then Pull requests, each PR with its `prState` as its icon and a Review button.
+  - Todos with a `<done>/<total>` progress bar, collapsed until opened; each checkbox toggles that todo.
+  - Worktrees, each with Review, Code (when `codeUrl` is set) and the editor app link (when `editorUrl` is set).
+  - Resources grouped by kind in the order Git, Branch, Worktree, Issues, Artifacts, Specs, References, Files, then hand-written lines as Notes.
+  - The `Git` group is left out when Worktrees are shown; Files are collapsed until opened.
+  - The open state of Todos and Files is remembered per browser.
+
+> spec: §brief.ui-empty
+- A :Brief: that does not exist and has nothing to show reads `No brief yet.` with a `Generate brief` button.
+  - With `enabled` false it adds that automatic updates are off on that :Host: (`web.briefs.enabled`) and that generating one by hand works.
+  - A :Brief: without a Summary shows `No summary yet.` and a `Generate summary` button.
+
+> spec: §brief.ui-poll
+- While the session details are open, the :WebUi: reads the :Brief: every 30 s, and every 2.5 s while `generating` is true.
+  - A read that started before a local save is ignored.
+  - When a regenerate ends, it shows `Brief updated` when `generatedAt` changed, else `Brief unchanged`.
+  - A 429 shows `Brief updates capped — try again in <m> min`.
+
+> spec: §brief.ui-edit
+- Edit in the :WebUi: Brief opens the body markdown, without frontmatter, in a text area; Save sends it as `PUT …/brief`.
+  - `⌘/Ctrl+Enter` saves and `Esc` cancels.
+  - A failed save keeps the text area open and shows `Could not save the brief`.
+  - Toggling a todo checkbox saves at once and rolls back with `Could not update the todos` when the save fails.
+
+> spec: §brief.ui-continue
+- `New session from here` in the session details opens the New session form (spawn module) on the same :Host: and cwd, its prompt the :ContinuePrompt: followed by a blank line for the task.
+
+  ***acceptance tests***
+  - The :User: opens `New session from here` on a :Session: whose :Brief: has a Summary and one PR. The form's prompt ends with `---` and an empty line. The :User: sends it as is, and the new :Session:'s first prompt ends with `---`, a blank line and the default task.
