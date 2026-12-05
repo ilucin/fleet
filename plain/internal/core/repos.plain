@@ -1,0 +1,149 @@
+---
+description: "Keeping the git checkouts under a few roots fresh: `fleet repos`, `fleet repos sync` (fetch, then fast-forward only), the `fleet.repos` launchd agent, the `repos` config, and Settings → Git repos with its routes."
+key: repos
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :ReposSettings: is :Config: `repos` of one :Host:: `{ roots, every, overrides, exclude }`, read leniently.
+  - `roots`: directories, default `["~/Code"]`.
+  - `every`: the sync interval, a span of at least `1m`, default `24h`.
+  - `overrides`: `{ "<repo key>": "<span>" }`, a repo's own interval.
+  - `exclude`: repo keys never synced.
+
+- :RepoKey: is how `overrides`, `exclude` and `fleet repos sync` name a repo: a key with a `/` is a path (`~` allowed, trailing `/` ignored) matching the repo's path; any other key matches its directory name.
+
+- :Repo: is a git checkout found under the roots: each directory directly under a root that has a `.git` (a directory or a file), names starting with `.` skipped; a root that has a `.git` itself is that one :Repo:, and its subdirectories are not looked at.
+  - Interval: the first matching `overrides` entry, else `every`.
+
+- :SyncOutcome: is what a sync did to one :Repo:: `updated`, `current`, `ahead`, `diverged`, `blocked`, `busy`, `noUpstream`, `noRemote` or `fetchFailed`.
+  - In text they read `updated`, `current`, `ahead`, `diverged`, `blocked`, `busy`, `no upstream`, `no remote`, `fetch failed`.
+  - `diverged` and `blocked` need attention.
+
+- :ReposState: is the file of past syncs: `$FLEET_REPOS_STATE`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/repos.json`, shaped `{ version: 1, repos: { "<absolute path>": { lastAttempt, lastFetch, outcome, detail, fails } } }`.
+  - `fails` counts fetches failed in a row.
+
+***functional specs***
+
+> spec: §repos.settings
+- The :FleetCli: reads :ReposSettings: leniently: a bad part is reported as `warning: <problem>` and falls back to its default.
+  - Problems: `repos.<key>: <value> is not a string`, `repos.<key> must be a list, not <value>`, `repos.overrides must be an object, not <value>`.
+  - A bad span reports `repos.every: <error>` or `repos.overrides.<key>: <error>`, with the errors of §tmux.span, `<value> is not a duration string`, or `intervals under 1m are not supported`.
+  - An empty `roots` list means `["~/Code"]`.
+
+> spec: §repos.discover
+- :Repo: items are listed in root order, then by path within a root; a :Repo: reached twice (two roots, or a symlink) is listed once, by its real path.
+  - A root that does not exist adds nothing.
+  - An excluded :Repo: is left out unless a command asks for all.
+
+> spec: §repos.status
+- `fleet repos [status] [--json] [--all]` lists each :Repo: from local git state and the :ReposState:, with no network.
+  - Text columns: `REPO`, `BRANCH` (`(detached)` without one), `STATE`, `SYNCED` (ago, or `never`), `EVERY` (`off` when excluded), `LAST` (the last :SyncOutcome:, with its detail when it needs attention or failed to fetch).
+  - `STATE` is `↓<behind> ↑<ahead> ✎<dirty>` (only the non-zero parts), `=` when none, plus ` <operation>!` while a rebase, merge, cherry-pick, revert or bisect is in progress.
+  - A name shared by two listed :Repo: items shows as its `~/…` path.
+  - With no :Repo: it prints `no git repos under <roots> — set roots with: fleet config set repos.roots '["~/Code"]'`.
+  - `--all` adds the excluded ones.
+
+> spec: §repos.status-json
+- `fleet repos --json` prints `[{ name, path, every, excluded, due, branch, upstream, ahead, behind, dirty, busy, lastAttempt, lastFetch, outcome, detail }]`.
+  - `path` with `~`; `every` in seconds; times in ms since the epoch; `busy` the operation in progress or `null`; `dirty` the count of changed and untracked paths.
+
+> spec: §repos.sync-fetch
+- `fleet repos sync [NAME…]` runs `git fetch --all --prune` in each selected :Repo:, 8 at a time, each with a 10-minute limit.
+  - Git runs with `GIT_TERMINAL_PROMPT=0` and, unless `GIT_SSH_COMMAND` is set, `ssh -o BatchMode=yes -o ConnectTimeout=15`.
+  - A :Repo: without a remote is `noRemote` and is not fetched.
+  - A failed or timed-out fetch is `fetchFailed`, its detail the first `error:` or `fatal:` line of git's output (else the first line), and nothing else happens.
+  - `NAME` is a :RepoKey:; one matching no :Repo: fails with exit 1 and `no repo named '<name>' under the configured roots`.
+
+> spec: §repos.sync-ff
+- After a fetch, the checked-out branch is fast-forwarded only when it is behind its upstream and has no local commits; nothing is ever stashed, reset, rebased or merged.
+  - An operation in progress: `busy`, detail `<operation> in progress`.
+  - A detached HEAD or a branch without upstream: `noUpstream`.
+  - Nothing new: `current`; only local commits: `ahead`.
+  - Both moved: `diverged`, detail `<a> local, <b> upstream`.
+  - Only behind: `git merge --ff-only @{u}`; success is `updated` with `pulled` the commits taken, a refusal is `blocked` with git's reason.
+
+  ***acceptance tests***
+  - `app` on `main` is 3 behind and clean: `updated`, `pulled: 3`. `api` on `feature` is 1 ahead and 2 behind: `diverged`, detail `1 local, 2 upstream`, and its branch is unchanged.
+
+> spec: §repos.sync-default-branch
+- A sync also fast-forwards the local copy of the remote's default branch (`origin/HEAD`) when it is not the checked-out branch and no worktree has it checked out.
+  - It moves only when the local branch exists and is an ancestor of the remote one, with `git update-ref -m "fleet repos: fast-forward"`.
+  - The result's `defaultBranch` is `{ branch, pulled }`, absent when nothing moved.
+
+  ***acceptance tests***
+  - `app` sits on `feature` and `origin/develop` is 5 ahead of local `develop`, checked out nowhere: the sync reports `defaultBranch: { branch: "develop", pulled: 5 }`.
+
+> spec: §repos.sync-output
+- `fleet repos sync` prints one line per :Repo: and a summary.
+  - A line: `<name>: <outcome>`, ` +<pulled>` when it pulled, ` (<branch>)` unless `current`, `, <default branch> +<n>`, ` — <detail>`.
+  - Summary: `<n> repos: <u> updated, <a> need attention, <f> failed`.
+  - `-q` prints no summary and only the lines whose outcome is not `current` or that moved a default branch, each prefixed with the local time as `%Y-%m-%d %H:%M`.
+  - `--json` prints `[{ name, path, branch, outcome, pulled, defaultBranch?, detail? }]`.
+  - With nothing to sync it prints `nothing to sync` (`[]` with `--json`, nothing with `-q`).
+
+> spec: §repos.sync-state
+- Each sync records every result in the :ReposState: with `lastAttempt` now.
+  - `fetchFailed` adds 1 to `fails`; any other outcome sets `fails` to 0 and `lastFetch` to now.
+  - `outcome` and `detail` are the latest result's.
+
+> spec: §repos.due
+- `fleet repos sync --due` syncs only :Repo: items whose interval is up.
+  - Never fetched: due. Otherwise due when `lastFetch` is at least the interval minus 2 minutes ago.
+  - An interval of a day or longer is also due once the local date has changed since `lastFetch`.
+  - After failed fetches, it is due again 10 minutes × 2^(fails − 1) (at most 2^8) after `lastAttempt`, never later than its interval, minus 2 minutes.
+
+  ***acceptance tests***
+  - A daily :Repo: fetched at 23:50 is due at the first tick after midnight. A :Repo: whose fetch failed twice is due again 20 minutes after the last attempt.
+
+> spec: §repos.lock
+- Only one `fleet repos sync` runs at a time, through an exclusive lock on the :ReposState: path with `.lock` in place of `.json`.
+  - A second one fails with exit 1 and ``another `fleet repos sync` is running``; with `-q` it exits 0 and prints nothing.
+
+> spec: §repos.notify
+- `fleet repos sync --notify` shows a macOS notification `fleet repos` listing `<name>: <outcome>` for each :Repo: that newly became `diverged` or `blocked`, or whose fetch failed for the 3rd time in a row.
+
+> spec: §repos.service
+- `fleet repos install-service [--uninstall] [--no-load] [--print]` installs the macOS launchd agent `fleet.repos`, which runs `fleet --local repos sync --due --notify --quiet` every 10 minutes and at login.
+  - The agent file is `~/Library/LaunchAgents/fleet.repos.plist`; it sets `FLEET_CONFIG` and a `PATH` holding `git` and `gh`, and logs to `~/Library/Logs/fleet.repos.log`.
+  - `--print` prints the file only; `--no-load` writes it without loading; `--uninstall` unloads and removes it.
+  - On success it prints `syncs due repos every 10m (and at login) — see them with: fleet repos`.
+  - Elsewhere it fails with ``install-service is macOS-only — elsewhere run `fleet repos sync --due --quiet` every 10m from cron or a systemd timer``.
+
+> spec: §repos.web-get
+- `GET /api/hosts/:host/repos` answers `{ host, settings, repos, error, service, limits }` for that :Host:, forwarding a :Peer:'s request.
+  - `settings`: the stored :ReposSettings: with defaults filled in; a value that is not a span with a unit (`m`, `h`, `d`) falls back to its default.
+  - `repos`: the rows of `fleet --local repos --json --all`; when that fails, `[]` and `error` holds the reason.
+  - `service`: `{ installed, supported, tickMinutes: 10 }`, `installed` whether `~/Library/LaunchAgents/fleet.repos.plist` exists, `supported` only on macOS.
+  - `limits`: `{ maxRoots: 20, maxEntries: 300, maxPath: 1024, maxNames: 300 }`.
+  - A :FleetCli: without `repos` answers 501 ``this host’s fleet CLI has no `repos` command — update it``; an unreadable or invalid :Config: answers 500.
+
+> spec: §repos.web-put
+- `PUT /api/hosts/:host/repos` with `{ roots, every, overrides, exclude }` validates the settings and stores them with `fleet --local config set repos`, keeping keys it does not know, then answers the GET shape with `saved: true`.
+  - `roots`: 1–20 entries, each `~`, `~/…` or absolute, at most 1024 characters, no control character; duplicates are dropped.
+  - `every` and each override value: `<1–5 digits><m|h|d>`, from 1 minute to 3650 days (`interval must look like 30m, 12h or 7d (at least 1m)`).
+  - `overrides` an object and `exclude` a list, each at most 300 entries; a key with a `/` is checked as a root path.
+  - Invalid: 400 `{ host, error, errors: [{ field, error }] }`, `error` the first one.
+  - Writes run one at a time.
+
+> spec: §repos.web-sync
+- `POST /api/hosts/:host/repos/sync` with `{ names? }` runs `fleet --local repos sync --json [-- <names>]` and answers `{ host, results }`.
+  - `names`: a list of at most 300 :RepoKey: strings, else 400 `names must be a list of repo names or ~/paths`.
+  - A sync already running answers 409 `a sync is already running on this host`; a timeout (15 minutes) 504; another failure 502.
+  - A :Peer: gets 16 minutes to answer.
+
+> spec: §repos.web-service
+- `POST /api/hosts/:host/repos/service` with `{ install }` runs `fleet --local repos install-service`, with `--uninstall` for `false`, and answers the GET shape.
+  - A non-boolean answers 400 `install must be true or false`; off macOS it answers 501 `the sync timer is macOS-only (launchd)`; a failure 502.
+  - The repos routes take `GET` and `PUT` on `…/repos` and `POST` on `…/repos/sync` and `…/repos/service`, else 405.
+
+> spec: §repos.settings-ui
+- Settings → Git repos in the :WebUi: edits one :Host:'s :ReposSettings: at a time, with a :Host: switch when there are several.
+  - Auto-sync is a switch that installs or removes the `fleet.repos` agent; it is disabled off macOS.
+  - Default interval offers `30m`, `1h`, `6h`, `24h`, `7d` (and the stored value when it is another).
+  - Directories edits the roots (at least one, at most 20); an empty one shows `Empty`, a relative one `Absolute or ~/…`.
+  - Each :Repo: row shows name, branch, position, last outcome, a Sync now button and an interval menu: Default, `Every <span>`, or `Off (excluded)`, written as an override or exclude keyed by name, or by path when two rows share a name.
+  - Save writes to the shown :Host:; Save to all hosts writes the same settings to each and reports `Repo settings saved` or which hosts failed.
+  - Sync all now syncs every :Repo: and shows `<n> updated`, plus `, <m> need(s) attention`, with the lines of the problems and updates.
