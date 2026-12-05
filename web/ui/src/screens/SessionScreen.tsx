@@ -49,6 +49,7 @@ import { useSessionTitle } from '@/hooks/useTitles'
 import { useMarkRead } from '@/hooks/useUnread'
 import { useSpeechPlayer } from '@/hooks/useSpeechPlayer'
 import { useVoice } from '@/hooks/useVoice'
+import { useVoiceQueues, voiceQueues } from '@/hooks/useVoiceQueue'
 import { useWakeLock } from '@/hooks/useWakeLock'
 import { CHAT_LIMITS, CHAT_POLL_MS, nextChatLimit } from '@/lib/chat'
 import { continueDraft } from '@/lib/brief'
@@ -61,9 +62,10 @@ import { prReviewHref, reviewHref } from '@/lib/review'
 import { codeHref } from '@/lib/code'
 import { stacksKnown } from '@/lib/stacks'
 import { isUndoBackspace } from '@/lib/shortcuts'
-import { conversation, replyToSpeak } from '@/lib/operator'
+import { conversation } from '@/lib/operator'
 import { storage } from '@/lib/storage'
 import { VOICE_BRIEF, tagVoice, voiceModeKey } from '@/lib/voiceMode'
+import { addReplies, clearQueue, finishItem, interruptItem, newTrack, startItem } from '@/lib/voiceQueue'
 import { STATUS_TEXT } from '@/lib/styles'
 import { clampDetailsWidth, DETAILS_DEFAULT_W, DETAILS_MAX_W, DETAILS_MIN_W, detailsWidth } from '@/lib/layout'
 import { cn } from '@/lib/utils'
@@ -402,7 +404,7 @@ export function SessionScreen({
 
   // --- voice mode (lib/voiceMode.ts) ----------------------------------------
   // On this device, per session: a big mic instead of the composer, every message tagged, each
-  // new final reply read aloud, the screen kept on.
+  // new final reply queued and read aloud in order (lib/voiceQueue.ts), the screen kept on.
   const vmKey = voiceModeKey(host, id)
   const [vmTick, setVmTick] = useState(0)
   // eslint-disable-next-line react-hooks/exhaustive-deps -- vmTick: re-read after a toggle
@@ -438,6 +440,9 @@ export function SessionScreen({
     if (on) storage.set(vmKey, '1')
     else storage.remove(vmKey)
     setVmTick((n) => n + 1)
+    // Either way the next voice mode starts afresh: what is there then is not read.
+    voiceQueues.setTrack(sessionKey, null)
+    since.current = undefined
     if (on) {
       speech.unlock()
       voiceSend(VOICE_BRIEF, true)
@@ -447,36 +452,65 @@ export function SessionScreen({
     }
   }
   const onMic = () => {
-    if (speech.state !== 'idle') speech.stop()
+    // Tapping the mic to talk stops the reading and everything still queued.
+    if (speech.state !== 'idle' || track?.queue.length) {
+      voiceQueues.edit(sessionKey, clearQueue)
+      speech.stop()
+    }
     if (voiceRec.state === 'recording') return voiceRec.stop()
     if (voiceRec.state === 'transcribing') return voiceRec.cancel()
     speech.unlock()
     voiceRec.start()
   }
 
-  // Read each new final reply aloud — never the ones already there when voice mode came on.
+  // Queue each new final reply (never the ones already there when voice mode came on) and read
+  // the queue in order, each reply to its end: a newer one waits instead of cutting it.
   const turns = useMemo(() => conversation(chat?.messages ?? []), [chat?.messages])
-  const spoken = useRef<{ session: string; key: string | null } | null>(null)
   const recording = voiceRec.state !== 'idle'
   const harness = session?.harness ?? 'claude'
+  const track = useVoiceQueues().tracks.get(sessionKey)
+  // The `replied_at` heard through when this screen opened (components/VoiceNotice.tsx): replies
+  // after it, which came while the user was elsewhere, are read on arrival.
+  const since = useRef<number | null | undefined>(voiceQueues.seen(sessionKey))
   useEffect(() => {
-    if (!voiceMode || !chat) {
-      spoken.current = null
-      return
+    if (!voiceMode || !chat) return
+    // A `claude` reply is whole once in the transcript; another harness's only once it is idle.
+    if (harness !== 'claude' && chat.status === 'busy') return
+    const replies = turns.filter((t) => t.role === 'assistant').map((t) => ({ text: t.text, ts: t.ts }))
+    const cur = voiceQueues.track(sessionKey)
+    voiceQueues.setTrack(sessionKey, cur ? addReplies(cur, replies, { read: autoSpeak }) : newTrack(replies, since.current, { read: autoSpeak }))
+    since.current = undefined
+  }, [voiceMode, chat, turns, sessionKey, harness, autoSpeak])
+  useEffect(() => {
+    // Never over a recording (on iOS, playback can take the mic away mid-take) or another reading.
+    if (!voiceMode || !autoSpeak || recording || !track || track.reading || speech.state !== 'idle') return
+    const head = track.queue[0]
+    if (!head) return
+    voiceQueues.setTrack(sessionKey, startItem(track, head.id))
+    void speak(head.text, `voice:${sessionKey}:${head.id}`).then((outcome) =>
+      voiceQueues.edit(sessionKey, (t) =>
+        // Cut from outside (the user left, a speaker button): read again later. Blocked: drop the
+        // rest too, so it does not retry and toast once per reply.
+        outcome === 'stopped' ? interruptItem(t, head.id) : outcome === 'failed' ? clearQueue(t) : finishItem(t, head.id),
+      ),
+    )
+  }, [voiceMode, autoSpeak, recording, track, speech.state, sessionKey, speak])
+  // Only the session on screen speaks: leaving stops its reading, which stays queued.
+  const stopSpeech = useRef(speech.stop)
+  useEffect(() => {
+    stopSpeech.current = speech.stop
+  })
+  useEffect(() => {
+    voiceQueues.setOnScreen(sessionKey)
+    return () => {
+      if (voiceQueues.onScreen() === sessionKey) voiceQueues.setOnScreen(null)
+      if (voiceQueues.track(sessionKey)?.reading) stopSpeech.current()
     }
-    // The turn's identity across polls (its index shifts as the window slides).
-    const keyed = turns.map((t) => ({ ...t, key: `${t.ts ?? ''}:${t.text.length}:${t.text.slice(0, 40)}` }))
-    const last = keyed[keyed.length - 1]
-    if (spoken.current?.session !== sessionKey) {
-      spoken.current = { session: sessionKey, key: last?.role === 'assistant' ? last.key : null }
-      return
-    }
-    const reply = replyToSpeak(keyed, chat.status, spoken.current.key, { final: harness === 'claude' })
-    if (!reply) return
-    spoken.current = { session: sessionKey, key: reply.key }
-    // Never over a recording: on iOS, playback can take the mic away mid-take.
-    if (autoSpeak && !recording) void speak(reply.text, `voice:${sessionKey}:${reply.key}`)
-  }, [voiceMode, chat, turns, sessionKey, harness, autoSpeak, recording, speak])
+  }, [sessionKey])
+  const skipReply = () => {
+    if (track?.reading) voiceQueues.edit(sessionKey, (t) => finishItem(t, track.reading!))
+    speech.stop()
+  }
 
   const sendKey = async (key: SessionKey) => {
     if (lockedReason) return
@@ -777,7 +811,13 @@ export function SessionScreen({
           canRecord={settings.dictation}
           serverVoice={settings.speak}
           autoSpeak={autoSpeak}
-          onAutoSpeak={setAutoSpeak}
+          onAutoSpeak={(on) => {
+            // Off: what waits is dropped, and replies that come meanwhile are not read later.
+            if (!on) voiceQueues.edit(sessionKey, clearQueue)
+            setAutoSpeak(on)
+          }}
+          queued={Math.max(0, (track?.queue.length ?? 0) - (track?.reading ? 1 : 0))}
+          onSkip={skipReply}
           onMic={onMic}
           onType={(t) => void voiceSend(t)}
           onExit={() => setVoiceMode(false)}

@@ -1,7 +1,8 @@
 // Voice mode for any session (#/s/:host/:id): the composer gives way to a big mic, every message
-// goes out tagged VOICE_TAG, and each new final reply is read aloud. The session learns the
-// rules from the brief sent when voice mode turns on; the tag on every message keeps them in
-// force (and survives a compaction that drops the brief). Untagged messages: normal replies.
+// goes out tagged VOICE_TAG, and each new final reply is queued and read aloud in order
+// (lib/voiceQueue.ts). The session learns the rules from the brief sent when voice mode turns
+// on; the tag on every message keeps them in force (and survives a compaction that drops the
+// brief). Untagged messages: normal replies.
 
 /** Marks a message as spoken (speech-to-text) and asks for a reply fit to be read aloud. */
 export const VOICE_TAG = '[voice mode]'

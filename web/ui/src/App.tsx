@@ -6,6 +6,7 @@ import { LoadConfirmHost } from '@/components/LoadConfirmHost'
 import { Scratchpad } from '@/components/Scratchpad'
 import { StackUi } from '@/components/stack/StackUi'
 import { Toaster } from '@/components/ui/sonner'
+import { VoiceNotice } from '@/components/VoiceNotice'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { DormantProvider } from '@/providers/DormantProvider'
 import { FleetProvider } from '@/providers/FleetProvider'
@@ -141,6 +142,8 @@ function FleetApp() {
               <Scratchpad />
               {/* Voice memos: recover unsaved recordings, announce saved ones. */}
               <MemoRecorderHost />
+              {/* Voice mode: another voice-mode session replied — tap to listen. */}
+              <VoiceNotice />
             </Router>
             {/* A spawn on a host under heavy load asks first (lib/loadConfirm). */}
             <LoadConfirmHost />

@@ -15,9 +15,9 @@ export function SpeechProvider({ children }: { children: ReactNode }) {
   const { speak: say, stop, unlock, state } = speech
 
   const speak = useCallback(
-    async (text: string, key?: string) => {
+    (text: string, key?: string) => {
       setActiveKey(key ?? null)
-      await say(text)
+      return say(text)
     },
     [say],
   )

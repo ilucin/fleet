@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Loader2Icon, MicIcon, SendHorizontalIcon, SquareIcon, Volume2Icon, VolumeXIcon, XIcon } from 'lucide-react'
+import { Loader2Icon, MicIcon, SendHorizontalIcon, SkipForwardIcon, SquareIcon, Volume2Icon, VolumeXIcon, XIcon } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import type { VoiceState } from '@/hooks/useVoice'
@@ -19,6 +19,10 @@ export interface VoiceDockProps {
   serverVoice: boolean
   autoSpeak: boolean
   onAutoSpeak: (on: boolean) => void
+  /** Replies waiting to be read after the one being read. */
+  queued?: number
+  /** Skip the reply being read: the next queued one follows. */
+  onSkip?: () => void
   onMic: () => void
   /** A typed message (tagged like a spoken one). */
   onType: (text: string) => void
@@ -29,7 +33,7 @@ export interface VoiceDockProps {
 const NO_TRANSCRIBE = 'Voice input is off on this server (no transcription key)'
 
 /** Voice mode's footer in place of the composer: a big mic, what is happening, a small text field. */
-export function VoiceDock({ voice, speech, thinking, canRecord, serverVoice, autoSpeak, onAutoSpeak, onMic, onType, onExit, lockedReason }: VoiceDockProps) {
+export function VoiceDock({ voice, speech, thinking, canRecord, serverVoice, autoSpeak, onAutoSpeak, queued = 0, onSkip, onMic, onType, onExit, lockedReason }: VoiceDockProps) {
   const [draft, setDraft] = useState('')
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -38,6 +42,8 @@ export function VoiceDock({ voice, speech, thinking, canRecord, serverVoice, aut
     return () => window.clearInterval(t)
   }, [voice.state])
 
+  const more = queued ? ` (${queued} more queued)` : ''
+  const reading = speech.state !== 'idle'
   const phase = lockedReason
     ? lockedReason
     : !canRecord
@@ -47,9 +53,9 @@ export function VoiceDock({ voice, speech, thinking, canRecord, serverVoice, aut
       : voice.state === 'transcribing'
         ? 'Transcribing…'
         : speech.state === 'loading'
-          ? 'Preparing the reply…'
+          ? `Preparing the reply…${more}`
           : speech.state === 'playing'
-            ? 'Speaking — tap the mic to interrupt'
+            ? `Speaking${more} — tap the mic to stop`
             : thinking
               ? 'Working…'
               : 'Tap and speak'
@@ -75,6 +81,11 @@ export function VoiceDock({ voice, speech, thinking, canRecord, serverVoice, aut
           >
             {autoSpeak && speech.available ? <Volume2Icon className="size-4" /> : <VolumeXIcon className="size-4" />}
           </Button>
+          {onSkip && reading ? (
+            <Button variant="ghost" size="icon" aria-label="Skip this reply" title={queued ? 'Skip to the next reply' : 'Skip this reply'} onClick={onSkip} className="size-9 rounded-xl">
+              <SkipForwardIcon className="size-4" />
+            </Button>
+          ) : null}
           <Button
             variant="ghost"
             size="icon"

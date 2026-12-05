@@ -24,9 +24,11 @@ requires:
   - `model`: the model its :Session: runs; `voice`: the OpenAI voice that reads replies.
   - `clearIdleMinutes`: how long it may stay idle before its conversation is cleared.
 
-- :SpeechPlayer: is the one reader of the :WebUi: that reads text aloud: through `POST /api/speak`, else with the device's own voice. A new reading stops the one playing.
+- :SpeechPlayer: is the one reader of the :WebUi: that reads text aloud: through `POST /api/speak`, else with the device's own voice. A new reading stops the one playing; each reading reports when it ends, and whether it was read to its end, stopped, or could not play.
 
 - :VoiceMode: is a state of one :Session: on one device in which the :User: talks to it through the :VoiceRecorder: and its replies are read aloud.
+
+- :VoiceQueue: is the list of a :VoiceMode: :Session:'s replies waiting to be read aloud on one page, oldest first, kept while the page stays open, also while another screen is shown.
 
 ***functional specs***
 
@@ -201,11 +203,39 @@ requires:
 > spec: §op.voice-dock
 - In :VoiceMode:, a dock replaces the message box: a large microphone, a status line, a small text field, `Read replies aloud`, the reading speed and a way out.
   - The microphone opens the :VoiceRecorder: labelled with the :Session:'s title, hinted with its title and cwd's last segment, holding the text 5 seconds for confirmation.
+  - While a reply is read, the status line reads `Speaking — tap the mic to stop`, or `Speaking (<n> more queued) — tap the mic to stop` while <n> more wait in the :VoiceQueue:, and a `Skip this reply` button shows.
   - Every message sent starts with `[voice mode] `, once; a typed one too.
   - While the :Session: is busy, a message goes to its prompt queue, as from the message box.
   - Without dictation (§feat.ui-active) the microphone is disabled with `Voice input is off on this server (no transcription key)`.
   - `Read replies aloud` is kept on the device as `fleet.voiceMode.speak`, on by default.
 
 > spec: §op.voice-mode-read-aloud
-- In :VoiceMode:, each new final reply of the :Session: is read aloud as on the Operator screen (§op.read-aloud).
-  - Replies already there when :VoiceMode: came on are not read.
+- In :VoiceMode:, each new final reply of the :Session: joins its :VoiceQueue:, which is read aloud in order, each reply to its end: a newer reply waits and never cuts the one being read.
+  - A `claude` reply joins as soon as its final message is in the :Transcript:; another :Harness:'s once the :Session: is not `busy`.
+  - Replies already there when :VoiceMode: came on are not read; with `Read replies aloud` off, replies do not join, and are not read later.
+  - A reply is read once: a reply is new only after the last reply already seen, so older replies that come into view (`Load earlier`) are not read.
+  - A reply that grows (Claude writes one API message block by block) is one reply: while it waits it is read whole; once its reading has begun, only the added text joins after it.
+  - Nothing is read while the :VoiceRecorder: is open or another reading plays; the :VoiceQueue: waits and then goes on.
+  - A reading that cannot play (the browser blocks it) empties the :VoiceQueue:.
+
+  ***acceptance tests***
+  - In :VoiceMode:, the :Session: replies `I started an agent.` and, 2 seconds later, while it is read, `The agent finished.`: `POST /api/speak` for the second is sent only after the first has played to its end, and each is read once.
+
+> spec: §op.voice-queue-controls
+- The :User: stops or skips what is read from the voice dock (§op.voice-dock).
+  - Tapping the microphone while a reply is read stops it and empties the :VoiceQueue:.
+  - `Skip this reply` ends the reply being read; the next one in the :VoiceQueue: follows.
+  - Turning `Read replies aloud` off stops the reading and empties the :VoiceQueue:.
+  - Leaving :VoiceMode: stops the reading and forgets the :VoiceQueue:.
+  - Another reading started meanwhile (a speaker button) cuts the reply, which is read again from its start once that reading ends.
+
+> spec: §op.voice-elsewhere
+- Only the :Session: on screen speaks: a :VoiceMode: :Session: that is not on screen reads nothing aloud.
+  - Leaving a :Session: stops the reply being read; it stays first in its :VoiceQueue:, to be read again on return.
+  - When another :VoiceMode: :Session: of this device has replied since the :User: last saw it (its `replied_at` is later), or has replies waiting in its :VoiceQueue:, a notice `<title> replied — tap to listen` shows at the top of every screen, at most three at once.
+  - For a :Session: not opened since the page loaded, the `replied_at` seen is the one it had when first listed.
+  - Tapping the notice opens the :Session:, whose replies since the :User: last saw it then are read in order (§op.voice-mode-read-aloud); its `×` dismisses it, and those replies are not read.
+  - The notice does not mark the :Session: read; opening it does, as any open does (§life.unread-shown).
+
+  ***acceptance tests***
+  - Voice mode is on for `api specs` and `fleet docs` on this device. The :User: is in `fleet docs` when `api specs` replies `Done.`: nothing is read, and `api specs replied — tap to listen` shows while `api specs` stays unread (bold, with its dot). Tapping it opens `api specs`, reads `Done.` and marks it read.

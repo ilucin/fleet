@@ -6,6 +6,9 @@ import { plainSpeech, speechChunks, speechLang } from '@/lib/operator'
 
 export type SpeechState = 'idle' | 'loading' | 'playing'
 
+/** How a reading ended: read to its end, cut (stop, or a newer reading), or it could not play. */
+export type SpeechOutcome = 'done' | 'stopped' | 'failed'
+
 // A few ms of silence: played inside a tap, it lets later replies play without one (iOS Safari
 // only lets an <audio> element start on its own once a gesture has started it).
 let silence: string | null = null
@@ -37,7 +40,7 @@ function browserVoice(lang: string): SpeechSynthesisVoice | null {
  * Read text aloud: POST /api/speak (OpenAI voice) per piece (speechChunks) on one reused <audio>
  * element, else — no key, or the server failed once — the browser's own voice. Call `unlock()`
  * from a tap (the mic button) so replies that arrive later may play; a new `speak` cuts the
- * current one.
+ * current one. `speak` resolves when the reading ends, with how it ended (a queue waits for it).
  * `server`: this server offers /api/speak (settings.speak).
  */
 export function useSpeech({ server, rate = 1 }: { server: boolean; rate?: number }) {
@@ -45,6 +48,8 @@ export function useSpeech({ server, rate = 1 }: { server: boolean; rate?: number
   const audio = useRef<HTMLAudioElement | null>(null)
   const url = useRef<string | null>(null)
   const inflight = useRef<AbortController | null>(null)
+  // Ends the current reading's promise (once): stop() and a newer speak() end it as 'stopped'.
+  const settle = useRef<((o: SpeechOutcome) => void) | null>(null)
   // Flips to false on the first server failure: the rest of the visit uses the browser's voice.
   // Playback speed: applied to every reply, and at once to the one playing.
   const rateRef = useRef(rate)
@@ -76,6 +81,9 @@ export function useSpeech({ server, rate = 1 }: { server: boolean; rate?: number
   }
 
   const stop = useCallback(() => {
+    const end = settle.current
+    settle.current = null
+    end?.('stopped')
     inflight.current?.abort()
     inflight.current = null
     const a = audio.current
@@ -98,17 +106,30 @@ export function useSpeech({ server, rate = 1 }: { server: boolean; rate?: number
     a.play().catch(() => {})
   }, [element, state])
 
-  const speakInBrowser = useCallback((text: string) => {
-    if (!hasBrowserVoice()) return setState('idle')
+  const speakInBrowser = useCallback((text: string, end: (o: SpeechOutcome) => void) => {
+    if (!hasBrowserVoice()) {
+      setState('idle')
+      return end('failed')
+    }
     const plain = plainSpeech(text)
-    if (!plain) return setState('idle')
+    if (!plain) {
+      setState('idle')
+      return end('done')
+    }
     const u = new SpeechSynthesisUtterance(plain)
     u.lang = speechLang(plain)
     u.rate = rateRef.current
     const voice = browserVoice(u.lang)
     if (voice) u.voice = voice
-    u.onend = () => setState('idle')
-    u.onerror = () => setState('idle')
+    // Ending an utterance that stop() already ended does nothing (`end` settles once).
+    u.onend = () => {
+      setState('idle')
+      end('done')
+    }
+    u.onerror = (e) => {
+      setState('idle')
+      end(e.error === 'interrupted' || e.error === 'canceled' ? 'stopped' : 'failed')
+    }
     window.speechSynthesis.cancel()
     window.speechSynthesis.speak(u)
     setState('playing')
@@ -152,14 +173,17 @@ export function useSpeech({ server, rate = 1 }: { server: boolean; rate?: number
     [element],
   )
 
-  const speak = useCallback(
-    async (text: string) => {
-      stop()
-      if (!useServer.current) return speakInBrowser(text)
+  /** One reading, ended through `end` (server pieces, else the device's voice). */
+  const read = useCallback(
+    async (text: string, end: (o: SpeechOutcome) => void) => {
+      if (!useServer.current) return speakInBrowser(text, end)
       // Voiced piece by piece, all requested at once: the first (short) piece plays within a
       // second while the rest is still being voiced, instead of waiting for the whole reply.
       const pieces = speechChunks(text)
-      if (!pieces.length) return setState('idle')
+      if (!pieces.length) {
+        setState('idle')
+        return end('done')
+      }
       const controller = new AbortController()
       inflight.current = controller
       setState('loading')
@@ -169,32 +193,53 @@ export function useSpeech({ server, rate = 1 }: { server: boolean; rate?: number
       try {
         for (; i < pieces.length; i += 1) {
           const blob = await audios[i]
-          if (controller.signal.aborted) return
+          if (controller.signal.aborted) return end('stopped')
           await playPiece(blob, controller.signal)
-          if (controller.signal.aborted) return
+          if (controller.signal.aborted) return end('stopped')
         }
         setState('idle')
+        end('done')
       } catch (err) {
-        if (isAbortError(err) || controller.signal.aborted) return
+        if (isAbortError(err) || controller.signal.aborted) return end('stopped')
         if ((err as DOMException)?.name === 'NotAllowedError') {
           setState('idle')
           toast.message('Tap the speaker on the reply to hear it')
-          return
+          return end('failed')
         }
         useServer.current = false
         const rest = i ? pieces.slice(i).join(' ') : text
         if (hasBrowserVoice()) {
           toast.message("Using this device's voice", { description: err instanceof ApiError ? err.message : String(err) })
-          speakInBrowser(rest)
+          speakInBrowser(rest, end)
         } else {
           setState('idle')
           toast.error("Couldn't read the reply aloud", { description: err instanceof ApiError ? err.message : String(err) })
+          end('failed')
         }
       } finally {
         if (inflight.current === controller) inflight.current = null
       }
     },
-    [stop, speakInBrowser, playPiece],
+    [speakInBrowser, playPiece],
+  )
+
+  const speak = useCallback(
+    (text: string): Promise<SpeechOutcome> => {
+      stop()
+      let resolve!: (o: SpeechOutcome) => void
+      const outcome = new Promise<SpeechOutcome>((r) => (resolve = r))
+      let settled = false
+      const end = (o: SpeechOutcome) => {
+        if (settled) return
+        settled = true
+        if (settle.current === end) settle.current = null
+        resolve(o)
+      }
+      settle.current = end
+      void read(text, end)
+      return outcome
+    },
+    [stop, read],
   )
 
   useEffect(
