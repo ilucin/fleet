@@ -1,0 +1,239 @@
+---
+description: How Fleet drives a live agent session — peek, send, keys, rename, name --apply, handoff, kill — and the watch dashboard.
+key: ctl
+import:
+  - internal/fleet
+requires:
+  - internal/core/discovery
+exported_concepts:
+  - ":TitleRename:"
+  - ":RenameHold:"
+  - ":TypedText:"
+---
+
+***definitions***
+
+- :TypedText: is text Fleet types into a :Session:'s terminal and submits with Enter.
+
+- :RenameHold: is the state in which a title rename sends nothing to a :Session:, because the typed keys would answer a prompt or queue as a message.
+  - `waiting`: the :Session: is `waiting`.
+  - `busy`: a Codex or pi :Session: is `busy`.
+
+- :TitleRename: is the one path that renames a :Session:'s title: the :Harness:'s rename command typed as :TypedText:, then :TmuxNameSync:.
+  - Claude and Codex: `/rename <title>`; pi: `/name <title>`.
+
+- :HandoffBrief: is the file a handoff starts a new :Session: with, under `~/.claude/fleet-handoffs/`.
+
+- :Dashboard: is the live terminal view `fleet watch` draws of this :Host:'s :Session: items, with notifications when one finishes or needs the :User:.
+
+- :WatchState: is the file `~/.claude/fleet-watch-state.json` that keeps each :SessionKey:'s last status between `watch` runs.
+
+***functional specs***
+
+> spec: §ctl.live-targets-exact
+- Every command that types into a live :Session: resolves its :Target: through :TargetResolution: or an exact :HttpApi: session id, and never picks one of several matches.
+  - Commands: `fleet send`, `fleet rename`, `fleet name --apply`, and the :HttpApi: `send`, `keys`, `rename`, `autoname` and `kill` routes.
+  - The :HttpApi: routes hand the CLI the session id (else the pid), never a fuzzy name.
+
+> spec: §ctl.peek-cli
+- `fleet peek <target> [--lines N]` prints what the :Session:'s terminal shows now; `N` defaults to 40.
+  - tmux: the visible pane (`capture-pane -p`); iTerm: the session's text.
+  - Output: a line `▼ <display title> (<backend>, <status>) — <cwd>`, a rule, the last `N` lines, a rule.
+  - Leading blank lines are dropped and each line is cut to the terminal width with `…`.
+  - A :Session: without a handle fails with `session <label> has no controllable backend (backend=?)`.
+
+> spec: §ctl.peek-web
+- `GET /api/hosts/<host>/sessions/<id>/peek?lines=N` answers `{ host, id, backend, lines, text, capturedAt }`.
+  - `lines` defaults to 200 and is clamped to 10..2000.
+  - tmux: `capture-pane -p -J -t <handle> -S -<lines>`; iTerm: the session's text.
+  - `text` is the last `lines` lines with trailing blanks and trailing empty lines removed.
+  - A :Session: on :Backend: `unknown` answers 409 `backend "unknown" cannot be controlled`.
+  - A :Session: without a handle answers 409 `session has no usable handle`.
+
+> spec: §ctl.type-tmux
+- :TypedText: reaches a tmux pane as follows.
+  - Text without a newline is typed literally (`send-keys -l --`) in pieces of at most 512 UTF-8 bytes, never inside a character, 20 ms apart.
+  - Text with a newline is loaded into a tmux buffer and pasted as a bracketed paste (`paste-buffer -p -r -d`), then 150 ms pass.
+  - Enter is sent as its own `send-keys <handle> Enter`.
+  - `fleet send` waits 300 ms before Enter for a single-line text to a Codex or pi :Session:.
+  - The :WebServer: waits 150 ms before Enter after any text.
+
+  ***acceptance tests***
+  - A 1300-byte single-line message to a Claude pane is typed as pieces of 512, 512 and 276 bytes, then Enter.
+  - The message `line one\nline two` is pasted once, keeps its newline, and is followed by Enter.
+
+> spec: §ctl.type-iterm
+- :TypedText: reaches an iTerm session by writing the text without a newline, waiting 0.2 s, then writing an empty line.
+
+> spec: §ctl.send-cli
+- `fleet send <target> <text>` types `<text>` as :TypedText: and prints `sent to <display title> (<backend>): <text>`.
+  - A :Session: on :Backend: `unknown` fails with `session <label> has no controllable backend (backend=?)`.
+
+  ***acceptance tests***
+  - `fleet send login "run the tests"` with one :Session: titled `fix-login` types `run the tests`, presses Enter and prints `sent to fix-login (tmux): run the tests`.
+  - `fleet send docs "go"` with :Session: items titled `docs-api` and `docs-ui` fails, names both, and types nothing.
+
+> spec: §ctl.send-web
+- `POST /api/hosts/<host>/sessions/<id>/send` with `{ text }` types `text` as :TypedText: and answers `{ ok: true }`.
+  - `text` that is not a string answers 400 `text must be a string`.
+  - Empty `text` answers 400 `text must not be empty`; whitespace only answers 400 `text must not be blank`.
+  - More than 8000 characters answers 400 `text too long (max 8000 chars)`.
+  - Handle and :Backend: errors answer 409 as in §ctl.peek-web.
+
+> spec: §ctl.keys-web
+- `POST /api/hosts/<host>/sessions/<id>/keys` with `{ key }` presses one key and answers `{ ok: true }`.
+  - `key` is one of `Enter`, `Escape`, `Up`, `Down`; anything else answers 400 `key must be one of Enter, Escape, Up, Down`.
+  - tmux: `send-keys -t <handle> <key>`; iTerm: the key's terminal sequence.
+  - The `send`, `keys`, `rename`, `autoname` and `kill` routes take POST only, `peek` GET only; another method answers 405 `method not allowed`.
+
+> spec: §ctl.kill
+- `POST /api/hosts/<host>/sessions/<id>/kill` ends the :Session:'s process and closes its terminal, then answers `{ ok: true, host, id, name, process, terminal }`.
+  - For tmux, the pane's tmux session id, window id and window count are read before the process ends.
+  - The process gets SIGTERM, is polled every 200 ms for 4 s, then gets SIGKILL.
+  - `process`: `terminated`, `killed`, `gone` (not running), or `skipped` (pid not an integer above 1, never signalled).
+  - `terminal` for tmux: `tmux-session-killed` (its only window, `kill-session` by id), `tmux-window-killed` (`kill-window` by id), `tmux-pane-gone`.
+  - A tmux error saying the target is already gone counts as success; any other tmux error fails the request.
+  - `terminal` for iTerm: `iterm-tab-closed`, or `iterm-tab-left` when iTerm refuses.
+  - `terminal` is `left` for any other :Session:.
+  - A server without the killer answers 501 `kill is not available on this server`.
+
+  ***acceptance tests***
+  - A Claude :Session: runs alone in tmux session `fix-login` with one window and exits on SIGTERM.
+    - The answer is `process: "terminated"`, `terminal: "tmux-session-killed"`, and tmux session `fix-login` is gone.
+  - The same :Session: in a tmux session with three windows: only its window is killed, `terminal: "tmux-window-killed"`.
+
+> spec: §ctl.rename-hold
+- A :TitleRename: of a :Session: in :RenameHold: sends nothing, unless forced.
+  - `waiting`: `<display title> is waiting on you — nothing sent (--force overrides)`.
+  - `busy`: `<display title> is busy — nothing sent, rename it once the turn is over (--force overrides)`.
+  - A `busy` Claude :Session: is not held.
+
+> spec: §ctl.rename-title-check
+- A title for `fleet rename` is trimmed and must be non-empty and single-line; it is cut to 64 characters.
+  - Empty fails with `empty name`; a line break fails with `name must be a single line`.
+
+> spec: §ctl.rename-cli
+- `fleet rename <target> <title> [--no-tmux-sync] [--force] [--json]` performs a :TitleRename:.
+  - :TmuxNameSync: runs unless `--no-tmux-sync` or `naming.syncTmux` is `false`; a failed tmux rename becomes the note `tmux not renamed: <error>`.
+  - After sending, the registry is polled every 400 ms for up to 10 s for the new `name`.
+  - Seen: `renamed`, printed `<old title> → <title>`.
+  - Not seen: `sent`, printed ``sent `/rename <title>` to <old title> — not reflected yet, check `fleet list` ``.
+  - A held rename exits 1 with the hold message; with `--json` it prints the report and exits 3.
+
+  ***acceptance tests***
+  - `fleet rename app-3f "Fix Login"` on an idle Claude :Session: alone in tmux session `app-3f` types `/rename Fix Login`, prints `⧉ app-3f → fix-login` and `app-3f → Fix Login`.
+  - `fleet rename app-3f "Fix Login" --json` on a :Session: waiting on a prompt exits 3 with `result: "held"`, `held: "waiting"`.
+
+> spec: §ctl.rename-json
+- `fleet rename --json` prints one object `{ ok, result, session_id, pid, host, from, title, held, tmux, message }`.
+  - `result`: `renamed`, `sent` or `held`; `ok` is `false` only when held.
+  - `from`: the display title before; `title`: the cleaned title.
+  - `held`: `waiting`, `busy` or `null`.
+  - `tmux`: `{ renamed, from, to, note }`, `null` when nothing was sent or sync was off.
+  - `message`: one line saying what happened.
+
+> spec: §ctl.rename-web
+- `POST /api/hosts/<host>/sessions/<id>/rename` with `{ title }` runs `fleet rename <session id or pid> <title> --json` (20 s limit).
+  - `title` not a string answers 400 `title must be a string`; blank answers 400 `title must not be blank`.
+  - A line break answers 400 `title must be a single line`; over 64 characters answers 400 `title too long (max 64 chars)`.
+  - A held rename answers 409 with the report and `error` its message.
+  - Success answers 200 with the report, `host`, `id` and `ok: true`.
+  - A CLI failure answers 502 `rename failed: <error>`, or 504 on a timeout; no CLI answers 501.
+
+> spec: §ctl.name-apply
+- `fleet name … --apply` sends each suggestion as a :TitleRename:, never forced; `--adopt-tmux` sends only suggestions with source `tmux`.
+  - :TmuxNameSync: runs unless `--no-tmux-sync` or `naming.syncTmux` is `false`.
+  - Sent: `<label>  →  <title>`, then the tmux note indented on its own line.
+  - Held: `⏸ <hold message>`; failed: `✕ <label>: <error>` on stderr.
+  - The global `-n` turns `--apply` and `--adopt-tmux` off: suggestions are only printed.
+
+  ***acceptance tests***
+  - `fleet name --all --settled --adopt-tmux` with one derived-name :Session: alone in tmux session `fix-login` and one in tmux session `app-3f`.
+    - The first gets `/rename fix-login`; the second only gets a cached title, nothing typed.
+
+> spec: §ctl.handoff
+- `fleet handoff [brief] [--file <f|->] [--dir <path>]` starts a new :Session: in another window, seeded with a :HandoffBrief:.
+  - The brief comes from the argument, else the file (`-` for stdin), else stdin; empty fails with `empty brief — pass it as an argument, via --file, or on stdin`.
+  - `--dir` defaults to the current directory; a missing directory fails with `dir does not exist: <dir>`.
+  - `--tab` opens an iTerm tab instead of a window; `--backend`, `--harness`, `--name`, `--model` and `--tmux-session` work as for `fleet spawn` (spawn module).
+  - A :Host: with `spawn: false` refuses it.
+
+> spec: §ctl.handoff-brief
+- The :HandoffBrief: is `~/.claude/fleet-handoffs/<YYYYmmdd-HHMMSS>-<slug>.md`, kept after the spawn.
+  - `<slug>` is the :TitleSlug: of the brief, capped at 40, or `handoff` when empty.
+  - It opens with `You're picking up work handed off from <origin> at <YYYY-mm-dd HH:MM>. You're running in <dir>.`
+  - The same line goes on: `Work autonomously within the brief below — where it sets a scope or a constraint, that wins over your defaults.`
+  - `<origin>` is `another Claude session (<label>, in <cwd>)` when the command runs inside a :Session:, else `another Claude session`.
+  - From inside a :Session:, a line follows: ``When you're done (or blocked), report back with: `fleet send <label> "<your update>"`.``
+  - Then `--- Brief ---`, a blank line and the trimmed brief.
+  - The new :Session: starts with the file's contents as its first prompt.
+
+> spec: §ctl.handoff-wait
+- `fleet handoff` prints `→ <what opened> in <dir> — brief: <file>` and waits up to 75 s for a new :Session: in the same directory.
+  - Found: ``picked up as <label> — steer it with `fleet send <label> "…"` ``.
+  - Not found: ``(not registered yet — `fleet list` in a moment)``.
+  - `--no-wait` returns at once.
+  - With `-n` it prints the launch command and the brief, and writes nothing.
+
+  ***acceptance tests***
+  - `fleet handoff "fix the flaky login test" --dir ~/Code/project` from inside :Session: `app-3f`.
+    - The brief file ends with `fix the flaky login test` and tells the new :Session: to report back with `fleet send app-3f "<your update>"`.
+    - The new :Session: registers after 6 s and the command prints `picked up as <its label>`.
+
+> spec: §ctl.watch-options
+- `fleet watch [--interval N] [--stuck S] [--quiet] [--rows 1|2|auto] [--mouse | --no-mouse]` polls this :Host: every `N` seconds (default 5).
+  - `S` (default 300) is how long an `idle` :Session: sits before it is checked for a prompt.
+  - With `--quiet` or a stdout that is not a terminal, it prints `fleet watch running (notify-only, every <N>s). Ctrl-c to stop.` and then one line per event.
+  - Otherwise it draws the :Dashboard:.
+  - `--rows` overrides `ui.rows` in the :Config: (`1` compact, `2` full, `auto`); `--mouse` / `--no-mouse` override `ui.mouse` (default on).
+
+> spec: §ctl.watch-events
+- Each poll compares every :Session:'s status with the :WatchState: and logs an event.
+  - `busy` to `idle`: `<label> finished — <first prompt, 40 chars>`, notification `Session finished`.
+  - A known :Session: turning `waiting`: `<label> needs you — <waiting_for or input needed>`, notification `Session needs you`.
+  - A known :Session: turning `busy`: `<label> working`.
+  - A new :Session:: `<label> appeared`; a vanished one: `<first 8 chars of its key> closed`.
+  - The :WatchState: is written after each poll.
+  - The :Dashboard: lists `waiting` sessions first, keeping discovery order within each group.
+
+> spec: §ctl.watch-stuck
+- An `idle` :Session: idle longer than `--stuck` seconds has its screen read once per idle episode.
+  - A screen showing `Do you want to proceed`, `Would you like to`, `❯ 1. Yes`, `❯ 1. Allow` or `1. Yes,` logs `<label> waiting for your input (<age>)`.
+  - That event sends the notification `Session waiting` with `<label> is blocked on a prompt`.
+  - The episode ends when the :Session: turns `busy`.
+
+  ***acceptance tests***
+  - With `--stuck 300`, a :Session: idle for 6 minutes on `Do you want to proceed?` gets one notification; the next polls send none.
+
+> spec: §ctl.watch-notify
+- A notification goes through `terminal-notifier` with sound `Glass` when it is installed, else `osascript` `display notification`.
+  - In :FixtureMode: no notification is sent and the :WatchState: is neither read nor written.
+
+> spec: §ctl.dashboard-keys
+- The :Dashboard: maps keys to actions.
+  - `1`–`9`, `0`: select row 1–10 and focus it.
+  - Enter, space, `l`, `o`, Ctrl-J: focus the selected :Session:'s pane or tab.
+  - ↑/↓, `k`/`j`, the scroll wheel: move the selection; a click or tap selects and focuses.
+  - `n`: rename the selected :Session:; `N`: offer a generated title as its rename.
+  - Ctrl-N: generate titles for every derived-name :Session:, reported in the event log.
+  - `r`: poll now; `z`: compact ⇄ full rows, saved as `ui.rows`; `e`: show or hide the events pane.
+  - `?`: help overlay; `q`, Esc, Ctrl-C: quit (Esc closes the overlay first).
+  - A failed focus logs `focus failed: <error>`.
+
+> spec: §ctl.dashboard-focus
+- Focusing a tmux :Session: selects its window and pane, and switches the tmux client to its tmux session when the :Dashboard: runs inside tmux.
+  - Focusing an iTerm :Session: activates iTerm and selects its window, tab and session.
+
+> spec: §ctl.dashboard-rename
+- The :Dashboard:'s rename buffer is pinned to the :SessionKey: it was opened on; Enter sends a :TitleRename:, Esc cancels.
+  - :TmuxNameSync: follows `naming.syncTmux`; a held :Session: logs the hold message and keeps the suggestion.
+  - The buffer is checked like `fleet rename`; a bad one logs `rename dropped: <error>`.
+  - A :Session: gone since logs `rename dropped — session <key> is gone`.
+  - `N` on a held :Session: logs `<label> → <title> held (<status>) — N when it's idle`.
+  - Ctrl-N logs `<label> → <title> — press N to apply` per :Session: and opens no buffer.
+
+> spec: §ctl.dashboard-titles
+- While `naming.autoTitle` and `naming.enabled` are on, the :Dashboard: generates a title for every row in the background and draws it as the row's title.
+  - It starts from the :NameCache:, so rows show last run's titles at once.
+  - A row is titled again when its first prompt changes.
+  - These titles are never sent as a rename.
