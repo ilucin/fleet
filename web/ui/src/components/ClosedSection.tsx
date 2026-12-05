@@ -1,12 +1,12 @@
 import { useState } from 'react'
-import { ChevronRightIcon, EyeIcon, HistoryIcon, Loader2Icon, PlayIcon } from 'lucide-react'
+import { ChevronRightIcon, HistoryIcon } from 'lucide-react'
 
 import type { ClosedView } from '@/api/types'
 import { ArmButton } from '@/components/DormantSection'
 import { HostBadge } from '@/components/HostBadge'
 import { ReasonBadge } from '@/components/ReasonBadge'
+import { InactiveActions, PeekButton, ResumeButton } from '@/components/InactiveActions'
 import { PeekDialog, type PeekTarget } from '@/components/PeekDialog'
-import { Button } from '@/components/ui/button'
 import { useDormant } from '@/hooks/useDormant'
 import { byActivity, closedMeta, dormantTitles, searchDormant } from '@/lib/dormant'
 import { cn } from '@/lib/utils'
@@ -106,19 +106,17 @@ function ClosedRow({
           <p className="min-w-0 truncate text-[0.6875rem] text-dimmer tabular-nums">{closedMeta(v, now)}</p>
         </div>
       </div>
-      <div className="mt-1.5 flex items-center justify-end gap-1">
-        <Button type="button" variant="ghost" size={size} onClick={onPeek} className="mr-auto text-muted-foreground" title="Read its conversation without resuming it">
-          <EyeIcon />
-          Peek
-        </Button>
-        <ArmButton confirm="Forget?" onConfirm={onForget} size={size} className="text-dimmer" title="Drop it from the list">
-          Forget
-        </ArmButton>
-        <Button type="button" variant="outline" size={size} disabled={busy} onClick={onResume} title={how}>
-          {busy ? <Loader2Icon className="animate-spin" /> : <PlayIcon />}
-          Resume
-        </Button>
-      </div>
+      <InactiveActions
+        className="mt-2"
+        extra={
+          <ArmButton confirm="Forget?" onConfirm={onForget} size={size} className="text-dimmer" title="Drop it from the list">
+            Forget
+          </ArmButton>
+        }
+      >
+        <PeekButton size={size} onClick={onPeek} />
+        <ResumeButton size={size} busy={busy} onClick={onResume} title={how} />
+      </InactiveActions>
     </div>
   )
 }

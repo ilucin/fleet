@@ -242,10 +242,38 @@ function bead(host, bid) {
 }
 
 // ---------------------------------------------------------------- dormant / closed
-const dormant = (host) => host !== 'workstation' ? { host, bootId: 'boot-2', dormant: [], closed: [] } : {
-  host, bootId: 'boot-2',
-  dormant: [{ kind: 'tmux', target: 'legacy-import', name: 'legacy-import', since: iso(now() - 9 * HR), windows: 2, panes: 3, sessions: [{ sessionId: 'dormant-legacy-import', name: 'Legacy CSV import', title: 'Legacy CSV import', cwd: `${H}/Code/acme-api` }] }],
-  closed: [{ kind: 'claude', target: 'a1b2c3d4-1111-4000-8000-0000000000c1', name: 'Fix flaky auth test', since: iso(now() - 50 * M), closedAt: iso(now() - 50 * M), windows: 1, panes: 1, sessions: [{ sessionId: 'a1b2c3d4-1111-4000-8000-0000000000c1', name: 'Fix flaky auth test', title: 'Fix flaky auth test', cwd: `${H}/Code/acme-api` }] }],
+const DS = (sessionId, title, cwd = `${H}/Code/acme-api`) => ({ sessionId, name: title, title, cwd })
+const dormant = (host) => {
+  if (host === 'devbox') return { host, bootId: 'boot-2', dormant: [], closed: [
+    { kind: 'claude', target: 'b2c3d4e5-2222-4000-8000-0000000000aa', name: 'Onboarding research', since: iso(now() - 30 * HR), closedAt: iso(now() - 30 * HR), windows: 1, panes: 1, reason: 'closed', sessions: [DS('b2c3d4e5-2222-4000-8000-0000000000aa', 'Onboarding research', `${H}/Code/acme-web`)] },
+  ] }
+  if (host !== 'workstation') return { host, bootId: 'boot-2', dormant: [], closed: [] }
+  return {
+    host, bootId: 'boot-2',
+    dormant: [
+      { kind: 'tmux', target: 'legacy-import', name: 'legacy-import', since: iso(now() - 9 * HR), windows: 2, panes: 3, reason: 'reboot', sessions: [DS('dormant-legacy-import', 'Legacy CSV import')] },
+      { kind: 'claude', target: 'a1b2c3d4-1111-4000-8000-0000000000d2', name: 'Webhook retry backoff', since: iso(now() - 3 * HR), windows: 1, panes: 1, slept: true, reason: 'paused', sessions: [DS('a1b2c3d4-1111-4000-8000-0000000000d2', 'Webhook retry backoff')] },
+      { kind: 'claude', target: 'a1b2c3d4-1111-4000-8000-0000000000d3', name: 'Changelog digest', since: iso(now() - 40 * M), windows: 1, panes: 1, slept: true, reason: 'asleep', reasonNote: 'Slack: a mention wakes it', sessions: [DS('a1b2c3d4-1111-4000-8000-0000000000d3', 'Changelog digest')] },
+    ],
+    closed: [
+      { kind: 'claude', target: 'a1b2c3d4-1111-4000-8000-0000000000c1', name: 'Fix flaky auth test', since: iso(now() - 50 * M), closedAt: iso(now() - 50 * M), windows: 1, panes: 1, reason: 'auto', reasonNote: 'PR #479 merged', sessions: [DS('a1b2c3d4-1111-4000-8000-0000000000c1', 'Fix flaky auth test')] },
+      { kind: 'tmux', target: 'search-spike', name: 'search-spike', since: iso(now() - 4 * HR), closedAt: iso(now() - 4 * HR), windows: 1, panes: 2, reason: 'exited', sessions: [DS('a1b2c3d4-1111-4000-8000-0000000000c2', 'OpenSearch relevance spike'), DS('a1b2c3d4-1111-4000-8000-0000000000c3', 'Synonym list cleanup')] },
+    ],
+  }
+}
+/** GET …/dormant/messages: Peek's read-only conversation of a dormant / closed entry. */
+function dormantMessages(host, id) {
+  const all = [...dormant(host).dormant.map((v) => ({ v, closed: false })), ...dormant(host).closed.map((v) => ({ v, closed: true }))]
+  const hit = all.find(({ v }) => v.sessions.some((x) => x.sessionId === id))
+  if (!hit) return null
+  const s = hit.v.sessions.find((x) => x.sessionId === id)
+  const t = Date.parse(hit.v.closedAt ?? hit.v.since)
+  const messages = [
+    { role: 'user', kind: 'user', ts: t - 25 * M, text: `${s.title}: pick this up where we left it and tell me what is still open.` },
+    { role: 'assistant', kind: 'assistant', final: false, ts: t - 24 * M, text: 'Reading the branch and the last test run.' },
+    { role: 'assistant', kind: 'assistant', final: true, ts: t - 20 * M, text: `## Where it stands\n\n- The change is on branch \`${s.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}\`, tests green.\n- One open question: keep the old behaviour behind a flag, or drop it?\n\nI stopped here until you decide.` },
+  ]
+  return { host, id, name: s.name, title: s.title, cwd: s.cwd, state: hit.closed ? 'closed' : 'dormant', target: hit.v.target, since: hit.v.closedAt ?? hit.v.since, limit: 60, messages, total: messages.length, truncated: false, updatedAt: t, capturedAt: now() }
 }
 
 // ---------------------------------------------------------------- jobs
@@ -835,6 +863,7 @@ function route(method, p, q, b) {
   if (rest === 'usage') return usage(host)
   if (rest === 'prs') return host === 'workstation' || host === 'laptop' ? prs(host) : prs(host)
   if (rest === 'dormant') return dormant(host)
+  if (rest === 'dormant/messages') return dormantMessages(host, q.get('session') || '')
   if (rest === 'stacks') return { host, stacks: host === 'devbox' ? [stack()] : [] }
   if (rest === 'stacks/settings') return stackSettings(host)
   if (rest.startsWith('stacks/')) return stack()

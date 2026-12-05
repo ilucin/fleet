@@ -306,4 +306,5 @@ requires:
   - A Closed row offers Peek, Resume and Forget; Closed has no Resume all.
   - Every Paused and Closed row, and Peek, shows its :CloseReason: as a badge: `paused`, `asleep · <note>`, `load relief · <note>`, `reboot`, `by you`, `auto · <note>` or `ended on its own`.
   - Peek opens the conversation from §recov.dormant-messages read-only, with Load older and Resume.
+  - Every row and card of an inactive :Session: shows Peek beside Resume, Peek first: a Paused or Closed row (Forget before them), a dormant member's card on the Board, in a group or in an open stack, and a dormant or closed stack member in the stack's details while its :Host: still lists the entry.
   - Close in the session details arms for 5 s and offers Pause beside it, which calls the sleep route; the :Session: then shows under Paused.

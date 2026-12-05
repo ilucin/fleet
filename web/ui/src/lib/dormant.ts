@@ -126,6 +126,17 @@ export function stackDormant(stacks: StackView[], index: Map<string, DormantMemb
   return out
 }
 
+/** The Paused (`closed: false`) or Closed entry holding a Claude session, for Peek; null when no host lists it. */
+export function findEntry(hosts: HostDormant[], host: string, sessionId: string): { host: string; view: DormantView; closed: boolean } | null {
+  const h = hosts.find((x) => x.host === host)
+  if (!h) return null
+  const has = (v: DormantView) => (v.sessions ?? []).some((s) => s?.sessionId === sessionId)
+  const paused = h.views.find(has)
+  if (paused) return { host, view: paused, closed: false }
+  const closed = h.closed.find(has)
+  return closed ? { host, view: closed, closed: true } : null
+}
+
 /** Whether every Claude session of a dormant entry already shows in a stack (`shown`: `host/sessionId`). */
 export function shownInStacks(v: DormantView, host: string, shown: ReadonlySet<string>): boolean {
   const ids = (v.sessions ?? []).filter((s) => s?.sessionId)

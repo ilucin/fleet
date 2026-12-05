@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { EyeIcon, PlayIcon, XIcon } from 'lucide-react'
+import { EyeIcon, XIcon } from 'lucide-react'
 
 import { api, isAbortError } from '@/api/client'
 import type { DormantMessagesResponse, DormantView, Message } from '@/api/types'
 import { HostBadge } from '@/components/HostBadge'
+import { ResumeButton } from '@/components/InactiveActions'
 import { ReasonBadge } from '@/components/ReasonBadge'
 import { ChatView } from '@/components/session/ChatView'
 import { Button } from '@/components/ui/button'
@@ -137,10 +138,7 @@ function PeekBody({ target, onClose, onResume, desktop }: { target: PeekTarget; 
             </div>
           ) : null}
         </div>
-        <Button type="button" variant="outline" size="sm" onClick={() => onResume(target)} title={closed ? 'Resume this session' : 'Bring it back and resume its Claude sessions'}>
-          <PlayIcon />
-          Resume
-        </Button>
+        <ResumeButton size="sm" onClick={() => onResume(target)} title={closed ? 'Resume this session' : 'Bring it back and resume its Claude sessions'} />
         <Button type="button" variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close">
           <XIcon />
         </Button>

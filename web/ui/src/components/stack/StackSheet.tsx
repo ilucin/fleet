@@ -17,18 +17,22 @@ import { toast } from 'sonner'
 import { api } from '@/api/client'
 import type { BriefResource, StackMember, StackView } from '@/api/types'
 import { InlineEdit } from '@/components/InlineEdit'
+import { PeekButton } from '@/components/InactiveActions'
+import { PeekDialog, type PeekTarget } from '@/components/PeekDialog'
 import { HostDot } from '@/components/HostBadge'
 import { Markdown } from '@/components/Markdown'
 import { StatusDot } from '@/components/StatusDot'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useDormant } from '@/hooks/useDormant'
 import { useFleet } from '@/hooks/useFleet'
 import { useNow } from '@/hooks/useNow'
 import { STACK_POLL_MS, useStack } from '@/hooks/useStack'
 import { useRenameStack, useStackLabel } from '@/hooks/useStackLabels'
 import { openSiblingSpawn } from '@/hooks/useStackUi'
 import { briefTime, editorLabel, gitLine } from '@/lib/brief'
+import { findEntry } from '@/lib/dormant'
 import { relTime, shortCwd } from '@/lib/format'
 import { findSession, sessionHref, statusLabel, statusMeta } from '@/lib/sessions'
 import {
@@ -277,7 +281,7 @@ function StackBody({
   } else {
     body = (
       <div className="no-scrollbar min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
-        <Members stack={s} onOpen={openMember} now={now} onLead={(m) => void setLead(m)} leading={leading} />
+        <Members stack={s} onOpen={openMember} now={now} onLead={(m) => void setLead(m)} leading={leading} desktop={desktop} />
         <Part
           title="StackBrief"
           aside={
@@ -396,6 +400,7 @@ function Members({
   now,
   onLead,
   leading,
+  desktop,
 }: {
   stack: StackView
   onOpen: (m: StackMember) => void
@@ -404,8 +409,11 @@ function Members({
   onLead: (m: StackMember | null) => void
   /** The change in flight (a session id, `-` = clearing). */
   leading: string | null
+  desktop: boolean
 }) {
   const { fleet } = useFleet()
+  const { hosts: dormant, resume, resumeClosed } = useDormant()
+  const [peek, setPeek] = useState<PeekTarget | null>(null)
   const members = sortedMembers(stack.members, stack.lead)
   return (
     <Part title="Sessions" aside={<span className="tabular-nums">{memberCountsText(stack)}</span>}>
@@ -421,6 +429,8 @@ function Members({
             // A member on another host than the stack's home says where it runs.
             const elsewhere = ref.host !== stack.host
             const lead = stack.lead === m.session
+            // An inactive member its host still lists under Paused or Closed: Peek reads it.
+            const entry = live ? null : findEntry(dormant, ref.host, ref.session_id)
             return (
               <li key={`${m.host}/${m.session}`} className="group/member flex items-center gap-0.5">
                 <button
@@ -456,6 +466,8 @@ function Members({
                   >
                     {leading === m.session || (lead && leading === '-') ? <Loader2Icon className="animate-spin" /> : <CrownIcon className={cn(lead && 'fill-current')} />}
                   </Button>
+                ) : entry ? (
+                  <PeekButton size="lg" compact onClick={() => setPeek(entry)} className="size-9 shrink-0 rounded-lg" />
                 ) : (
                   <span aria-hidden className="size-9 shrink-0" />
                 )}
@@ -466,6 +478,15 @@ function Members({
       ) : (
         <p className="text-sm text-dimmer">No sessions in this stack.</p>
       )}
+      <PeekDialog
+        target={peek}
+        desktop={desktop}
+        onClose={() => setPeek(null)}
+        onResume={(t) => {
+          setPeek(null)
+          void (t.closed ? resumeClosed(t.host, t.view.target) : resume(t.host, t.view.target))
+        }}
+      />
     </Part>
   )
 }

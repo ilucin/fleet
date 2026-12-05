@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronRightIcon, EyeIcon, Loader2Icon, MoonIcon, PlayIcon } from 'lucide-react'
+import { ChevronRightIcon, Loader2Icon, MoonIcon, PlayIcon } from 'lucide-react'
 
 import type { DormantView } from '@/api/types'
 import { HostBadge } from '@/components/HostBadge'
 import { ReasonBadge } from '@/components/ReasonBadge'
+import { InactiveActions, PeekButton, ResumeButton } from '@/components/InactiveActions'
 import { PeekDialog, type PeekTarget } from '@/components/PeekDialog'
 import { Button } from '@/components/ui/button'
 import { useDormant } from '@/hooks/useDormant'
@@ -196,19 +197,17 @@ function DormantRow({
           <p className="min-w-0 truncate text-[0.6875rem] text-dimmer tabular-nums">{dormantMeta(v, now)}</p>
         </div>
       </div>
-      <div className="mt-1.5 flex items-center justify-end gap-1">
-        <Button type="button" variant="ghost" size={size} onClick={onPeek} className="mr-auto text-muted-foreground" title="Read its conversation without resuming it">
-          <EyeIcon />
-          Peek
-        </Button>
-        <ArmButton confirm="Forget?" onConfirm={onForget} busy={false} size={size} className="text-dimmer" title="Drop it without resuming">
-          Forget
-        </ArmButton>
-        <Button type="button" variant="outline" size={size} disabled={busy} onClick={onResume} title="Recreate the tmux session and resume its Claude sessions">
-          {busy ? <Loader2Icon className="animate-spin" /> : <PlayIcon />}
-          Resume
-        </Button>
-      </div>
+      <InactiveActions
+        className="mt-2"
+        extra={
+          <ArmButton confirm="Forget?" onConfirm={onForget} busy={false} size={size} className="text-dimmer" title="Drop it without resuming">
+            Forget
+          </ArmButton>
+        }
+      >
+        <PeekButton size={size} onClick={onPeek} />
+        <ResumeButton size={size} busy={busy} onClick={onResume} title="Recreate the tmux session and resume its Claude sessions" />
+      </InactiveActions>
     </div>
   )
 }

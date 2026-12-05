@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { ApiError } from '@/api/client'
 import type { ClosedView, DormantView, StackView } from '@/api/types'
-import { byActivity, closedCount, closedMeta, dormantCount, dormantErrorMessage, dormantIndex, dormantMember, dormantMeta, dormantMissing, dormantTitles, hasEntries, hostDormant, matchesDormantMember, reasonInfo, restoreSummary, searchDormant, shownInStacks, stackDormant } from '@/lib/dormant'
+import { byActivity, closedCount, closedMeta, dormantCount, dormantErrorMessage, dormantIndex, findEntry, dormantMember, dormantMeta, dormantMissing, dormantTitles, hasEntries, hostDormant, matchesDormantMember, reasonInfo, restoreSummary, searchDormant, shownInStacks, stackDormant } from '@/lib/dormant'
 
 const NOW = Date.parse('2026-10-04T12:00:00Z')
 const tmux: DormantView = {
@@ -154,6 +154,17 @@ describe('shownInStacks', () => {
     expect(shownInStacks(v(['a', 'c']), 'ws', shown)).toBe(false)
     expect(shownInStacks(v(['a']), 'other', shown)).toBe(false)
     expect(shownInStacks(v([]), 'ws', shown)).toBe(false)
+  })
+})
+
+describe('findEntry', () => {
+  const v = (target: string, ids: string[]) => ({ kind: 'tmux', target, name: target, since: null, windows: 1, panes: 1, sessions: ids.map((sessionId) => ({ sessionId, name: null, title: null, cwd: null })) }) as DormantView
+  const hosts = [{ host: 'ws', views: [v('api', ['a'])], closed: [{ ...v('old', ['c']), closedAt: null }] }]
+  it('finds the Paused or Closed entry of a Claude session on its host, else null', () => {
+    expect(findEntry(hosts, 'ws', 'a')).toMatchObject({ host: 'ws', closed: false, view: { target: 'api' } })
+    expect(findEntry(hosts, 'ws', 'c')).toMatchObject({ host: 'ws', closed: true, view: { target: 'old' } })
+    expect(findEntry(hosts, 'ws', 'zzz')).toBeNull()
+    expect(findEntry(hosts, 'laptop', 'a')).toBeNull()
   })
 })
 
