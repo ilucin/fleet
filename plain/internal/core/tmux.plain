@@ -1,0 +1,179 @@
+---
+description: The `fleet tmux` commands — list, enter, last, new, kill, rename and stale — that manage the tmux sessions of a host, with their matching rules and JSON shapes.
+key: tmux
+import:
+  - internal/fleet
+requires:
+  - internal/core/discovery
+  - internal/core/session-control
+---
+
+***definitions***
+
+- :TmuxQuery: is the text a tmux command names a :TmuxSession: by: a full name or a fragment of one.
+
+- :HostLabel: is how tmux messages name the :Host: they ran on: `this machine` when :ThisHost: is `local`, else the :Host:'s name.
+
+- :StaleReport: is what `fleet tmux stale` decides about every :TmuxSession:: a stale candidate, or kept with a reason and a class.
+  - Classes: `here`, `attached`, `infra`, `claude`, `unknown`, `running`, `recent`.
+
+- :IdleShell: is a pane command that counts as an idle shell: `zsh`, `-zsh`, `bash`, `-bash`, `sh`, `login`, `fish`, `-fish`.
+
+***functional specs***
+
+> spec: §tmux.commands
+- `fleet tmux` (alias `fleet t`) has the subcommands `list` (alias `ls`), `enter` (alias `e`), `last`, `new`, `kill`, `rename` and `stale`; without one it runs `list`.
+  - `fleet enter` (alias `fleet e`), `fleet last` and `fleet new` are the same as `fleet tmux enter`, `last` and `new`.
+  - They run on the default :Host: unless one is named (hosts module).
+  - Without a tmux binary they exit 127 with ``tmux not found (looked for <bin>; set `tmux` in the config or FLEET_TMUX)``.
+  - With `-n` the tmux commands that change something are printed, not run.
+
+> spec: §tmux.list
+- `fleet tmux list` prints the live :TmuxSession: items, most recently attached first, then most recently active.
+  - A line: `●` when attached else `○`, the name, `<windows>w`, then `attached` or the last attach as `just now`, `<n>m ago`, `<n>h ago`, `<n>d ago` or `never`.
+  - Dormant tmux sessions of this :Host: follow, dimmed: `◌ <name> <windows>w dormant · since <age> — fleet restore <name>` (session-recovery module).
+  - `-q` prints only the live names, one per line.
+  - Without any session it prints `fleet: no tmux sessions on <host label> — try: fleet new <name>` on stderr and exits 0.
+
+> spec: §tmux.list-json
+- `fleet tmux list --json` prints an array of the live :TmuxSession: items, in list order, each `{ name, attached, windows, last_attached, activity, created, current, host }`.
+  - `attached`: the number of attached clients; `windows`: the window count.
+  - `last_attached`, `activity`, `created`: Unix seconds; `last_attached` 0 means never attached.
+  - `current`: `true` for the :TmuxSession: the command runs inside.
+  - `host`: this :Host:'s name, `local` without a :Config:.
+
+  ***acceptance tests***
+  - After `fleet new -d fleet-test-alpha`, `fleet t list --json` holds `{ name: "fleet-test-alpha", attached: 0, windows: 1, current: false, host: "local" }`.
+
+> spec: §tmux.sanitize
+- `fleet tmux new` and `fleet tmux rename` sanitize a name: every character outside `A-Za-z0-9_-` becomes `-`, runs of `-` collapse, edge `-` are dropped.
+  - A name empty after that fails with exit 1: `new: session name is empty after sanitising` or `rename: session name is empty after sanitising`.
+
+  ***acceptance tests***
+  - `fleet new "fleet test alpha!" -d` creates `fleet-test-alpha`.
+
+> spec: §tmux.matching
+- A :TmuxQuery: matches by four tiers; the first tier with any hit decides.
+  - The exact name, then the exact name ignoring case, then a prefix ignoring case, then a substring ignoring case.
+  - An empty :TmuxQuery: matches nothing.
+
+> spec: §tmux.resolve
+- `enter`, `kill` and `rename` resolve their :TmuxQuery: on their :Host: to exactly one :TmuxSession:.
+  - No :TmuxSession: at all exits 3: `no tmux sessions on <host label> — try: fleet new <name>`.
+  - No match prints `fleet: no session matching '<query>'` and the session list on stderr, and exits 3.
+  - Several matches print `fleet: '<query>' matches <n> sessions:`, the names and `hint: fleet enter <full-name>` on stderr, and exit 2.
+
+  ***acceptance tests***
+  - With `fleet-test-alpha` and `fleet-test-beta` live, `fleet tmux kill fleet-test -f` exits 2 and names both; `fleet tmux kill zzz-nothing -f` exits 3.
+
+> spec: §tmux.attach
+- Attaching to a :TmuxSession: targets its exact name (`=<name>`): `switch-client` when the command runs inside tmux, else `attach`, which takes over the terminal.
+  - Without a terminal on stdin and stdout it exits 3: `'fleet enter <query>' needs a terminal (stdin/stdout is not a tty)`; `-n` skips that check.
+
+> spec: §tmux.enter
+- `fleet tmux enter <query>` attaches to the :TmuxSession: the :TmuxQuery: resolves to.
+  - An empty query exits 1: `usage: fleet enter <query>`.
+  - When no live :TmuxSession: matches and exactly one dormant tmux session does, it prints `restoring dormant session <name>…`, restores it (session-recovery module) and attaches.
+  - Several dormant matches print `fleet: '<query>' matches <n> dormant sessions:` with the names, and exit 2.
+  - A live match always wins over a dormant one.
+
+> spec: §tmux.enter-anywhere
+- `fleet enter <query>` with no :Host: named (no `-H`, no `FLEET_HOST`, no `--local`) searches the default :Host: first.
+  - Only when nothing matches there, or it cannot be reached, it asks every other :Host: with an `ssh` destination, and this machine, in parallel.
+  - Hits from those hosts are ranked by the same tiers; only the best tier counts.
+  - One hit prints `→ <host>: <name>` on stderr and attaches there.
+  - Several hits list `<host>  <name>` with `hint: fleet -H <host> enter <full-name>`, and exit 2.
+  - No live hit tries each answering :Host:'s dormant tmux sessions the same way; one hit prints `→ <host>: <name> (dormant)`, restores and attaches.
+  - Still nothing prints `fleet: no session matching '<query>' on <hosts searched>` with each host's list, and exits 3.
+  - An unreachable :Host: prints `fleet: <host>: <why> — skipped`; when no :Host: answered it exits 4: `no host answered — see: fleet doctor`.
+  - Without other ssh hosts it behaves as `fleet tmux enter` on the default :Host:.
+
+  ***acceptance tests***
+  - The default :Host: `workstation` has no `api` session; `laptop` has `api-server`.
+    - `fleet enter api` prints `→ laptop: api-server` and attaches on `laptop`.
+
+> spec: §tmux.last
+- `fleet tmux last` attaches to the most recently attached :TmuxSession: other than the current one.
+  - When the current one is the only one it prints `fleet: already in the only session (<name>)` and exits 0.
+  - Without any :TmuxSession: it exits 3 as in §tmux.resolve.
+
+> spec: §tmux.new
+- `fleet tmux new [name] [-d] [-C <dir>] [-- cmd…]` attaches to the :TmuxSession: `name` (default `main`), creating it when it does not exist.
+  - It is created detached, in `<dir>` when given, running `cmd` when given.
+  - A relative `<dir>` is taken from the current directory; `~` and `~/…` are expanded.
+  - `-d` creates without attaching and prints `created (detached): <name>`.
+  - An existing session with a `cmd` prints `fleet: session '<name>' already exists — ignoring the command`.
+  - An existing session with `-d` and no `cmd` prints `fleet: session '<name>' already exists`.
+
+> spec: §tmux.kill
+- `fleet tmux kill <query> [-f]` kills the :TmuxSession: the :TmuxQuery: resolves to and prints `killed: <name>`.
+  - Without `-f` it asks on the terminal `kill session <name> on <host label>? [y/N]`; `y`, `Y`, `yes`, `Yes` or `YES` confirm.
+  - Any other answer prints `fleet: aborted` and kills nothing.
+  - Without a terminal to ask on it exits 3: `kill: no terminal to confirm on (use -f)`.
+
+> spec: §tmux.rename
+- `fleet tmux rename <query> <name>` renames the :TmuxSession: the :TmuxQuery: resolves to and prints `renamed: <old> → <new>`.
+  - Renaming `fleet` (any case) first prints a warning that a binding on it breaks.
+  - A sanitized name that another :TmuxSession: has exits 1: `a session named '<name>' already exists on <host label>`.
+
+  ***acceptance tests***
+  - `fleet tmux rename alpha "fleet test gamma"` on a tmux session without a Claude :Session: prints `renamed: fleet-test-alpha → fleet-test-gamma`.
+
+> spec: §tmux.rename-claude
+- When exactly one Claude :Session: lives in the :TmuxSession: and it has one window and one pane, `fleet tmux rename` does a :TitleRename: with :TmuxNameSync: instead.
+  - The title is the `<name>` as typed, trimmed and cut to 64 characters.
+  - Sent: it prints `renamed Claude session <old title> → <title>` and the tmux note.
+  - In :RenameHold: or on an error it prints `fleet: Claude title unchanged (<why>); renaming tmux only — the next title change overwrites it` and renames only tmux.
+
+  ***acceptance tests***
+  - An idle Claude :Session: alone in tmux session `app-3f`: `fleet tmux rename app-3f "Fix Login"` types `/rename Fix Login` and the tmux session becomes `fix-login`.
+
+> spec: §tmux.span
+- An idle threshold is `<n>m`, `<n>h`, `<n>d`, or a bare number of hours, at most `3650d`.
+  - Anything else fails: `bad duration '<v>' (use 30m, 12h, 7d, or a number of hours)`.
+  - Above the maximum fails: `duration '<v>' is out of range (max 3650d)`.
+
+> spec: §tmux.stale-classify
+- `fleet tmux stale [--older-than <span>]` sorts every :TmuxSession: into kept or candidate; the first matching reason keeps it.
+  - `here` (`you are here`): the current session.
+  - `attached` (`attached`): a client is attached.
+  - `infra` (`infrastructure`): its name is `fleet`, any case.
+  - `claude` (`claude: <label> <status>`): a live Claude :Session: is in it.
+  - `unknown` (`no pane info`): tmux reports no pane for it.
+  - `running`: a pane runs a command that is no :IdleShell: (`running: <cmd>`), has a suspended job (`suspended job`), a child process (`background job`), or is in copy mode (`copy-mode`).
+  - `recent` (`idle <age>`): idle for less than the threshold (default `24h`).
+  - Idle time: the shorter of the time since its last attach (else creation) and since its last activity (else last attach).
+  - The rest are candidates, idle longest first.
+
+  ***acceptance tests***
+  - `fleet tmux stale --older-than 0 --json` with an idle shell session `fleet-test-idle` and `fleet-test-busy` running `sleep 300`.
+    - The candidates are only `fleet-test-idle`; `fleet-test-busy` is kept with class `running`.
+
+> spec: §tmux.stale-claude-check
+- `fleet tmux stale` places live Claude :Session: items in their :TmuxSession: by pane id and by tty, and reports whether that check can be trusted.
+  - `--no-fleet-check` skips it (`claude_problem` `skipped`).
+  - A failed discovery, a :Session: whose pane id and tty point to different tmux sessions, or a tmux :Session: matching no live pane make the check untrusted.
+  - Untrusted with `--kill` or `-q` exits 1: `refusing to kill: cannot check for live Claude sessions (<why>)` (`list` for `-q`), with a hint to use `--no-fleet-check`.
+  - Untrusted otherwise prints `fleet: live-Claude check SKIPPED (<why>) — a listed session may be doing real work`.
+
+> spec: §tmux.stale-output
+- `fleet tmux stale` lists the candidates and kills nothing without `--kill`.
+  - Header: `stale candidates (idle > <span>, no Claude session):`, or `CLAUDE CHECK SKIPPED` in place of `no Claude session`.
+  - A candidate line: name, `<windows>w`, `idle <age>` and its first pane's command.
+  - A `kept:` line names the `claude` and `infra` ones with their reason, and the others too when at most 6 are kept, else counts them by class.
+  - It ends with `<n> candidate(s) — close it/them with: fleet tmux stale --kill`.
+  - No candidate prints `no stale sessions`; `-q` prints only candidate names.
+
+> spec: §tmux.stale-json
+- `fleet tmux stale --json` prints `{ candidates, kept, claude_checked, claude_problem }`.
+  - `candidates`: `[{ name, idle_secs, windows, command }]`, `command` `-` when unknown.
+  - `kept`: `[{ name, reason, class }]`.
+  - `claude_checked`: `true` when the cross-check ran and is trusted; `claude_problem`: why not, else `null`.
+
+> spec: §tmux.stale-kill
+- `fleet tmux stale --kill` kills candidates, each confirmed on the terminal unless `-f`.
+  - The question: `kill '<name>' (idle <age>)? [y/N]`, with `, CLAUDE CHECK SKIPPED` after the age when the check is not trusted.
+  - Right before each kill it checks again: gone, attached now, or a pane with a child process skips it.
+  - A skip prints `fleet: '<name>' <gone already | attached now | started work> — skipped` and `skipped: <name>`.
+  - A kill prints `killed: <name>`; no kill at all prints `fleet: nothing killed`.
+  - `--no-fleet-check` with `--kill -f` exits 1 before anything runs.
