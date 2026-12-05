@@ -1,0 +1,366 @@
+---
+description: Fleet's architecture fragment - the CLI, the web server and UI, their background loops, stores and the systems they call.
+boundaries: [crates/*, crates/fleet/src/*, web/*, "!web/tests", "!web/bin", scripts]
+---
+
+> The repo's container (:Fleet:, a service with repo: fleet) is declared in the central landscape.
+> Until it is, a compile of this fragment reports the landscape references it cannot resolve.
+
+***elements***
+
+- :RustCrate: is a component "fleet CLI and library".
+  - code: crates/fleet
+  - tech: Rust
+  - The `fleet` binary and the library under it: discovers and drives agent sessions on a machine, manages tmux sessions, dispatches commands to other hosts over ssh, and owns the config file.
+
+- :Core: is a component "Core library" in :RustCrate:.
+  - code: crates/fleet/src/core
+  - Pure logic and thin process wrappers, no printing: discovery, backends (tmux, iTerm), titles, tmux sessions, config, hosts, briefs, stacks, recovery, bots, repos, pull requests, Productive tasks, usage and fallback.
+
+- :Discovery: is a component "Session discovery" in :Core:.
+  - code: crates/fleet/src/core/discovery.rs, crates/fleet/src/core/background.rs, crates/fleet/src/core/harness.rs, crates/fleet/src/core/context.rs
+  - Builds the list of live sessions from Claude Code's registry, Codex and pi processes, ps and the terminals, with status, background work and context use.
+
+- :Backend: is a component "Terminal backends" in :Core:.
+  - code: crates/fleet/src/core/backend.rs
+  - Reads a session's screen, types into it, presses keys, focuses and spawns, through tmux or iTerm.
+
+- :Naming: is a component "Session titles" in :Core:.
+  - code: crates/fleet/src/core/naming.rs, crates/fleet/src/core/title.rs
+  - Generates short titles with a model, keeps them in the name cache and derives the one display title.
+
+- :TmuxSessions: is a component "tmux sessions" in :Core:.
+  - code: crates/fleet/src/core/tmux.rs
+  - Lists, creates, enters, renames and kills tmux sessions and finds stale ones.
+
+- :ConfigAndHosts: is a component "Config and hosts" in :Core:.
+  - code: crates/fleet/src/core/config.rs, crates/fleet/src/core/hosts.rs, crates/fleet/src/core/tools.rs
+  - Reads and patches the config file, resolves the target host and dispatches a command over ssh.
+
+- :Recovery: is a component "Session recovery" in :Core:.
+  - code: crates/fleet/src/core/snapshot.rs, crates/fleet/src/core/sleep.rs, crates/fleet/src/core/done.rs, crates/fleet/src/core/snooze.rs
+  - Records what runs, marks it dormant after a reboot and restores it; keeps the done, snoozed and slept states.
+
+- :BriefsAndStacks: is a component "Briefs and stacks" in :Core:.
+  - code: crates/fleet/src/core/brief.rs, crates/fleet/src/core/stack.rs, crates/fleet/src/core/grouping.rs
+  - The session brief and stack files (format, merge rules, storage) and smart grouping of sessions.
+
+- :Bots: is a component "Bots and schedules" in :Core:.
+  - code: crates/fleet/src/core/jobs.rs, crates/fleet/src/core/schedule.rs, crates/fleet/src/core/gh_watch.rs
+  - Agent sessions a host starts from a recipe on a schedule or a GitHub trigger, and one-off sessions started later.
+
+- :BotRuns: is a job "Bot and scheduled runs" in :Bots:.
+  - code: crates/fleet/src/core/jobs.rs, crates/fleet/src/core/schedule.rs
+  - Starts one bot's agent session, or one scheduled session, in a new tmux session and records the run.
+
+- :BotsTick: is a scheduler "Bots tick" in :Cli:.
+  - code: crates/fleet/src/cli/jobs.rs
+  - tech: launchd agent, every minute
+  - Runs `fleet bots tick`, which fires due bots and scheduled sessions and records missed ones.
+
+- :WorkSources: is a component "Repos, PRs and tasks" in :Core:.
+  - code: crates/fleet/src/core/repos.rs, crates/fleet/src/core/prs.rs, crates/fleet/src/core/git.rs, crates/fleet/src/core/tasks.rs, crates/fleet/src/core/gh_identity.rs, crates/fleet/src/core/spec_map.rs
+  - Keeps checkouts fresh, lists the pull requests and Productive tasks that need the user, acts on GitHub as a GitHub App, and builds spec maps.
+
+- :ReposSync: is a scheduler "Repos sync" in :Cli:.
+  - code: crates/fleet/src/cli/repos.rs
+  - tech: launchd agent
+  - Runs `fleet repos sync` on a timer: fetch and fast-forward every repo under the configured roots.
+
+- :UsageAndLoad: is a component "Usage, fallback and load" in :Core:.
+  - code: crates/fleet/src/core/usage.rs, crates/fleet/src/core/fallback.rs, crates/fleet/src/core/load.rs
+  - Reads Claude and ChatGPT plan limits, picks a fallback harness for a spawn at its limit, and reads the machine's load.
+
+- :Cli: is a component "CLI" in :RustCrate:.
+  - code: crates/fleet/src/cli, crates/fleet/src/main.rs, crates/fleet/src/error.rs, crates/fleet/src/lib.rs
+  - Parses arguments and renders text or JSON for every command; no discovery or backend logic.
+
+- :Tui: is a component "watch dashboard" in :RustCrate:.
+  - code: crates/fleet/src/tui
+  - tech: ratatui
+  - The live terminal dashboard, `fleet watch`, the default command.
+
+- :Desktop: is a component "Fleet.app".
+  - code: crates/fleet-desktop
+  - tech: Tauri 2
+  - A macOS shell around the web UI that opens this machine's server or a fallback one.
+
+- :WebServer: is a component "Web server".
+  - code: web/server.mjs, web/lib
+  - tech: Node >= 22, node: built-ins only
+  - Runs on every host: serves the UI and the HTTP API for its own sessions, merges and proxies its peers', and runs the background loops and bridges.
+
+- :WebApi: is a component "HTTP API" in :WebServer:.
+  - code: web/lib/api.mjs, web/lib/app.mjs, web/lib/http.mjs, web/lib/fleet.mjs, web/lib/fleet-cli.mjs, web/lib/snapshot.mjs, web/lib/util.mjs, web/lib/run.mjs
+  - The /api routes and the static UI; reads sessions through the `fleet` CLI and keeps a warm snapshot of the merged fleet.
+
+- :WebAccess: is a component "Access control" in :WebServer:.
+  - code: web/lib/auth.mjs, web/lib/guard.mjs, web/lib/peers.mjs, web/lib/relay.mjs
+  - Token auth, the Host and Origin guard, peer proxying and the filtered CONNECT relay.
+
+- :WebSessions: is a component "Session chat and control" in :WebServer:.
+  - code: web/lib/backends.mjs, web/lib/kill.mjs, web/lib/spawn.mjs, web/lib/spawn-dirs.mjs, web/lib/dormant.mjs, web/lib/queue.mjs, web/lib/transcript.mjs, web/lib/questions.mjs, web/lib/uploads.mjs, web/lib/files.mjs, web/lib/touched.mjs, web/lib/complete.mjs, web/lib/editor.mjs, web/lib/keep.mjs, web/lib/untrusted.mjs, web/lib/claude-login.mjs
+  - Peek, send, keys and kill; spawning; the prompt queue; transcripts, uploads, file links and autocomplete in the chat.
+
+- :WebBriefs: is a component "Briefs, titles, stacks and grouping" in :WebServer:.
+  - code: web/lib/briefs.mjs, web/lib/brief-extract.mjs, web/lib/brief-format.mjs, web/lib/titles.mjs, web/lib/autoname.mjs, web/lib/stacks.mjs, web/lib/grouping.mjs
+  - Generates and serves session briefs and titles, syncs stacks and runs smart grouping for the board.
+
+- :BackgroundLoops: is a job "Web background loops" in :WebServer:.
+  - code: web/server.mjs
+  - tech: in-process timers
+  - Auto-naming, brief generation, stack sync, grouping, host load and relief, usage alerts and restore on boot, each on its own interval.
+
+- :Bridges: is a component "Connections" in :WebServer:.
+  - code: web/lib/slack.mjs, web/lib/github.mjs, web/lib/productive.mjs, web/lib/agent-talk
+  - A session follows a Slack thread, a pull request or a Productive task: what happens there is typed into it, and it answers there.
+
+- :BridgePollers: is a job "Connection pollers" in :Bridges:.
+  - code: web/lib/slack.mjs, web/lib/github.mjs, web/lib/productive.mjs
+  - tech: in-process timers on the bridge host
+  - Poll Slack, GitHub and Productive for new events on the connected threads, pull requests and tasks, and put idle connected sessions to sleep.
+
+- :Review: is a component "Diff reviewer and maps" in :WebServer:.
+  - code: web/lib/diff.mjs, web/lib/reviews.mjs, web/lib/review-prs.mjs, web/lib/pr-notes.mjs, web/lib/pr-state.mjs, web/lib/asks.mjs, web/lib/spec-map.mjs, web/lib/spec-map-annotations.mjs, web/lib/architectures.mjs, web/lib/arch-talk.mjs
+  - The live diff of a session's worktree with comment threads and side questions, PR review without a session, the spec map and architecture maps.
+
+- :WebHostCare: is a component "Load, usage, repos and bots" in :WebServer:.
+  - code: web/lib/load.mjs, web/lib/relief.mjs, web/lib/usage.mjs, web/lib/repos.mjs, web/lib/jobs.mjs, web/lib/config.mjs
+  - Host load and relief, subscription fallback settings, the repos and bots settings, and the config reader.
+
+- :Features: is a component "Optional features" in :WebServer:.
+  - code: web/lib/features.mjs, web/lib/inbox.mjs, web/lib/inbox-slack.mjs, web/lib/operator.mjs, web/lib/code.mjs, web/lib/transcribe.mjs, web/lib/memos.mjs, web/lib/notes.mjs, web/lib/focus.mjs, web/lib/beads.mjs
+  - The switchable features: Inbox, Voice operator, VS Code in Fleet, Dictation, Voice memos, Brain, Focus mode and Beads.
+
+- :InboxScan: is a job "Inbox scan" in :Features:.
+  - code: web/lib/inbox.mjs, web/lib/inbox-slack.mjs
+  - tech: in-process timers on the inbox host
+  - Rebuilds the inbox from pull requests, Productive tasks, sessions, Slack and mail, and writes the brief of the day.
+
+- :WebUi: is a component "Web UI".
+  - code: web/ui
+  - tech: React, shadcn/ui, Vite, PWA
+  - The keyboard-first desktop and phone UI: session list and board, chat, briefs, diff reviewer, settings and the feature screens.
+
+- :ArchViewer: is a component "Architecture map viewer".
+  - code: web/arch-viewer
+  - A synced copy of the dependency-free viewer that turns a model JSON into the architecture map page.
+
+- :Scripts: is a component "Scripts".
+  - code: scripts
+  - The deploy script every host runs after a push, the arch-viewer sync and the feature guide.
+
+- :StateFiles: is a datastore "Fleet state files".
+  - tech: JSON and markdown files under ~/.local/state/fleet and ~/.claude
+  - evidence: crates/fleet/src/core/snapshot.rs, web/lib/briefs.mjs
+  - Per-host files: the snapshot, briefs, stacks, queues, links of connections, caches and the name cache.
+
+- :ConfigFile: is a datastore "Config file".
+  - tech: JSON, ~/.config/fleet/config.json
+  - evidence: crates/fleet/src/core/config.rs
+  - One file per machine: hosts, web server and every feature's settings. The CLI writes it, the web server reads it.
+
+***relations***
+
+- :Cli: uses :Core: — every command's logic
+
+- :Tui: uses :Core: — sessions for the dashboard
+
+- :ConfigAndHosts: calls :RustCrate: — the same command on another host, `ssh <host> fleet --local <args>`
+  - via: ssh
+  - contract: none
+  - evidence: crates/fleet/src/core/hosts.rs (the CLI's own arguments, docs/cli.md)
+  - tags: nocontract
+
+- :Backend: uses :TmuxSessions: — tmux panes and windows of sessions
+
+- :Naming: calls :Llm: — short session titles from `claude -p --model haiku`
+  - via: claude CLI
+  - evidence: crates/fleet/src/core/naming.rs
+
+- :WorkSources: calls :GitHub: — pull requests, reviews and checkouts
+  - via: gh CLI, git
+  - evidence: crates/fleet/src/core/prs.rs
+
+- :WorkSources: calls :Api: — open Productive tasks and status changes
+  - via: Productive REST API (curl)
+  - contract: none
+  - evidence: crates/fleet/src/core/tasks.rs
+  - tags: nocontract
+
+- :UsageAndLoad: calls :Llm: — plan limits of the Claude and ChatGPT subscriptions
+  - evidence: crates/fleet/src/core/usage.rs
+
+- :Core: stores in :StateFiles: — snapshot, briefs, stacks, names, schedules, bots runs
+
+- :ConfigAndHosts: stores in :ConfigFile: — reads and patches the config
+
+- :BotsTick: enqueues :BotRuns: — due bots and scheduled sessions
+  - evidence: crates/fleet/src/cli/jobs.rs
+
+- :WebApi: uses :RustCrate: — `fleet list --json` and the other commands the server needs
+  - via: child process
+  - evidence: web/lib/fleet-cli.mjs
+
+- :WebApi: calls :WebServer: — a peer's own sessions and every request for that peer, once, with ?local=1
+  - via: HTTP over the tailnet
+  - contract: none
+  - evidence: web/lib/api.mjs (the same HTTP API, plain/internal/core)
+  - tags: nocontract
+
+- :WebUi: calls :WebApi: — everything the UI shows and does
+  - via: HTTP, /api
+  - contract: none
+  - evidence: web/ui/src/api (the HTTP API, plain/internal/core)
+  - tags: nocontract
+
+- :Desktop: uses :WebUi: — the UI in a native window
+  - evidence: crates/fleet-desktop/src/server.rs
+
+- :WebServer: stores in :StateFiles: — queues, links, briefs, inbox, load and relief state
+
+- :WebServer: stores in :ConfigFile: — reads the config; writes go through `fleet config set`
+  - evidence: web/lib/config.mjs
+
+- :WebBriefs: calls :Llm: — briefs, titles, stack briefs and groups from `claude -p`
+  - via: claude CLI
+  - evidence: web/lib/briefs.mjs
+
+- :Bridges: calls :Slack: — thread messages in and replies out
+  - via: Slack Web API
+  - evidence: web/lib/slack.mjs
+
+- :Bridges: calls :GitHub: — review requests, review threads and mentions on followed pull requests
+  - via: gh CLI
+  - evidence: web/lib/github.mjs
+
+- :Bridges: calls :Api: — comments and changes on followed Productive tasks
+  - via: Productive REST API
+  - contract: none
+  - evidence: web/lib/productive.mjs
+  - tags: nocontract
+
+- :Bridges: uses :WebSessions: — types what happens in a connected thread, pull request or task into its session
+
+- :Cli: calls :WebApi: — `fleet slack`, `fleet github` and `fleet productive` (connect, reply) through this machine's server
+  - via: HTTP to loopback (curl)
+  - contract: none
+  - evidence: crates/fleet/src/cli/slack.rs
+  - tags: nocontract
+
+- :Review: calls :GitHub: — pull request diffs, states and review notes
+  - via: gh CLI
+  - evidence: web/lib/pr-notes.mjs
+
+- :Review: calls :Llm: — side questions on a fork of the session
+  - via: claude CLI
+  - evidence: web/lib/asks.mjs
+
+- :Features: calls :Llm: — operator replies, transcription, text to speech and memo titles
+  - via: OpenAI and ElevenLabs HTTP APIs, claude CLI
+  - evidence: web/lib/transcribe.mjs
+
+- :InboxScan: calls :Slack: — the user's Slack, read-only, for what waits on them
+  - via: Slack Web API, user token
+  - evidence: web/lib/inbox-slack.mjs
+
+***entities***
+
+- :ConfigRecord: lives in :ConfigFile: — The machine's config: hosts, web server and every feature's settings.
+  - code: crates/fleet/src/core/config.rs
+  - owner: :ConfigAndHosts:
+
+- :NameCache: lives in :StateFiles: — Generated session titles by session id (~/.claude/fleet-names.json).
+  - code: crates/fleet/src/core/naming.rs
+  - owner: :Naming:
+
+- :Snapshot: lives in :StateFiles: — What ran on this host in this boot, for restoring dormant and recently closed sessions (snapshot.json).
+  - code: crates/fleet/src/core/snapshot.rs
+  - owner: :Recovery:
+
+- :DoneMark: lives in :StateFiles: — A session that reported its work done, with its note (done.json).
+  - code: crates/fleet/src/core/done.rs
+  - owner: :Recovery:
+
+- :SnoozeMark: lives in :StateFiles: — A session set aside until a time (snooze.json).
+  - code: crates/fleet/src/core/snooze.rs
+  - owner: :Recovery:
+
+- :Brief: lives in :StateFiles: — One session's brief: a markdown file with frontmatter (briefs/<session id>.md).
+  - code: crates/fleet/src/core/brief.rs, web/lib/briefs.mjs
+  - owner: :BriefsAndStacks:
+
+- :Stack: lives in :StateFiles: — One session stack: its members, lead and stack brief (stacks/).
+  - code: crates/fleet/src/core/stack.rs, web/lib/stacks.mjs
+  - owner: :BriefsAndStacks:
+
+- :Groups: lives in :StateFiles: — The board's smart groups of sessions (groups.json).
+  - code: crates/fleet/src/core/grouping.rs, web/lib/grouping.mjs
+  - owner: :BriefsAndStacks:
+
+- :ScheduledSession: lives in :StateFiles: — A one-off session to start later on this host (schedule.json).
+  - code: crates/fleet/src/core/schedule.rs
+  - owner: :Bots:
+
+- :BotRun: lives in :StateFiles: — One bot's runs and state (jobs/).
+  - code: crates/fleet/src/core/jobs.rs
+  - owner: :Bots:
+
+- :PrCache: lives in :StateFiles: — The pull requests that need the user, cached, with the seen and dismissed ones (prs.json, prs-seen.json, prs-dismissed.json).
+  - code: crates/fleet/src/core/prs.rs
+  - owner: :WorkSources:
+
+- :TaskCache: lives in :StateFiles: — The user's open Productive tasks, cached (tasks.json).
+  - code: crates/fleet/src/core/tasks.rs
+  - owner: :WorkSources:
+
+- :RepoSyncState: lives in :StateFiles: — When each repo was last synced and how (repos.json).
+  - code: crates/fleet/src/core/repos.rs
+  - owner: :WorkSources:
+
+- :UsageState: lives in :StateFiles: — Cached plan usage and a manual fallback override (fleet-usage.json, usage-override.json).
+  - code: crates/fleet/src/core/usage.rs, crates/fleet/src/core/fallback.rs
+  - owner: :UsageAndLoad:
+
+- :LoadState: lives in :StateFiles: — This host's load level, its alerts and the relief actions taken (load.json, load-alerts.json, relief.json).
+  - code: web/lib/load.mjs, web/lib/relief.mjs
+  - owner: :WebHostCare:
+
+- :PromptQueue: lives in :StateFiles: — Messages waiting for a busy session, per session (prompt-queue.json).
+  - code: web/lib/queue.mjs
+  - owner: :WebSessions:
+
+- :ConnectionLink: lives in :StateFiles: — A session's connection to a Slack thread, a pull request or a Productive task (slack-links.json, github-links.json, productive-links.json).
+  - code: web/lib/slack.mjs, web/lib/github.mjs, web/lib/productive.mjs
+  - owner: :Bridges:
+
+- :ReviewThread: lives in :StateFiles: — Comment threads of the diff reviewer, anchored on diff lines (reviews/).
+  - code: web/lib/reviews.mjs
+  - owner: :Review:
+
+- :SpecMapCache: lives in :StateFiles: — Built spec maps and their agent annotations (spec-maps/).
+  - code: web/lib/spec-map.mjs, web/lib/spec-map-annotations.mjs
+  - owner: :Review:
+
+- :ArchitectureModel: lives in :StateFiles: — A built architecture map's model JSON (architectures/).
+  - code: web/lib/architectures.mjs
+  - owner: :Review:
+
+- :InboxState: lives in :StateFiles: — The inbox items and the brief of the day (inbox.json).
+  - code: web/lib/inbox.mjs
+  - owner: :Features:
+
+***flows***
+
+- :SendToSession: is a flow "Type into a session from the phone".
+  - The user writes in a session's chat on any host's web UI; the request reaches the session's host and is typed into its terminal.
+  - :WebUi: -> :WebApi: send the message to the session's host
+  - :WebApi: -> :WebServer: proxy once to the peer that runs the session
+  - :WebApi: -> :RustCrate: on that host, resolve the session and type the text into its tmux pane
+
+- :ConnectedThread: is a flow "A session answers in a Slack thread".
+  - A session connected to a Slack thread gets each new message typed in and answers with `fleet slack reply`.
+  - :BridgePollers: -> :Slack: read new messages of the connected thread
+  - :Bridges: -> :WebSessions: type the message into the connected session
+  - :Cli: -> :WebApi: `fleet slack reply` posts the answer through the bridge host
+  - :Bridges: -> :Slack: post the reply in the thread
