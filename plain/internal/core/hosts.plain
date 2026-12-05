@@ -1,0 +1,210 @@
+---
+description: "How a command or a web request reaches another host: the CLI's ssh dispatch, `fleet exec` and `fleet ssh`, web peers and proxying, shared hosts and the relay."
+key: hosts
+import:
+  - internal/fleet
+exported_concepts:
+  - ":TargetHost:"
+  - ":SharedHost:"
+  - ":HostRoute:"
+---
+
+***definitions***
+
+- :TargetHost: is the :Host: one :FleetCli: invocation acts on, decided once before the command runs.
+
+- :DefaultHostCommand: is a tmux-session command, whose :TargetHost: defaults to `defaultHost` rather than :ThisHost:: `tmux …`, `enter`, `last`, `new`, `exec` and `ssh`.
+
+- :RemoteHop: is the ssh call that runs a command on a remote :TargetHost:: `ssh <options> <destination> sh -c '<script>'`, where the script runs `fleet --local --as-host <name> <args>` there.
+
+- :CapturedHop: is a :RemoteHop: whose output the :FleetCli: reads instead of showing, such as one host's answer in `fleet list --all-hosts` or `fleet doctor`.
+
+- :SharedHost: is a :Host: with `hosts.<name>.shared` set to `true` in the :Config: of the machine that reads it: a shared shed, not one of the :User:'s own hosts.
+
+- :HostRoute: is an :HttpApi: route that acts on one named :Host:, such as `/api/hosts/<host>/spawn` or `/api/hosts/<host>/sessions/<id>/peek`.
+
+- :Relay: is the optional HTTP `CONNECT` proxy a :WebServer: runs from `web.relay`, so a :Peer: that cannot reach a host can tunnel through this one.
+  - `listen`: `"<ip>:<port>"`, `[…]` for IPv6.
+  - `via`: an upstream proxy `http://host:port`, or none to dial directly.
+  - `allow`: the exact `host:port` targets it tunnels to.
+
+***functional specs***
+
+> spec: §hosts.target
+- The :TargetHost: is `-H <name>` (or `--host`), else `FLEET_HOST` when it is not blank, else a default.
+  - The default is `defaultHost` for a :DefaultHostCommand:, and :ThisHost: for every other command.
+  - `--local` makes :ThisHost: the :TargetHost:, whatever else is given.
+  - The global options `-H`, `--local` and `-n` are accepted before or after the subcommand.
+
+> spec: §hosts.target-names
+- A :TargetHost: name is resolved against the :Config::
+  - `self`'s name, and `local`, `localhost` and `self` in any letter case, mean :ThisHost:.
+  - A configured :Host: is reached at its `ssh` destination.
+  - A configured :Host: with no `ssh` fails with `host '<name>' has no ssh destination — set it with: fleet config set hosts.<name>.ssh <alias>`.
+  - A `hosts.<name>` entry that does not parse fails with `host '<name>' is malformed in the config — see: fleet config show`.
+  - A name not in the :Config: is used as an ssh destination as it is.
+  - An empty `--host` fails with `--host is empty`.
+
+  ***acceptance tests***
+  - With no :Config:, `fleet -n -H some-alias tmux list` prints an ssh command to `some-alias`; with `hosts.noaddr: { "ssh": null }`, `fleet -H noaddr list` fails with `no ssh destination`.
+
+> spec: §hosts.dispatch
+- A command whose :TargetHost: is not :ThisHost: runs there through a :RemoteHop:, with the same arguments.
+  - `-H`, `--host`, `--as-host`, `--local`, `-n` and `--dry-run` are removed from the arguments; nothing after `--` is touched.
+  - `--as-host <name>` passes the name this :Config: knows the :TargetHost: by; the remote tags the rows it prints with it.
+  - The remote side runs with `--local`, so it never hops again: a :Host: reaches only the hosts of its own :Config:.
+  - Commands that handle hosts themselves are not dispatched: `list --all-hosts`, `list --mine`, `list --shared`, `doctor`, `install`, `exec`, `ssh`, `done`, `_probe`, `brief --edit`, `brief --open` and `stack edit`.
+
+  ***acceptance tests***
+  - With `defaultHost` `workstation` at ssh `devbox`, `fleet -n tmux list` prints an ssh command to `devbox` containing `--local --as-host workstation tmux list`, and `fleet -n list --json` runs locally.
+
+> spec: §hosts.remote-binary
+- The :RemoteHop: script looks for `fleet` on the remote :Host: in this order:
+  - `hosts.<name>.fleetBin` when set (`~/…` means the remote home), and only there;
+  - otherwise `~/.local/bin/fleet`, then `fleet` on the remote `PATH`.
+  - When none is executable it prints `fleet: not installed on <name> — run: fleet install --host <name>` and exits 127.
+
+> spec: §hosts.forwarded-env
+- The :RemoteHop: script exports `FLEET_CMD`, `FLEET_JOB_RUN`, `FLEET_GH_IDENTITY`, `FLEET_DEBUG` and `FLEET_DRY_RUN` when they are set and not empty.
+  - Each value is single-quoted so it reaches the remote `fleet` byte for byte.
+  - `FLEET_CONFIG` is never forwarded: the remote uses its own :Config:.
+
+  ***acceptance tests***
+  - With `FLEET_DRY_RUN` set to `it's $(rm -rf ~)`, the remote `fleet` sees that exact string and no command substitution runs.
+
+> spec: §hosts.dir-args
+- A `--dir` or `-C` value of a dispatched command is rewritten so it means the same place on the remote :Host::
+  - A path under this machine's `$HOME` becomes `~/…`, and `$HOME` itself becomes `~`.
+  - Another absolute path is kept.
+  - A relative path fails with `<flag> must be absolute or ~/… when targeting another host (got '<value>')`.
+  - Arguments after `--` are never rewritten.
+
+  ***acceptance tests***
+  - `fleet -n -H workstation spawn --dir $HOME/Code/project go` prints a hop with `--dir ~/Code/project`; `--dir relative/x` fails with a message containing `absolute`.
+
+> spec: §hosts.ssh-options
+- Every ssh, scp and rsync call to a :Host: carries these options:
+  - `ConnectTimeout=<FLEET_CONNECT_TIMEOUT>`, default 5 seconds; `ServerAliveInterval=15`; `ServerAliveCountMax=3`.
+  - Connection sharing: `ControlMaster=auto`, `ControlPath=~/.ssh/fleet-mux-%C`, `ControlPersist=60`, unless `FLEET_MUX=0` or `~/.ssh` does not exist.
+  - `-t` when both stdin and stdout are terminals; otherwise `-T` and `BatchMode=yes`. A :CapturedHop: always gets `-T` and `BatchMode=yes`.
+
+> spec: §hosts.unreachable
+- An ssh failure (ssh exit code 255) of a :RemoteHop: prints `fleet: cannot reach '<name>' (ssh <destination> failed) — is the network/VPN up?` and `check:  ssh -v <destination> true`, and exits 4.
+  - Any other exit code of the remote command is the command's own exit code.
+
+  ***acceptance tests***
+  - With `hosts.workstation.ssh` pointing at a destination that refuses connections, `fleet -H workstation list` exits 4 and stderr contains `cannot reach 'workstation'`.
+
+> spec: §hosts.captured-hop
+- A :CapturedHop: is killed after `FLEET_REMOTE_TIMEOUT` seconds (default 15) and explains a failure in one line:
+  - `timed out after <n>s`;
+  - exit 255: `unreachable (ssh <destination> failed)`;
+  - exit 127: `fleet not installed there — run: fleet install --host <name>`;
+  - another code: `exited <code>`, with the last stderr line after `: ` when there is one.
+
+> spec: §hosts.dry-run
+- `-n`, `--dry-run` or `FLEET_DRY_RUN=1` (also `true` or `yes`) makes the :FleetCli: print each command it would run, shell-quoted, and run nothing.
+  - A dispatched command prints its :RemoteHop: and exits 0.
+  - `FLEET_DEBUG=1` prints each command on stderr as `fleet debug: …` and still runs it.
+
+> spec: §hosts.list-all-hosts
+- `fleet list --all-hosts` (`-a`) asks :ThisHost: and every :Host: with an ssh destination in parallel, and prints their :Session: rows.
+  - Each remote answers through a :CapturedHop: of `list --json`; every row's `host` is the name this :Config: knows that :Host: by.
+  - Text output prints one table per :Host: titled `FLEET @ <name>`; `--json` prints one array, each row with `shared` (§hosts.shared).
+  - A :Host: that fails is reported on stderr as `fleet: <name>: <reason>`, and the others are still listed.
+  - When no :Host: answers it exits 4 with `no host answered`.
+
+  ***acceptance tests***
+  - With hosts `laptop` (this machine) and `workstation` (unreachable), `fleet list --all-hosts` prints the `FLEET @ laptop` table, names `workstation` on stderr and exits 0.
+
+> spec: §hosts.exec
+- `fleet exec [-C <dir>] [-t] -- <cmd…>` runs a command on the :TargetHost:, outside tmux, in `<dir>` (default `~`), and exits with the command's own exit code.
+  - On :ThisHost: it runs `$SHELL -l -c` (default `/bin/sh`), so `PATH` matches an interactive shell.
+  - On a remote :Host: it runs `cd <dir> && exec <cmd…>` over ssh directly, not through the remote `fleet`; an ssh failure's 255 is passed through, not turned into 4.
+  - For a remote :Host: `<dir>` under `$HOME` becomes `~/…`; any other relative value fails with `--dir must be absolute or ~/… when targeting <name>`.
+  - `-t` gives the remote command a terminal when stdin and stdout are terminals.
+
+  ***acceptance tests***
+  - `fleet exec -- sh -c 'exit 7'` exits 7; `fleet -n -H workstation exec -C ~/x -- echo hi` prints an ssh command containing `cd "$HOME"/x && exec echo hi` and no `--local`.
+
+> spec: §hosts.ssh
+- `fleet ssh [cmd…]` opens a login shell on the :TargetHost:, or runs one command there, with no tmux.
+  - On :ThisHost: it replaces itself with `$SHELL -l` (default `/bin/sh`).
+  - On a remote :Host: it runs `exec "${SHELL:-/bin/sh}" -l`, or `exec <cmd…>`, over ssh with a terminal.
+  - On a remote :Host: without a terminal on stdin and stdout it fails with `'fleet ssh' needs a terminal (stdin/stdout is not a tty)` and exits 3.
+
+> spec: §hosts.web-peers
+- A :WebServer: treats each :Host: in its :Config: other than :ThisHost: that has a `web` URL as a :Peer:.
+  - A `web` URL of a :Peer: that is not `http://` or `https://` stops the :WebServer: at start with `config.hosts.<name>.web must be an http(s) url`.
+  - Trailing `/` characters of a `web` URL are dropped.
+  - A :Host: without `web` is no :Peer:, and its :Session: rows are not in the :WebServer:'s fleet.
+
+> spec: §hosts.fleet-merge
+- `GET /api/fleet` returns `{ self, hosts }`: :ThisHost:'s entry first, then one entry per :Peer: in :Config: order.
+  - Each :Peer: entry comes from that :Peer:'s `GET /api/fleet?local=1`, with a 6-second limit; every :Session: row's `host` is the :Peer:'s name in this :Config:.
+  - A :Peer: that fails gives `{ "name", "ok": false, "error": "unreachable: <reason>", "sessions": [] }`, and the other entries are still returned.
+  - `GET /api/fleet?local=1` returns only :ThisHost:'s entry.
+
+  ***acceptance tests***
+  - On `laptop` with peers `workstation` (answering, two :Session: items) and `box` (down), `GET /api/fleet` returns `laptop`, then `workstation` with two rows tagged `workstation`, then `box` with `ok: false` and an error starting `unreachable:`.
+
+> spec: §hosts.proxy-once
+- A :HostRoute: for a :Peer: is proxied to that :Peer: once, with `local=1` added to its query; a request that carries `local=1` is never proxied again.
+  - A :HostRoute: naming :ThisHost: is answered locally.
+  - A host that is neither :ThisHost: nor a :Peer:, or a :Peer: named in a request with `local=1`, answers 404 `unknown host: <host>`.
+  - The proxied request keeps its method, path, query and JSON body; the :Peer:'s status and JSON body are returned as they are.
+  - A :Peer: that does not answer within 20 seconds gives 504; one that cannot be reached gives 502; both with `peer <url> unreachable: <reason>`.
+  - A :Peer: answer that is not JSON gives 502 `peer returned non-JSON response`.
+  - An upload body is streamed to the :Peer: unbuffered, with a 15-minute limit.
+
+  ***acceptance tests***
+  - On `laptop`, `POST /api/hosts/workstation/spawn` reaches `workstation` as `POST /api/hosts/workstation/spawn?local=1`; `workstation` answers it locally and `laptop` returns its 200 and body.
+
+> spec: §hosts.peer-network
+- `hosts.<name>.webProxy` and `hosts.<name>.webConnect` change how the :WebServer: dials a :Peer:, for every request to it, streams included; the :FleetCli: ignores both.
+  - `webProxy`: an `http(s)://` proxy URL the :Peer:'s `web` URL is reached through; default direct.
+  - `webConnect`: a `host` or `host:port` dialled instead of the URL's own name; TLS server name and the `Host` header keep the URL's name.
+  - A value of the wrong form stops the :WebServer: at start with `config.hosts.<name>.webProxy must be an http(s) url` or `config.hosts.<name>.webConnect must be a host or host:port`.
+  - An unreachable proxy makes that :Peer: unreachable (§hosts.fleet-merge), nothing more.
+
+> spec: §hosts.peer-token
+- A :Peer: whose `web.auth` asks for a token gets it on every request as `Authorization: Bearer <token>`.
+  - The token is read from `hosts.<name>.webTokenFile` (`~` allowed) when set, else from the Keychain service `hosts.<name>.webTokenKeychain`.
+  - The file follows the rules of the access module's secrets: trimmed, at least 32 characters, refused when its group or others may read or write it.
+  - A token that cannot be read yet is tried again every 30 seconds; until then requests to that :Peer: go without it.
+
+> spec: §hosts.shared
+- `GET /api/fleet` stamps every host entry with `shared`: `true` for a :SharedHost: of the serving :WebServer:'s :Config:, else `false`, whatever the :Peer: says of itself.
+  - `fleet list --json --all-hosts` rows carry `shared` the same way, from this machine's :Config:.
+  - Only the JSON value `true` makes a :SharedHost:; `"yes"` or any other value does not.
+
+> spec: §hosts.list-mine-shared
+- `fleet list --mine` lists only the hosts that are not a :SharedHost:, and `fleet list --shared` only the :SharedHost: items, as `--all-hosts` does (§hosts.list-all-hosts).
+  - The two flags cannot be combined.
+
+> spec: §hosts.mine-view
+- The :WebUi:'s session views show the hosts of a host filter, kept in the browser as `fleet.hostFilter`; the default is `mine`.
+  - `mine`: every host that is not a :SharedHost:; when there is none, every host.
+  - `shared`: every :SharedHost:; `all`: every host.
+  - A pick of named hosts drops names no longer in the fleet; an empty pick falls back to `mine`.
+  - The waiting count counts only :Session: items on hosts that are not a :SharedHost:.
+
+  ***acceptance tests***
+  - With `laptop`, `workstation` and the :SharedHost: `shed`, a fresh browser lists the :Session: rows of `laptop` and `workstation` only; choosing Shared lists those of `shed`.
+
+> spec: §hosts.relay
+- With `web.relay` set, the :WebServer: runs a :Relay: on `listen` that answers `CONNECT <host>:<port>` only.
+  - A target in `allow` (compared in lower case, exact) is dialled through `via`'s own `CONNECT`, or directly without `via`; the client gets `200 Connection Established` and bytes flow both ways.
+  - A target not in `allow` gets 403 and nothing is dialled.
+  - Any request other than `CONNECT` gets 405 with `Allow: CONNECT`.
+  - An upstream that refuses or cannot be reached gives 502; one that does not answer within 10 seconds gives 504.
+  - A `listen` address that cannot be bound is tried again every 30 seconds; the :WebServer: keeps running.
+
+  ***acceptance tests***
+  - With `allow: ["git.example.com:443"]` and no `via`, `CONNECT git.example.com:443` gets `200 Connection Established` and a tunnel, and `CONNECT other.example.com:443` gets 403.
+
+> spec: §hosts.relay-config
+- The :WebServer: refuses to start on a `web.relay` it cannot use:
+  - `listen` that is not `"<ip>:<port>"` with an IP address, or that is `0.0.0.0` or `::`.
+  - `via` that is not a plain `http://host:port` URL (no path, query or credentials).
+  - `allow` that is empty or holds anything but exact `host:port` entries (no wildcard, no scheme).
