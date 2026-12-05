@@ -219,14 +219,6 @@ export function createPromptQueue({
       return s[sid] ? view(s, sid) : null;
     },
 
-    /** How many prompts wait per session id (for list badges). */
-    async counts() {
-      const s = await load();
-      const out = {};
-      for (const [sid, q] of Object.entries(s)) if (q.items.length) out[sid] = q.items.length;
-      return out;
-    },
-
     async get(session) {
       const sid = sidOf(session);
       return locked((s) => ({ result: view(s, sid) }));
