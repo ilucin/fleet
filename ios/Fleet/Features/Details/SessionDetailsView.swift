@@ -2,11 +2,11 @@ import SwiftUI
 
 /// The session's details as a bottom drawer (web: components/session/DetailsPanel.tsx, the mobile
 /// ⋯ drawer): header with name + regenerate, host · cwd, context; snooze and close top right
-/// (close takes two taps: the first arms it for 5 s and offers Deactivate beside it); then the
+/// (close takes two taps: the first arms it for 5 s and offers Pause beside it); then the
 /// stack, connections, brief and the ids.
 struct SessionDetailsView: View {
     var sessionID: String
-    /// After close / deactivate / snooze: back to the list.
+    /// After close / pause / snooze: back to the list.
     var onLeave: () -> Void
     /// "New session from here" (Hand off / Sibling).
     var onNewFromHere: (SpawnPrefill) -> Void = { _ in }
@@ -102,10 +102,10 @@ struct SessionDetailsView: View {
                     .accessibilityLabel("Snooze session")
                 }
                 if armed || sleeping {
-                    Button { Task { await deactivate() } } label: {
+                    Button { Task { await pause() } } label: {
                         HStack(spacing: 5) {
                             if sleeping { ProgressView().controlSize(.mini) } else { Image(systemName: "moon").font(.caption.weight(.semibold)) }
-                            Text("Deactivate").font(.subheadline.weight(.medium))
+                            Text("Pause").font(.subheadline.weight(.medium))
                         }
                         .padding(.horizontal, 10).frame(height: 34)
                         .foregroundStyle(Theme.foreground)
@@ -113,6 +113,7 @@ struct SessionDetailsView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(closing || sleeping)
+                    .accessibilityLabel("Pause session")
                     .transition(.scale(scale: 0.8).combined(with: .opacity))
                 }
                 Button { Task { await close() } } label: {
@@ -273,7 +274,7 @@ struct SessionDetailsView: View {
         } catch { app.show("Naming failed", error.localizedDescription, error: true) }
     }
 
-    /// Two taps: the first arms (5 s) and offers Deactivate; the second closes.
+    /// Two taps: the first arms (5 s) and offers Pause; the second closes (reason `closed`: "by you").
     private func close() async {
         guard !closing, !sleeping, let c = app.client, let s = session else { return }
         guard armed else {
@@ -291,6 +292,7 @@ struct SessionDetailsView: View {
             let r = try await c.kill(s)
             app.show("Closed \(r.name ?? String(s.session_id.prefix(8)))", (r.terminal ?? "done").replacingOccurrences(of: "-", with: " "))
             await app.refresh()
+            await app.loadDormant()
             dismiss()
             onLeave()
         } catch {
@@ -300,18 +302,20 @@ struct SessionDetailsView: View {
         }
     }
 
-    private func deactivate() async {
+    /// Pause (reason `paused`): ends it like Close, but keeps it under Paused to resume.
+    private func pause() async {
         guard !sleeping, !closing, let c = app.client, let s = session else { return }
         armTask?.cancel()
         sleeping = true
         do {
             let r = try await c.sleep(s)
-            app.show("Deactivated \(r.name ?? r.title ?? String(s.session_id.prefix(8)))", "Resume it from Inactive")
+            app.show("Paused \(r.name ?? r.title ?? String(s.session_id.prefix(8)))", "Resume it from Paused")
             await app.refresh()
+            await app.loadDormant()
             dismiss()
             onLeave()
         } catch {
-            app.show("Deactivate failed", error.localizedDescription, error: true)
+            app.show("Pause failed", error.localizedDescription, error: true)
             sleeping = false
             withAnimation(.snappy) { armed = false }
         }

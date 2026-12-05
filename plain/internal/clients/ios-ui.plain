@@ -1,5 +1,5 @@
 ---
-description: "The iOS app's screens for reading sessions: the session list with its scope, host and kind filters and stack groups, a session's chat with its messages, questions and file previews, and the details sheet with its actions."
+description: "The iOS app's screens for reading sessions: the session list with its scope, host and kind filters, stack groups and unread marks, the Paused and Closed sections with Peek and Resume, a session's chat with its messages, questions and file previews, and the details sheet with its actions."
 key: iosui
 import:
   - internal/fleet
@@ -23,6 +23,10 @@ exported_concepts:
 - :IosDetails: is the sheet of one :Session:'s details, opened from its :IosChat:, at half or full height.
 
 - :IosSnoozePicker: is the panel in :IosDetails: that snoozes or unsnoozes the :Session: (§life.snooze-route).
+
+- :IosUnread: is a :Session: whose model replied since it was last opened in a Fleet UI: its row's `unread` (§life.unread), unless the :IosApp: marked it read through a `replied_at` and no poll carries the mark yet; then it is :IosUnread: only when `replied_at` is past that mark.
+
+- :IosInactive: is one entry of a host's `GET …/dormant` answer (§recov.dormant-get): a paused entry from `dormant`, or a closed one from `closed`.
 
 ***functional specs***
 
@@ -52,6 +56,55 @@ exported_concepts:
   ***acceptance tests***
   - A waiting bot session counts under both `Bots` and `Sessions`; an idle one only under `Bots`.
 
+> spec: §iosui.unread-shown
+- The :IosApp: marks an :IosUnread: :Session: as Slack and Messages mark an unread conversation, with no text: a heavier title and a small filled dot in the accent colour.
+  - The chip row leads with an accent dot and `<n> unread`, the number of :IosUnread: sessions in the list as filtered, when there are any.
+
+> spec: §iosui.read-on-open
+- An open :IosChat: of an :IosUnread: :Session: posts `…/read` (§life.read-route): on open, and again each time a reply makes it :IosUnread: while it stays open; never on a poll alone.
+  - The mark is kept locally (the `replied_at` it read, then the answer's `readAt`) until a row's `read_at` reaches it, so the row shows read at once.
+  - A :Session: without a `replied_at`, or whose id starts with `pid-`, is not marked; a failed mark is dropped and not retried for the same reply.
+
+  ***acceptance tests***
+  - A spawned session replies and its row shows the unread dot; opening its chat posts `…/read` once and the next `GET /api/fleet` row has `unread: false`. A second reply while the chat stays open posts `…/read` once more.
+
+> spec: §iosui.inactive-sections
+- Under the live list the session list shows a `Paused` section, then a `Closed` section, each only when it has entries.
+  - They hold the :IosInactive: entries (paused: `dormant`, closed: `closed`) of the hosts of the :IosScope:, or only the chosen host, matching the search, most recently down first (`closedAt`, else `since`).
+  - The search matches, ignoring case, the entry's name, target, tmux session, host and its agent sessions' titles, names and cwds.
+  - Each header shows a chevron, a moon (`Paused`) or a clock (`Closed`) and `· <count>`; a tap opens or folds it, kept on the device (`list.pausedOpen`, `list.closedOpen`, both folded by default); while searching both show their matches open.
+  - The kind chips do not filter them.
+
+> spec: §iosui.inactive-poll
+- The :IosApp: asks `GET /api/hosts/:host/dormant` for every reachable host after a list poll at most every 30 seconds, after a pull-to-refresh, and after a pause, close, resume or forget.
+  - A 404 or 501 answer counts as nothing to show; any other failure keeps that host's last entries.
+
+> spec: §iosui.inactive-row
+- An :IosInactive: row is a dashed card, dimmer for a closed one: the name and the host badge, the agent sessions' titles when they differ from the name (`no Claude panes` for a tmux entry without any), then the reason badge and a meta line, then the actions.
+  - Paused meta: `tmux · <w> window(s) · <p> pane(s) · down <age>`; a slept lone session: `<short cwd> · <age> ago`; else `not in tmux · down <age>`.
+  - Closed meta: the same tmux shape, else `in tmux <name>` or `not in tmux` with the short cwd, then `closed <age> ago`.
+  - The actions sit right-aligned together, always in this order: `Peek` (quiet, an eye) and `Resume` (the primary, tinted, a play icon).
+  - Its long-press menu has `Peek`, `Resume` and `Forget`.
+
+> spec: §iosui.reason-badge
+- The reason badge says why an :IosInactive: entry ended, from its `reason` and `reasonNote` (§recov.reason-view), as the :WebUi: words it.
+  - `paused` (accent), `asleep · <note>` and `load relief · <note>` (grey), `reboot` (dim), `by you`, `auto · <note>` (green), `ended on its own` (amber), else the reason itself.
+  - Without a `reason`: a slept paused entry is `paused`, another paused one `reboot`, a closed one `unknown`.
+
+> spec: §iosui.resume
+- `Resume` posts `POST …/dormant/restore` with `{ target }`, plus `closed: true` for a closed entry (§recov.dormant-request), and spins until it answers.
+  - Success shows `Resumed <sessions>` with `<n> Claude session(s) resuming` and any failures and warnings; nothing restored shows `Nothing resumed`; an error shows `Resume failed` with the error text.
+  - Then the dormant lists and the fleet list are asked again.
+  - `Forget` posts `POST …/dormant/forget` the same way and shows `Forgot <target>` with `It will not come back.`, else `Forget failed`.
+
+> spec: §iosui.peek
+- `Peek` opens a sheet that reads an :IosInactive: entry's conversation without resuming it, from `GET …/dormant/messages?session=<id>&limit=<n>` (§recov.dormant-messages).
+  - Its bar has a close button, `Peek` with an eye, and `Resume` (§iosui.resume), which also closes the sheet.
+  - Under the bar: the session's title and host badge, then the reason badge and `read-only · paused|closed · <age> · <short cwd>`; an entry with several agent sessions shows a chip per session to switch between them.
+  - The messages are drawn as in the :IosChat: with notes hidden and no question actions; `Load older` raises `limit` from 60 to 200, then 500, while the answer is `truncated`.
+  - It asks once when opened or switched and again every 60 seconds while open.
+  - A 404 about the transcript says `No transcript`; another failure says `Could not load` with the error text; an entry without agent sessions says `No Claude session in this entry`.
+
 > spec: §iosui.search
 - The search matches, ignoring case, a substring of the display title, `name`, `gen_title`, `title`, cwd, tmux session, host or stack label.
   - With a search and no match the list says `No sessions` and `Nothing matches.`; with no search and nothing listed, `Nothing here.`
@@ -66,7 +119,7 @@ exported_concepts:
 - A stack entry shows a header with the stack label, else its id, and `· <count>`, then its first session's row.
   - The other members sit behind a toggle `<n> sibling` / `<n> siblings` when the first is the lead, else `<n> more`.
   - It starts collapsed; its open state is kept per :IosStackKey: on the device (`stackOpen.<key>`).
-  - Collapsed, each hidden member shows as a status dot that opens its chat.
+  - Collapsed, each hidden member shows as a status dot that opens its chat; an :IosUnread: member shows the accent unread dot instead.
 
 > spec: §iosui.row
 - A session row shows a status dot and the bold display title, then one line of detail, then a footer; a tap opens its :IosChat:.
@@ -75,6 +128,7 @@ exported_concepts:
   - That line is hidden when its kebab-case slug equals the display title's.
   - A row is done when its status is `idle` and it has a `done` mark: a green check replaces the dot (§life.done-shown).
   - The border is amber while waiting, sky blue when back from a snooze, green when done.
+  - The title is semibold; an :IosUnread: row's title is heavy, with a small filled dot in the accent colour at the end of the title line (§iosui.unread-shown).
 
 > spec: §iosui.row-footer
 - A row's footer shows, in order, the chips that apply, then the cwd, then the context meter, the age and the host badge on the right.
@@ -194,10 +248,10 @@ exported_concepts:
   - A failure shows `Naming failed` with the error text.
 
 > spec: §iosui.details-close
-- Closing a :Session: takes two taps: the first arms the close button for 5 seconds, labels it `Close` and shows `Deactivate` beside it.
-  - The second tap posts `…/kill` (§ctl.kill), shows `Closed <name, else id prefix>` with the answer's `terminal` (dashes as spaces, else `done`), refreshes the list and goes back to it.
-  - `Deactivate` posts `…/sleep` (§recov.sleep-route), shows `Deactivated <name>` with `Resume it from Inactive`, refreshes and goes back to the list.
-  - A failure shows `Close failed` or `Deactivate failed` with the error text and disarms the button.
+- Closing a :Session: takes two taps: the first arms the close button for 5 seconds, labels it `Close` and shows `Pause` beside it.
+  - The second tap posts `…/kill` with `{ reason: "closed" }` (§recov.kill-reason), shows `Closed <name, else id prefix>` with the answer's `terminal` (dashes as spaces, else `done`), refreshes the list and goes back to it; the session then shows under `Closed` as `by you`.
+  - `Pause` posts `…/sleep` with `{ reason: "paused" }` (§recov.sleep-route-body), shows `Paused <name>` with `Resume it from Paused`, refreshes and goes back to the list; the session then shows under `Paused` as `paused`.
+  - A failure shows `Close failed` or `Pause failed` with the error text and disarms the button.
 
   ***acceptance tests***
   - Tapping close once arms it; doing nothing for 5 seconds puts the plain power button back and nothing is sent.

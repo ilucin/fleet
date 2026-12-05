@@ -101,7 +101,14 @@ struct ChatScreen: View {
             speaker.stop()
             UIApplication.shared.isIdleTimerDisabled = false
         }
+        // §life.read-on-open: opened while unread, and again whenever a reply lands while it stays open.
+        .onChange(of: readKey, initial: true) { _, _ in if let s = session { app.markReadIfUnread(s) } }
         .onChange(of: chat.voiceMode, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
+    }
+
+    private var readKey: String {
+        guard let s = session else { return "" }
+        return "\(s.replied_at ?? 0)|\(s.unread == true)|\(s.read_at ?? 0)"
     }
 
     private var statusLine: String {

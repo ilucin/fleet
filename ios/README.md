@@ -1,9 +1,12 @@
 # Fleet for iOS
 
 A native SwiftUI client of the Fleet web server, for the phone: the session list (grouped as in
-the web UI's list), a session's chat (renderer + composer, attachments, AskUserQuestion answers),
+the web UI's list, unread sessions marked with a heavier title and an accent dot, `N unread` in
+the header), Paused and Closed sections under it (why each ended, Peek to read the conversation
+read-only, Resume), a session's chat (renderer + composer, attachments, AskUserQuestion answers),
 voice (record → `/api/transcribe` → send; voice mode reads replies aloud through `/api/speak`) and a
-read-only details sheet (connections, brief). Everything else stays in the web UI.
+details sheet (connections, brief; snooze, Pause and Close). Opening an unread chat marks it read on
+its host, as the web UI does. Everything else stays in the web UI.
 
 It is only a client: it talks to one Fleet web server (`http://<host>:7777` over the tailnet, or the
 host's `https://….ts.net` name), which proxies `/api/hosts/:host/…` to the other hosts. With
@@ -26,8 +29,9 @@ xcodegen generate && open Fleet.xcodeproj
 ```
 
 `Fleet.xcodeproj` is generated: edit `project.yml`. In the Simulator `http://localhost:7777` reaches
-the Mac's own server. Launch with `-openSession <host>/<session_id>` to open a chat directly
-(screenshots, debugging).
+the Mac's own server. Launch with `-openSession <host>/<session_id>` to open a chat directly, or
+`-peekFirst YES` to Peek the newest Paused (else Closed) entry (screenshots, debugging). Other
+defaults can be set the same way, e.g. `-appearance light -list.host <host> -list.pausedOpen YES`.
 
 ## TestFlight
 
@@ -47,9 +51,9 @@ The team id and key ids never go in the repo: `Local.env`, or `Config/Local.xcco
 Fleet/
   App/            entry point
   Core/           API client and models, app state (list polling, grouping), Keychain
-  Features/       Setup, Sessions (list), Chat (screen, messages, Markdown, composer),
+  Features/       Setup, Sessions (list, Paused / Closed, Peek), Chat (screen, messages, Markdown, composer),
                   Voice (recorder, speaker), Details
 ```
 
-Polling as the web UI: the list every 5 s, an open chat every 3 s, both only while the app is in
-the foreground.
+Polling as the web UI: the list every 5 s, Paused / Closed every 30 s, an open chat every 3 s, all
+only while the app is in the foreground.

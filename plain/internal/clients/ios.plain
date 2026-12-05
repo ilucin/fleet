@@ -75,6 +75,7 @@ exported_concepts:
   - A failed poll keeps the last hosts and sets the list error to the :IosClient: error text; a cancelled request is not an error.
   - `GET /api/settings` is asked after a poll while no :IosSettings: are loaded.
   - The four connection bridges are read after a poll at most every 20 seconds (§iosui.kinds).
+  - The Paused and Closed lists are read after a poll at most every 30 seconds (§iosui.inactive-poll).
 
 > spec: §ios.sessions-from-fleet
 - The sessions of the app are the rows of every host of `GET /api/fleet`, each with its host name; operator sessions (`operator: true`) are left out everywhere.
@@ -85,7 +86,7 @@ exported_concepts:
 - The :IosClient: sends every request to the :IosServer: base URL plus the route, with the host and session id percent-escaped as path segments.
   - With a token it sends `Authorization: Bearer <token>`.
   - JSON bodies go as `application/json`; uploads and audio go as raw bytes with their own type.
-  - A request times out after 30 seconds; `files/raw` and `/api/speak` after 60, `/api/transcribe` after 90, uploads after 120.
+  - A request times out after 30 seconds; `files/raw` and `/api/speak` after 60, `/api/transcribe` and `dormant/restore` after 90, uploads after 120.
 
 > spec: §ios.client-errors
 - A status outside 200–299 becomes an error whose text is `<message> (<status>)`.
@@ -97,8 +98,8 @@ exported_concepts:
 - The :IosApp: calls only these routes of the :HttpApi:, each specified by its own module.
   - `GET /api/health` (§api.health), `GET /api/settings` (§api.settings), `GET /api/fleet`.
   - Per :Session: under `/api/hosts/:host/sessions/:id/`: `GET messages` (§chat.messages-route), `POST send` (§ctl.send-web), `POST keys` (§ctl.keys-web), `POST kill` (§ctl.kill), `POST queue` (§queue.add), `POST answer` (§chat.answer-route).
-  - Also per :Session:: `POST files/stat` (§chat.files-stat), `GET files/raw` (§chat.files-raw), `GET brief` (§brief.route-get-put), `POST sleep` (§recov.sleep-route), `POST snooze` (§life.snooze-route), `POST autoname` (§disc.autoname-session-route), `POST stack/spawn` (§stack.route-spawn).
-  - Per :Host:: `GET harnesses` (§spawn.harnesses-route), `POST spawn` (§spawn.web-request), `POST stacks/:id/spawn` (§stack.route-spawn), `GET usage/check` (§usage.check), `POST uploads` (§chat.uploads).
+  - Also per :Session:: `POST files/stat` (§chat.files-stat), `GET files/raw` (§chat.files-raw), `GET brief` (§brief.route-get-put), `POST sleep` (§recov.sleep-route), `POST read` (§life.read-route), `POST snooze` (§life.snooze-route), `POST autoname` (§disc.autoname-session-route), `POST stack/spawn` (§stack.route-spawn).
+  - Per :Host:: `GET harnesses` (§spawn.harnesses-route), `POST spawn` (§spawn.web-request), `POST stacks/:id/spawn` (§stack.route-spawn), `GET usage/check` (§usage.check), `POST uploads` (§chat.uploads), `GET dormant` (§recov.dormant-get), `POST dormant/restore` (§recov.dormant-restore-route), `POST dormant/forget` (§recov.dormant-forget-route), `GET dormant/messages` (§recov.dormant-messages).
   - `POST /api/transcribe` (§dict.transcribe-route), `POST /api/speak` (§op.speak-route), `POST /api/voice-log` (§dict.voice-log-route).
   - The bridge status routes `GET /api/slack` (§slack.bridge-route), `GET /api/github` (§ghc.status), `GET /api/productive`, and `GET /api/veranda`.
 
@@ -117,6 +118,7 @@ exported_concepts:
 - Launch arguments open screens directly, for screenshots and debugging.
   - `-openSession <host>/<session id>` opens that chat; with `-openDetails YES` also its details.
   - `-openSettings YES` opens Settings; `-openNew YES` opens New session.
+  - `-peekFirst YES` opens Peek on the newest Paused entry of the list's hosts, else the newest Closed one.
 
 > spec: §ios.app-capabilities
 - The app's Info.plist lets it reach plain `http://` servers (arbitrary loads), asks for the microphone and the local network with a reason each, and plays audio in the background.

@@ -9,6 +9,7 @@ struct SessionListView: View {
     @State private var showServer = false
     @State private var showNew = false
     @State private var path = NavigationPath()
+    @State private var peek: DormantEntry?
 
     private var host: String? {
         hostFilter.isEmpty || !model.hostNames(in: scope).contains(hostFilter) ? nil : hostFilter
@@ -17,8 +18,10 @@ struct SessionListView: View {
     var body: some View {
         NavigationStack(path: $path) {
             let entries = model.entries(scope: scope, host: host, kind: kind, search: search)
+            let unreadN = entries.flatMap(\.sessions).filter(model.isUnread).count
+            let dormantHosts = Set(host.map { [$0] } ?? model.hostNames(in: scope))
             VStack(spacing: 0) {
-            kindChips
+            kindChips(unread: unreadN)
             ScrollView {
                 LazyVStack(spacing: 8) {
                     if let err = model.listError {
@@ -40,6 +43,14 @@ struct SessionListView: View {
                         ContentUnavailableView("No sessions", systemImage: "tray",
                                                description: Text(search.isEmpty ? "Nothing here." : "Nothing matches."))
                     }
+                    // Web phone layout: Paused, then Closed, under the live list.
+                    let searching = !search.trimmingCharacters(in: .whitespaces).isEmpty
+                    DormantSection(closed: false, entries: model.dormantEntries(closed: false, hosts: dormantHosts, search: search),
+                                   searching: searching, onPeek: { peek = $0 })
+                        .padding(.top, 16)
+                    DormantSection(closed: true, entries: model.dormantEntries(closed: true, hosts: dormantHosts, search: search),
+                                   searching: searching, onPeek: { peek = $0 })
+                    Color.clear.frame(height: 64) // clear of the + button
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
@@ -60,7 +71,7 @@ struct SessionListView: View {
                 .padding(.trailing, 18).padding(.bottom, 12)
             }
             .searchable(text: $search)
-            .refreshable { await model.refresh() }
+            .refreshable { await model.refresh(); await model.loadDormant() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -79,6 +90,9 @@ struct SessionListView: View {
                 ChatScreen(sessionID: id)
             }
             .sheet(isPresented: $showServer) { SettingsView() }
+            .sheet(item: $peek) { e in
+                PeekView(entry: e).presentationBackground(Theme.background).presentationDragIndicator(.visible)
+            }
             .sheet(isPresented: $showNew) { NewSessionView(prefill: nil).newSessionSheet() }
             .onChange(of: model.openRequest) { _, id in
                 guard let id else { return }
@@ -92,6 +106,15 @@ struct SessionListView: View {
                 if let id = UserDefaults.standard.string(forKey: "openSession"), path.isEmpty { path.append(id) }
                 if UserDefaults.standard.bool(forKey: "openSettings") { showServer = true }
                 if UserDefaults.standard.bool(forKey: "openNew") { showNew = true }
+                // `-peekFirst YES`: Peek the newest Paused (else Closed) entry once the list has it.
+                if UserDefaults.standard.bool(forKey: "peekFirst") {
+                    for _ in 0..<40 where peek == nil {
+                        let names = Set(model.hostNames(in: scope))
+                        peek = model.dormantEntries(closed: false, hosts: names, search: "").first
+                            ?? model.dormantEntries(closed: true, hosts: names, search: "").first
+                        if peek == nil { try? await Task.sleep(for: .milliseconds(500)) }
+                    }
+                }
             }
             .onChange(of: scope) { _, _ in hostFilter = "" }
             .overlay {
@@ -102,7 +125,7 @@ struct SessionListView: View {
 
     private func card(_ s: Session, inStack: Bool) -> some View {
         NavigationLink(value: s.id) {
-            SessionRow(session: s, hostColor: model.hostColor(s.host), inStack: inStack)
+            SessionRow(session: s, hostColor: model.hostColor(s.host), inStack: inStack, unread: model.isUnread(s))
         }
         .buttonStyle(.plain)
     }
@@ -123,9 +146,21 @@ struct SessionListView: View {
         .accessibilityLabel("Filter by shed")
     }
 
-    private var kindChips: some View {
+    private func kindChips(unread: Int) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                if unread > 0 {
+                    // Web: the list header leads with "<n> unread" (§life.unread-shown).
+                    HStack(spacing: 5) {
+                        Circle().fill(Theme.primary).frame(width: 8, height: 8)
+                        Text("\(unread) unread")
+                    }
+                    .font(.subheadline.weight(.bold)).monospacedDigit()
+                    .foregroundStyle(Theme.primary)
+                    .padding(.leading, 2).padding(.trailing, 4)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(unread) with a reply you have not opened")
+                }
                 if let host {
                     Button { hostFilter = "" } label: {
                         HStack(spacing: 5) {
@@ -188,6 +223,8 @@ struct SessionRow: View {
     var hostColor: Color = Theme.mutedForeground
     /// Inside its stack's card: no stack chip of its own.
     var inStack = false
+    /// The model replied since it was last opened: a heavier title and an accent dot at the end of its line.
+    var unread = false
 
     private var s: Session { session }
     private var done: Session.Done? { s.state == .idle ? s.done : nil }
@@ -209,7 +246,11 @@ struct SessionRow: View {
                 } else {
                     StatusDot(state: s.state)
                 }
-                Text(s.displayTitle).font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.foreground).lineLimit(1)
+                Text(s.displayTitle).font(.system(size: 15, weight: unread ? .heavy : .semibold)).foregroundStyle(Theme.foreground).lineLimit(1)
+                if unread {
+                    Spacer(minLength: 4)
+                    UnreadDot()
+                }
             }
             if let note = done?.note, !note.isEmpty {
                 Text(note).font(.system(size: 13)).foregroundStyle(Theme.foreground.opacity(0.8)).lineLimit(2).padding(.top, 4)
@@ -259,12 +300,7 @@ struct SessionRow: View {
             HStack(spacing: 8) {
                 ContextMeter(context: s.context)
                 Text(Self.relTime(s.updated_at)).monospacedDigit()
-                Text(s.host)
-                    .font(.system(size: 10, weight: .semibold)).tracking(0.3)
-                    .foregroundStyle(hostColor)
-                    .padding(.horizontal, 5).frame(height: 18)
-                    .background(hostColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(hostColor.opacity(0.3), lineWidth: 1))
+                HostBadge(host: s.host, color: hostColor)
             }
             .fixedSize()
         }
@@ -282,6 +318,15 @@ struct SessionRow: View {
         let h = Int((Double(m) / 60).rounded())
         if h < 48 { return "\(h)h" }
         return "\(Int((Double(h) / 24).rounded()))d"
+    }
+}
+
+/// The unread mark, Messages-style (with the title in a heavier weight): a small filled dot in the
+/// accent colour, no text. Also a collapsed stack's member dot.
+struct UnreadDot: View {
+    var body: some View {
+        Circle().fill(Theme.primary).frame(width: 10, height: 10)
+            .accessibilityLabel("Unread: the model replied since you last opened it")
     }
 }
 
@@ -369,6 +414,7 @@ struct StackGroup<Row: View>: View {
     var sessions: [Session]
     @ViewBuilder var row: (Session) -> Row
     @State private var open: Bool
+    @Environment(AppModel.self) private var model
 
     init(key: String, sessions: [Session], @ViewBuilder row: @escaping (Session) -> Row) {
         self.key = key
@@ -411,10 +457,11 @@ struct StackGroup<Row: View>: View {
                     if !open {
                         ForEach(rest) { s in
                             NavigationLink(value: s.id) {
-                                StatusDot(state: s.state).frame(width: 26, height: 26).contentShape(Circle())
+                                Group { if model.isUnread(s) { UnreadDot() } else { StatusDot(state: s.state) } }
+                                    .frame(width: 26, height: 26).contentShape(Circle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("Open \(s.displayTitle) (\(s.state.label))")
+                            .accessibilityLabel("Open \(s.displayTitle) (\(model.isUnread(s) ? "new reply" : s.state.label))")
                         }
                     }
                 }

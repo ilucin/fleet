@@ -41,7 +41,7 @@ struct FleetClient {
         let (data, resp) = try await Self.session.data(for: r)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            let msg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
+            let msg = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? String
                 ?? (status == 401 ? "Sign-in required: set the server token" : HTTPURLResponse.localizedString(forStatusCode: status))
             throw APIError(status: status, message: msg)
         }
@@ -127,13 +127,17 @@ struct FleetClient {
     }
 
     struct ActionResponse: Decodable { var name: String?; var title: String?; var terminal: String? }
-    /// Close: ends the agent and its terminal.
+    /// Close: ends the agent and its terminal; listed under Closed as "by you".
     func kill(_ s: Session) async throws -> ActionResponse {
-        try JSONDecoder().decode(ActionResponse.self, from: try await post(sessionPath(s, "kill"), json: [:]))
+        try JSONDecoder().decode(ActionResponse.self, from: try await post(sessionPath(s, "kill"), json: ["reason": "closed"]))
     }
-    /// Deactivate: the same, but kept under Inactive to resume.
+    /// Pause: the same, but kept under Paused to resume.
     func sleep(_ s: Session) async throws -> ActionResponse {
-        try JSONDecoder().decode(ActionResponse.self, from: try await post(sessionPath(s, "sleep"), json: [:]))
+        try JSONDecoder().decode(ActionResponse.self, from: try await post(sessionPath(s, "sleep"), json: ["reason": "paused"]))
+    }
+    /// Opened: its replies so far are seen (the mark lives on the session's host).
+    func markRead(_ s: Session) async throws -> ReadResponse {
+        try JSONDecoder().decode(ReadResponse.self, from: try await post(sessionPath(s, "read"), json: [:]))
     }
     /// Snooze until `until` (epoch ms), or clear it.
     func snooze(_ s: Session, until: Double?) async throws {
@@ -167,6 +171,27 @@ struct FleetClient {
         json["event"] = event
         json["label"] = "ios"
         Task { _ = try? await post("/api/voice-log", json: json) }
+    }
+
+    // MARK: Paused and Closed
+
+    func dormant(host: String) async throws -> DormantResponse { try await get("/api/hosts/\(host.pathEscaped)/dormant") }
+    /// Resume one entry (`closed`: from the recently closed list). Starts agents.
+    func restore(host: String, target: String, closed: Bool) async throws -> RestoreResponse {
+        var body: [String: Any] = ["target": target]
+        if closed { body["closed"] = true }
+        let r = request("POST", "/api/hosts/\(host.pathEscaped)/dormant/restore", body: try JSONSerialization.data(withJSONObject: body),
+                        contentType: "application/json", timeout: 90)
+        return try JSONDecoder().decode(RestoreResponse.self, from: try await send(r))
+    }
+    func forget(host: String, target: String, closed: Bool) async throws {
+        var body: [String: Any] = ["target": target]
+        if closed { body["closed"] = true }
+        try await post("/api/hosts/\(host.pathEscaped)/dormant/forget", json: body)
+    }
+    /// Peek: a paused or closed session's conversation from its transcript (nothing is resumed).
+    func dormantMessages(host: String, session: String, limit: Int) async throws -> DormantMessagesResponse {
+        try await get("/api/hosts/\(host.pathEscaped)/dormant/messages", query: ["session": session, "limit": String(limit)])
     }
 
     func bridge(_ name: String) async throws -> BridgeResponse { try await get("/api/\(name)") }

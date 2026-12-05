@@ -17,6 +17,7 @@ final class AppModel {
 
     private var pollTask: Task<Void, Never>?
     private var lastBridgesLoad: Date = .distantPast
+    private var lastDormantLoad: Date = .distantPast
 
     init() {
         if let s = UserDefaults.standard.string(forKey: "serverURL") { serverURL = URL(string: s) }
@@ -72,6 +73,10 @@ final class AppModel {
             if (error as? URLError)?.code != .cancelled { listError = error.localizedDescription }
         }
         if settings == nil { settings = try? await client.settings() }
+        if Date().timeIntervalSince(lastDormantLoad) > 30 {
+            lastDormantLoad = Date()
+            await loadDormant(client)
+        }
         if Date().timeIntervalSince(lastBridgesLoad) > 20 {
             lastBridgesLoad = Date()
             await loadBridges(client)
@@ -95,6 +100,123 @@ final class AppModel {
             for await (name, keys) in group { result[name] = keys }
         }
         connected = result
+    }
+
+    // MARK: Unread (§life.unread: the session's host decides; the app bridges until the next poll)
+
+    /// `host/session_id` → the reply this app marked read through (its `replied_at`, then the server's `readAt`).
+    private var readMarks: [String: Double] = [:]
+    /// The reply each session was last marked read at: a failed mark is not retried for it.
+    private var readAttempted: [String: Double] = [:]
+
+    func isUnread(_ s: Session) -> Bool {
+        if let local = readMarks[s.id] { return (s.replied_at ?? 0) > local }
+        return s.unread == true
+    }
+
+    /// The open chat: mark it read when it is unread — on open, and again when a reply lands while it
+    /// stays open. One write per reply, never per poll.
+    func markReadIfUnread(_ s: Session) {
+        if let local = readMarks[s.id], let r = s.read_at, r >= local { readMarks[s.id] = nil }
+        guard isUnread(s), let replied = s.replied_at, !s.session_id.hasPrefix("pid-"),
+              readAttempted[s.id] != replied, let client else { return }
+        readAttempted[s.id] = replied
+        let before = readMarks[s.id]
+        readMarks[s.id] = replied
+        Task {
+            do {
+                let r = try await client.markRead(s)
+                if let at = r.readAt, (readMarks[s.id] ?? 0) <= at { readMarks[s.id] = at }
+            } catch {
+                readMarks[s.id] = before
+            }
+        }
+    }
+
+    // MARK: Paused and Closed (GET …/dormant every 30 s, as the web UI)
+
+    struct HostDormant: Equatable { var host: String; var paused: [DormantView]; var closed: [DormantView] }
+    var dormant: [HostDormant] = []
+    /// `host/target` (`host/closed/target`) of the resumes in flight.
+    var dormantBusy: Set<String> = []
+
+    func loadDormant(_ client: FleetClient? = nil) async {
+        guard let client = client ?? self.client else { return }
+        let names = hosts.filter { $0.ok != false }.map(\.name)
+        var got: [String: HostDormant?] = [:]
+        await withTaskGroup(of: (String, HostDormant?).self) { group in
+            for h in names {
+                group.addTask {
+                    do {
+                        let r = try await client.dormant(host: h)
+                        return (h, HostDormant(host: h, paused: r.dormant ?? [], closed: r.closed ?? []))
+                    } catch let e as APIError where e.status == 404 || e.status == 501 {
+                        return (h, HostDormant(host: h, paused: [], closed: [])) // predates session recovery
+                    } catch {
+                        return (h, nil) // transient: keep what we had
+                    }
+                }
+            }
+            for await (h, d) in group { got[h] = d }
+        }
+        dormant = names.compactMap { h in (got[h] ?? nil) ?? dormant.first { $0.host == h } }
+            .filter { !$0.paused.isEmpty || !$0.closed.isEmpty }
+    }
+
+    /// Bring one back (starts agents); toasts the result and refreshes both lists.
+    func resume(host: String, target: String, closed: Bool) async {
+        guard let client else { return }
+        let key = "\(host)/\(closed ? "closed/" : "")\(target)"
+        dormantBusy.insert(key)
+        defer { dormantBusy.remove(key) }
+        do {
+            let r = try await client.restore(host: host, target: target, closed: closed)
+            let restored = r.restored ?? [], failed = r.failed ?? []
+            let launched = restored.reduce(0) { $0 + ($1.launched?.count ?? 0) }
+            let lines = (launched > 0 ? ["\(launched) Claude session\(launched == 1 ? "" : "s") resuming"] : [])
+                + failed.map { "\($0.target): \($0.error)" } + restored.flatMap { $0.warnings ?? [] }
+            show(restored.isEmpty ? "Nothing resumed" : "Resumed \(restored.compactMap(\.session).joined(separator: ", "))",
+                 lines.isEmpty ? nil : lines.joined(separator: "\n"), error: restored.isEmpty || !failed.isEmpty)
+        } catch {
+            show("Resume failed", error.localizedDescription, error: true)
+        }
+        await loadDormant(client)
+        await refresh()
+    }
+
+    func forget(host: String, target: String, closed: Bool) async {
+        guard let client else { return }
+        do {
+            try await client.forget(host: host, target: target, closed: closed)
+            show("Forgot \(target)", "It will not come back.")
+        } catch {
+            show("Forget failed", error.localizedDescription, error: true)
+        }
+        await loadDormant(client)
+    }
+
+    /// The Paused or Closed entries of these hosts that match the search, most recently down first.
+    func dormantEntries(closed: Bool, hosts names: Set<String>, search: String) -> [DormantEntry] {
+        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        func at(_ v: DormantView) -> Date { Self.isoDate(v.closedAt ?? v.since) ?? .distantPast }
+        return dormant.filter { names.contains($0.host) }
+            .flatMap { h in (closed ? h.closed : h.paused).map { DormantEntry(host: h.host, view: $0, closed: closed) } }
+            .filter { e in
+                guard !q.isEmpty else { return true }
+                let v = e.view
+                return ([v.name, v.target, v.tmuxSession, e.host] + (v.sessions ?? []).flatMap { [$0.title, $0.name, $0.cwd] })
+                    .compactMap { $0?.lowercased() }.contains { $0.contains(q) }
+            }
+            .sorted { at($0.view) > at($1.view) }
+    }
+
+    nonisolated static func isoDate(_ s: String?) -> Date? {
+        guard let s else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s)
     }
 
     // MARK: List
@@ -250,6 +372,14 @@ final class AppModel {
         }
         return out
     }
+}
+
+/// One Paused (`closed: false`) or Closed entry of a host, for the list and Peek.
+struct DormantEntry: Identifiable, Hashable {
+    var host: String
+    var view: DormantView
+    var closed: Bool
+    var id: String { "\(host)/\(closed ? "closed/" : "")\(view.target)" }
 }
 
 enum ListEntry: Identifiable {

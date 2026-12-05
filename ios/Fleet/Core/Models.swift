@@ -91,6 +91,11 @@ struct Session: Decodable, Identifiable, Hashable {
     var git: Git?
     var origin: Origin?
     var embed: String?
+    /// When the model last finished a turn, and when the session was last opened (epoch ms).
+    var replied_at: Double?
+    var read_at: Double?
+    /// The model replied since it was last opened (the host decides; older CLIs omit it).
+    var unread: Bool?
 
     struct Origin: Decodable, Hashable { var job: String?; var run: String? }
     struct Stack: Decodable, Hashable { var id: String; var label: String?; var host: String?; var lead: String? }
@@ -249,3 +254,61 @@ struct BridgeResponse: Decodable {
         struct DM: Decodable { var name: String? }
     }
 }
+
+// MARK: Paused and Closed (GET /api/hosts/:host/dormant)
+
+struct DormantResponse: Decodable {
+    var host: String?
+    var dormant: [DormantView]?
+    var closed: [DormantView]?
+}
+
+/// One paused (dormant) or recently closed entry: a tmux session with its Claude sessions, or a
+/// lone Claude session. Closed entries add `closedAt` and, when their tmux pane lives on, `tmuxSession`.
+struct DormantView: Decodable, Hashable {
+    var kind: String?
+    /// What a restore takes: the tmux name, or the session id.
+    var target: String
+    var name: String?
+    var since: String?
+    var windows: Int?
+    var panes: Int?
+    var sessions: [DormantSession]?
+    var slept: Bool?
+    /// paused, asleep, relief, reboot; closed, auto, exited (§recov.reason-view).
+    var reason: String?
+    var reasonNote: String?
+    var closedAt: String?
+    var tmuxSession: String?
+}
+
+struct DormantSession: Decodable, Hashable {
+    var sessionId: String
+    var name: String?
+    var title: String?
+    var cwd: String?
+    var label: String { [title, name].compactMap { $0 }.first { !$0.isEmpty } ?? String(sessionId.prefix(8)) }
+}
+
+struct DormantMessagesResponse: Decodable {
+    var host: String?
+    var id: String?
+    var name: String?
+    var title: String?
+    var cwd: String?
+    var state: String?
+    var since: String?
+    var messages: [Message]
+    var total: Int?
+    var truncated: Bool?
+}
+
+struct RestoreResponse: Decodable {
+    var host: String?
+    var restored: [Restored]?
+    var failed: [Failed]?
+    struct Restored: Decodable { var session: String?; var launched: [AnyDecodable]?; var warnings: [String]? }
+    struct Failed: Decodable { var target: String; var error: String }
+}
+
+struct ReadResponse: Decodable { var readAt: Double? }
