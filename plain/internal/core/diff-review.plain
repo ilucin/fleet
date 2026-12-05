@@ -1,0 +1,364 @@
+---
+description: "The diff reviewer: a session's checkouts and PRs diffed against their base, comment threads typed into the session, side questions answered by a read-only fork, a PR reviewed without a session with notes kept in Fleet, and PlainLang specs read as specs."
+key: diff
+import:
+  - internal/fleet
+requires:
+  - internal/core/discovery
+  - internal/core/briefs
+exported_concepts:
+  - ":DiffReviewer:"
+  - ":Checkout:"
+  - ":ReviewEntry:"
+  - ":ReviewScope:"
+---
+
+***definitions***
+
+- :DiffReviewer: is the :WebUi: screen and the :HttpApi: routes that show what a :Session: changed, file by file, and carry review comments back to it.
+
+- :Checkout: is a git working tree on a :Host: (a main checkout or a linked worktree), named by git's toplevel path.
+
+- :WorktreeSnapshot: is where a :Checkout: stands at one moment: `{ root, branch, head, base: { ref, sha }, tree, fingerprint }`.
+  - `tree`: the git tree id of the whole working tree, tracked edits and untracked, not ignored files included.
+  - `head`: the HEAD commit, or `null` in a repo without commits; `branch`: the checked-out branch, or `null` when detached.
+  - `base.ref`: the ref diffed against; `base.sha`: its merge-base with HEAD.
+  - `fingerprint`: `base.sha` and `tree` joined by a colon.
+
+- :DiffFile: is one changed file of a diff: `{ path, oldPath, status, binary, additions, deletions, truncated, hunks, plain? }`.
+  - `status`: `added`, `deleted`, `modified`, `renamed` or `copied`; `oldPath` is `null` for an added file.
+  - `hunks`: `[{ header, oldStart, oldLines, newStart, newLines, section, lines }]`; a line is `{ t, o, n, text }` with `t` one of space, `+`, `-`.
+  - `o` and `n`: the line's number on the old and the new side, `null` on the side it is not on; `noEol: true` marks a line without a final newline.
+  - `plain`: on a `.plain` file only, `{ old, new }`, its whole text at the base and now.
+
+- :ReviewEntry: is one item the :DiffReviewer: shows for a :Session:: one repo and branch, as a :Checkout:, a pull request, or both.
+  - `source`: `worktree` (a :Checkout: of this :Host:) or `pr` (a pull request diffed from a clone, keyed `pr:<owner/repo#n>` in lower case).
+  - `remote`: the GitHub `owner/name` of its `origin`, else `null`.
+  - `pr`: `{ owner, repo, number, title, body, url, state, headBranch, baseBranch, headOid }`, or `null`; `state` is `draft`, `open`, `merged`, `closed` or `null`.
+  - `local`: `{ uncommitted, unpushed }` on a `worktree` entry: files changed against HEAD, and commits not on the upstream (`null` when unknown).
+
+- :ReviewScope: is the list of :ReviewEntry: items one review of a :Session: covers; the :DiffReviewer: and the spec map read the same one.
+
+- :ReviewThread: is a review comment anchored on lines of a :DiffFile: and the conversation that follows it with the :Session:.
+  - `id`: `c-` and 6 to 12 lowercase hex digits; `status`: `draft` or `sent`; `resolved`; `reviewId`: the submit that sent it, or `null`.
+  - Anchor: `root` (the :Checkout:), `path` (relative to it), `side` (`new` or `old`), `start`, `end`, `code` (the selected lines), optional `pr` (`owner/repo#n`) and `base`.
+  - `display`: how prompts name the file.
+  - `entries`: `[{ body, sentAt, state, replies }]`; `state` is `draft`, `sent`, `queued`, `working` or `done`; a reply is `{ text, ts, final }`.
+
+- :ReviewMarker: is the text `[review <thread id>]` that every prompt of a :ReviewThread: carries, so its answer can be found in the :Transcript:.
+
+- :ReviewStore: is the JSON file `<state>/fleet/reviews/<session id>.json` on the :Session:'s :Host: that keeps its :ReviewThread: items and submitted reviews.
+  - `<state>` is Fleet's state directory, `${XDG_STATE_HOME:-~/.local/state}`.
+
+- :SideQuestion: is a question about lines of a diff that a separate `claude -p` run answers, outside the :Session:'s conversation: `{ id, status, question, label, text, activity, error, costUsd, forked, startedAt, endedAt }`.
+  - `id`: `q-` and 8 to 16 lowercase hex digits; `status`: `running`, `done`, `error` or `cancelled`.
+  - `label`: `<path>:<start>` or `<path>:<start>–<end>`, or `null` without a file; `forked`: it runs as a fork of a :Session:.
+
+- :PrReview: is the :DiffReviewer: over one pull request with no :Session: behind it, from a clone on a :Host:.
+
+- :PrNote: is a review note on a pull request made in a :PrReview:, kept in Fleet until it is posted to GitHub or handed to a new :Session:.
+  - Stored as `{ id, root, path, side, start, end, code, base, body, resolved, createdAt, posted }`; `posted` is `{ url, at }` or `null`.
+  - It answers in the shape of a :ReviewThread: with `status: draft`, one entry and no replies, plus `posted`.
+
+- :PrNoteStore: is the JSON file `<state>/fleet/pr-notes/<owner>__<repo>__<n>.json` (owner and repo in lower case) on the :Host: that has the clone.
+
+- :SpecView: is how the :DiffReviewer: draws a `.plain` file: the PlainLang module rendered for reading, its changes marked clause by clause.
+
+***functional specs***
+
+> spec: §diff.single-route
+- `GET /api/hosts/:host/sessions/:id/diff[?base=<ref>&since=<fingerprint>]` answers the :Session:'s cwd :Checkout: diffed against a base.
+  - The body is `{ host, id, root, branch, base, tree, fingerprint, unchanged, files, stats, truncated }`; `stats` is `{ files, additions, deletions }`.
+  - `since` equal to the current `fingerprint` answers `unchanged: true` without `files`.
+  - A cwd outside git answers 409 `not a git repository`; a :Session: without a cwd answers 409 `this session has no working directory`.
+  - The :WebServer: without a differ answers 501 `the diff reviewer is not available on this server`.
+
+> spec: §diff.base
+- The base of a :Checkout: is the merge-base of HEAD with `base`, so commits on the branch count as changes.
+  - Without `base`: the repo's default branch, `origin/HEAD`, else a local `main`, else `master`; with none, HEAD itself.
+  - `base` is 1–200 characters of letters, digits and `._/@{}~^-`, does not start with `-` and holds no `..`; else 400 `invalid base ref`.
+  - A given `base` with no merge-base answers 400 `no merge-base with <base>`.
+  - A repo without commits diffs against git's empty tree and has `base.ref: null`.
+
+> spec: §diff.worktree-capture
+- A :WorktreeSnapshot: captures tracked edits and untracked, not ignored files without changing the :Checkout:.
+  - The real index, the refs and the working tree stay untouched; a throwaway copy of the index takes the changes.
+  - The same content gives the same `fingerprint`, and a new commit or a rebase changes it.
+
+  ***acceptance tests***
+  - A branch with one commit editing `a.js`, an unsaved edit to `b.js` and a new untracked `c.js` gives three files: `modified`, `modified`, `added`; `git status` shows the same as before the call.
+
+> spec: §diff.file-limits
+- A diff caps its size by lines.
+  - Hunks have 3 lines of context; renames are detected.
+  - A :DiffFile: whose hunks run past 5000 lines is cut there with `truncated: true`.
+  - Once the answer holds 50000 lines, later files come without hunks, `truncated: true`, and the answer's `truncated` is `true`.
+
+> spec: §diff.plain-texts
+- A changed, not binary `.plain` file carries `plain: { old, new }`, its whole text at the base and now.
+  - `old` is `null` for an added file or an empty base; `new` is `null` for a deleted file.
+  - A side over 512 KB is `null`; other files carry no `plain`.
+
+> spec: §diff.checkouts
+- A :ReviewScope: without `root` or `pr` starts with every :Checkout: the :Session: works in, at most 12.
+  - First the cwd's :Checkout:, then the ones holding the files it worked on from its :Transcript:, most recent first.
+  - A file's :Checkout: is the nearest directory up from it that holds a `.git` (a directory or a file), named by git's toplevel.
+  - `$HOME` and `/` are never a :Checkout: of a review.
+
+  ***acceptance tests***
+  - A :Session: in `~/Code/meta` that edited `~/Code/meta/worktrees/api-fix/app/x.rb` and `~/Code/web/src/y.ts` reviews three checkouts: `~/Code/meta`, `worktrees/api-fix`, `~/Code/web`.
+
+> spec: §diff.entry-label
+- A `worktree` :ReviewEntry: is labelled by its root relative to the :Session:'s cwd when inside it, else with `~/…` for a path under the home directory, else absolute.
+  - A `pr` entry is labelled `<owner>/<repo>`.
+
+> spec: §diff.entry-pr
+- Each `worktree` :ReviewEntry: on a branch carries the pull request on that branch, looked up with this :Host:'s `gh`.
+  - `gh pr list --repo <owner/name> --head <branch> --state all --limit 5`: the newest open or draft one, else the newest.
+  - A :Checkout: on the default branch, `main` or `master`, or without a GitHub `origin` carries `pr: null`.
+  - `body` is the description in markdown, cut at 20000 characters with `…`.
+
+> spec: §diff.brief-prs
+- The PR resources of the :Session:'s :Brief: join the :ReviewScope:, at most 8, in the brief's order.
+  - A PR whose head branch a reviewed :Checkout: of the same repo is on is that entry's `pr`.
+  - Else a worktree of the repo on the PR's head branch becomes a `worktree` entry.
+  - Else the PR becomes a `pr` entry diffed from a clone of the repo: a reviewed :Checkout: of it, else one under the repos roots of `fleet repos`.
+  - Without a clone it is a `pr` entry with `error: no local clone of <owner/name> on this host`.
+  - The same brief gives the same entries in the same order on every request.
+
+  ***acceptance tests***
+  - A brief listing `acme/api#12` (head `fix-x`) for a :Session: whose only checkout is `acme/web` on `main`, with `~/Code/api` cloned and no worktree on `fix-x`, gives two entries: `~/Code/web` and `pr:acme/api#12` diffed from `~/Code/api`.
+
+> spec: §diff.pr-lookup-cache
+- PR lookups for the :DiffReviewer: are cached per PR and per repo and branch.
+  - An open or draft PR is kept 3 minutes, a merged or closed one 6 hours, no PR 5 minutes, and a failed lookup 5 minutes with the old value.
+  - A stale value is served while it refreshes; a first lookup is waited for at most 1 second, and later polls pick up what was not in.
+
+> spec: §diff.diffs-route
+- `GET /api/hosts/:host/sessions/:id/diffs[?since=&root=&pr=&lite=1]` answers the :ReviewScope: diffed: `{ host, id, cwd, fingerprint, unchanged, repos }`.
+  - Each of `repos` is a :ReviewEntry: with its :WorktreeSnapshot:, `label`, `files`, `stats` and `truncated`, or with `error` when it failed.
+  - `fingerprint` combines every entry's fingerprint and the PR data; `since` equal to it answers `unchanged: true` without `repos`.
+  - `root=<checkout>`: only that :Checkout:, which must be exactly a git toplevel on this :Host: other than `$HOME` and `/`; else 400 `root is not a git checkout on this host`.
+  - `pr=<owner/repo#n>`: only that PR of the :Session:.
+
+> spec: §diff.pr-entry-fetch
+- A `pr` :ReviewEntry: diffs the PR from its clone in the background: a PR never fetched yet answers `{ source: 'pr', key, pending: true }`.
+  - A stale fetch is served while a new one runs; the next poll has the result.
+
+> spec: §diff.lite
+- `lite=1` lists each file without its lines: `{ path, oldPath, status, binary, additions, deletions, truncated: false, hunks: [], lazy: true, sig }`.
+  - `sig` is the old and the new blob id joined by a colon: an equal `sig` means an equal diff.
+  - The files, counts and `fingerprint` are those of the full answer.
+
+> spec: §diff.lazy-files
+- `GET /api/hosts/:host/sessions/:id/diffs/files?root=&base=&tree=&path=…` answers some files of a :ReviewEntry: with their lines: `{ host, id, root, files, truncated }`.
+  - `base` and `tree` are 40–64 lowercase hex digits; else 400 `invalid base or tree`.
+  - 1 to 40 `path` values, each relative, without NUL, at most 4096 characters; else 400.
+  - A rename is asked for by its new and its old path; paths are taken literally.
+  - `full=1` sends each file whole as one hunk with its changes in place, cut at 20000 lines.
+
+> spec: §diff.pr-route
+- `GET /api/hosts/:host/prs/:owner/:repo/:n/diff[?since=&refetch=1]` answers a :PrReview:'s diff from this :Host:'s clone (`local.repoPath` of `fleet prs`).
+  - The body is `{ host, id: null, cwd, pr, fingerprint, unchanged, repos }`; `repos` holds one entry labelled `<owner>/<repo>`.
+  - `pr` is `{ owner, repo, number, title, url, author, headBranch, baseBranch, headOid, draft, body }`; `body` is `null` when `gh` could not read it.
+  - A PR in neither this :Host:'s `fleet prs` nor known to its `gh` answers 404 `<owner>/<repo>#<n> is not in this host’s pull requests`.
+  - Without a clone it answers 409 `no local clone of <owner>/<repo> on this host — clone it under the fleet repos roots`.
+
+> spec: §diff.pr-refs
+- A PR is diffed from a clone without touching its checkout, index or branches.
+  - `git fetch origin +refs/pull/<n>/head:refs/fleet/pr/<n>/head +refs/heads/<base>:refs/fleet/pr/<n>/base`, at most once a minute per clone and PR; `refetch=1` fetches now.
+  - The diff runs from the merge-base of the two refs to the head; `head` and `tree` are the head commit.
+  - A failed first fetch answers 502 `could not fetch the PR: <reason>`; a failed later fetch serves the refs it has.
+
+> spec: §diff.pr-files
+- `GET /api/hosts/:host/prs/:owner/:repo/:n/files?base=&tree=&path=…[&full=1]` answers some files of a :PrReview: with their lines, as `…/diffs/files` does.
+
+> spec: §diff.thread-create
+- `POST /api/hosts/:host/sessions/:id/review/threads` with `{ path, side, start, end, code, body, draft, root?, pr?, base? }` adds a :ReviewThread:.
+  - `draft: false` types the comment into the :Session: at once; `draft: true` keeps it for submit.
+  - The answer is the review state plus `thread`.
+  - A :Session: keeps at most 500 threads; one more answers 409 `too many threads for this session`.
+
+  ***acceptance tests***
+  - A comment `use a const` on lines 4–5 of `src/a.js` with `draft: false` types a prompt that starts `[review c-1a2b3c] Review comment on src/a.js:4-5`, then the two lines fenced as `js`, a blank line and `use a const`.
+
+> spec: §diff.thread-validation
+- A thread request is checked before anything is typed; each failure answers 400.
+  - `path`: 1–1024 characters, relative, without NUL; else `invalid path`.
+  - `side`: `new` (the default) or `old`; else `side must be "new" or "old"`.
+  - `start` ≥ 1, `end` ≥ `start` (default `start`), at most 2000 lines apart; else `invalid line range`.
+  - `code`: at most 2001 strings of at most 4000 characters; else `code must be an array of lines`.
+  - `root`: an absolute, normalised path; `pr`: `owner/repo#n`; `body`: not blank, at most 8000 characters (`body too long (max 8000 chars)`).
+
+> spec: §diff.prompt-format
+- Every prompt of a :ReviewThread: starts with its :ReviewMarker: and names its lines as `<display>:<start>[-<end>]`, plus ` (removed lines)` on the old side.
+  - A comment: `[review <id>] Review comment on <range>:`, the code fenced, a blank line, the body.
+  - A reply: `[review <id>] Re: <range>`, a blank line, the body.
+  - At most 60 code lines are quoted, then `… (<n> more lines)`; the fence is longer than any backtick run in the code.
+  - The fence names the language from the file extension (`js`, `ts`, `rust`, `python`, …).
+  - A prompt over 24000 characters answers 400 `the prompt is too long (<n> > 24000 chars): shorten the comments or select fewer lines`.
+
+> spec: §diff.display-path
+- A thread's `display` names its file relative to the :Session:'s cwd when its :Checkout: is inside it, else by its absolute path.
+  - Without `root` it is `path` as given.
+  - A thread with `pr` is `<path> in PR <owner/repo#n> (no worktree of it here)`.
+
+> spec: §diff.thread-replies
+- `GET /api/hosts/:host/sessions/:id/review` answers `{ host, id, threads, reviews, drafts }` with each sent entry's answer read from the :Transcript:.
+  - An entry's turn is the next user message carrying its :ReviewMarker: that no earlier entry claimed and that is at most 60 seconds older than `sentAt`.
+  - Its `replies` are the assistant messages after that turn, up to the next user message that is not queued.
+  - `state`: `queued` while the prompt waits in Claude's queue, `done` once the last reply is final or another prompt follows, else `working`.
+  - Answers are copied into the :ReviewStore:, so a thread keeps them after they leave the read part of the :Transcript:.
+  - `drafts` counts the threads in `draft` status.
+
+  ***acceptance tests***
+  - After a comment on `src/a.js:4`, the :Session: writes `Changed it.` with a final stop: the thread's entry has `state: done` and one reply `Changed it.`.
+
+> spec: §diff.thread-reply
+- `POST …/review/threads/:thread/reply` with `{ body }` types a reply into the :Session: and adds an entry; the thread is no longer resolved.
+  - A draft thread answers 409 `this comment is still a draft: submit the review first`.
+
+> spec: §diff.thread-update
+- `PUT …/review/threads/:thread` with `{ body?, resolved? }` edits a draft's text or resolves and reopens a thread.
+  - Editing a sent thread answers 409 `only a draft can be edited`.
+  - `DELETE …/review/threads/:thread` removes the thread from the review; what was typed stays in the conversation.
+  - An unknown thread answers 404 `unknown thread: <id>`; a malformed id answers 400 `invalid thread id`.
+
+> spec: §diff.submit
+- `POST …/review/submit` with `{ body?, root? }` types every draft into the :Session: as one prompt and marks them `sent`.
+  - The prompt opens with `Code review of your changes: <n> comment(s). Address each one.`, then the overall note, then `## <i>. [review <id>] <range>`, the code and the body per draft.
+  - `root`: only the drafts on that :Checkout:; a thread without `root` belongs to the cwd's :Checkout:.
+  - The submit is kept as `{ id: r-<hex>, body, sentAt, threads }` in `reviews`; each draft gets its `reviewId`.
+  - No draft in scope answers 409 `no draft comments to submit`; a note over 8000 characters answers 400.
+
+  ***acceptance tests***
+  - Two drafts on `a.js:3` and `b.js:7` and the note `Looks close.` submitted together type one prompt with both markers; when the :Session: answers, both threads show that answer.
+
+> spec: §diff.review-storage
+- The :ReviewStore: is written atomically (a temp file renamed), the directory with mode 0700 and the file 0600.
+  - Writes for one :Session: run one at a time.
+  - A :Session: without a session id answers 409 `this session has no session id yet`.
+
+> spec: §diff.ask-route
+- `POST /api/hosts/:host/sessions/:id/ask` with `{ question, root?, path?, side?, start?, end?, code? }` starts a :SideQuestion: in a fork of the :Session: and answers `{ host, id, ask }`.
+  - It runs `claude -p --output-format stream-json --verbose --include-partial-messages --no-session-persistence --allowedTools Read Grep Glob --resume <session id> --fork-session` in the :Session:'s cwd.
+  - The prompt goes on stdin; nothing is typed into the :Session: and no :Transcript: is written.
+  - A :Session: of another :Harness: answers 409 `side questions need a Claude session`.
+
+  ***acceptance tests***
+  - Asking `why a Map here?` about `src/a.js:10–12` answers an ask `q-…` with `status: running`, `forked: true`, `label: src/a.js:10–12`; the :Session:'s chat shows nothing new.
+
+> spec: §diff.ask-prompt
+- A :SideQuestion:'s prompt is its rule, the selection and the question, separated by blank lines.
+  - The rule: `A side question from the code reviewer. Answer it briefly and directly. Do not change any files, do not run commands, and do not continue or mention the main task — this answer is not part of the conversation.`
+  - The selection: `About <range>:` and up to 120 code lines fenced, then `… (<n> more lines)`.
+  - Last: `Question: <question>`; a blank question answers 400 `a question is required`, one over 4000 characters 400 `the question is longer than 4000 characters`.
+
+> spec: §diff.ask-lifecycle
+- A :SideQuestion: streams its answer into `text` and ends with the final answer alone.
+  - `activity` names the tool it uses meanwhile; a new assistant message is separated by a blank line.
+  - The run's result replaces `text` when not blank and sets `done`; an error result sets `error` with its message.
+  - A run with no result within 5 minutes is stopped with `error: no answer within 300s`.
+  - At most 3 run at once per :Host:; a fourth answers 429 `3 side questions are already running — wait for one`.
+  - It is kept in memory only, and forgotten 30 minutes after it ends.
+
+> spec: §diff.ask-poll
+- `GET /api/hosts/:host/asks/:ask` answers `{ host, ask }`; `DELETE` stops a running one and forgets it, answering `{ host, id, cancelled: true }`.
+  - A forgotten or unknown id answers 404; a malformed id answers 400 `invalid side question id`.
+
+> spec: §diff.pr-ask
+- `POST /api/hosts/:host/prs/:owner/:repo/:n/ask` with `{ question, path?, side?, start?, end?, code?, head?, base? }` runs a fresh :SideQuestion: in the clone, without `--resume`.
+  - Its tools are `Read`, `Grep`, `Glob`, `Bash(git show:*)`, `Bash(git diff:*)`, `Bash(git log:*)` and `Bash(git blame:*)`.
+  - The rule says not to change anything and to read the code with read-only tools and git commands.
+  - The context names the PR (`This is pull request <ref> by <author>: "<title>" (<url>).`) and that the clone's working tree is not the PR.
+  - With `head` (40 hex digits) it says to read files with `git show <head>:<path>`; without it, from `refs/fleet/pr/<n>/head`.
+
+> spec: §diff.pr-notes
+- `GET /api/hosts/:host/prs/:owner/:repo/:n/notes` answers `{ host, pr, threads, reviews: [], drafts }`: the :PrNote: items as threads, `drafts` counting those not posted.
+  - `POST` with `{ path, side, start, end, code, root?, base?, body }` adds one; the answer adds `thread`.
+  - `PUT …/notes/:note` with `{ body?, resolved? }` edits or resolves one; editing a posted note answers 409 `this note is on GitHub already — edit it there`.
+  - `DELETE …/notes/:note` removes it here; GitHub keeps a posted comment.
+  - `path` is relative without `..`, at most 1000 characters; `side` `new` or `old` (`side must be new or old`); the body is required and at most 8000 characters.
+  - A PR keeps at most 300 notes; one more answers 409 `a PR keeps at most 300 notes`; an unknown note answers 404 `no such note`.
+
+> spec: §diff.pr-note-storage
+- The :PrNoteStore: is written atomically, the directory with mode 0700 and the file 0600; writes for one PR run one at a time.
+  - A note keeps at most 400 code lines.
+
+> spec: §diff.pr-note-post
+- `POST …/notes/:note/post` with `{ headOid }` posts the :PrNote: as a GitHub review comment on its lines, as this :Host:'s `gh` login, and sets `posted`.
+  - It runs `gh api -X POST repos/<owner>/<repo>/pulls/<n>/comments` with `body`, `commit_id`, `path`, `line` (the note's `end`) and `side` (`RIGHT` for new, `LEFT` for old).
+  - A range also sends `start_line` and `start_side`.
+  - `headOid` that is not 40 hex digits answers 409 `the PR head is unknown — reload the diff`; a posted note answers 409 `this note is on GitHub already`.
+  - GitHub refusing answers 502 `GitHub refused the comment: <reason>`, and the note stays unposted.
+
+  ***acceptance tests***
+  - A note `typo` on new lines 8–9 of `README.md`, posted with head `abc…`, sends `line=9`, `start_line=8`, `side=RIGHT`; the note then shows `posted.url` from GitHub's `html_url`.
+
+> spec: §diff.pr-note-handoff
+- `POST …/notes/handoff` with `{ summary? }` starts a :Session: on the PR's worktree, made when missing, with every unresolved :PrNote: as its first prompt.
+  - The prompt opens `My review notes on this PR — go through them one by one: check each against the code, tell me what you think, and say which ones should become comments on the PR.`
+  - Then the summary, then per note `<i>. <path>:<lines>`, ` (removed lines)` on the old side, ` — already posted on GitHub` when posted, its code fenced (60 lines at most) and its body.
+  - The PR's context line comes before it, as for any PR spawn.
+  - No unresolved note answers 409 `no notes to hand over`; a :Host: with `spawn: false` refuses it like every spawn.
+
+> spec: §diff.routes-availability
+- Each part of the :DiffReviewer: answers 501 on a :WebServer: without it.
+  - `review comments are not available on this server`, `side questions are not available on this server`, `PR review notes are not available on this server`.
+
+> spec: §diff.ui-routes
+- The :WebUi: opens the :DiffReviewer: at `#/review/<host>/<session id>`, scoped to one :Checkout: at `…/root/<checkout>`.
+  - A :PrReview: is at `#/review/pr/<host>/<owner>/<repo>/<n>`, with `/from/<host>/<session id>` when opened from a :Session:.
+  - The session screen, the command palette (`Review changes (diff)`), a brief's worktree or PR (Review) and the PR dialog open it.
+  - Back returns to the :Session:, else to the PR.
+
+> spec: §diff.ui-polling
+- The :WebUi: polls with `since`, so an unchanged answer re-renders nothing.
+  - A :Session:'s diff every 2 seconds (`lite=1`), each file's lines loaded when its card nears the screen.
+  - Its threads every 2 seconds while an answer is pending, else every 10 seconds.
+  - A :PrReview:'s diff and notes every 30 seconds; a running :SideQuestion: every 800 ms.
+
+> spec: §diff.ui-entries
+- The :DiffReviewer: lists :ReviewEntry: items in three sections: with a PR, merged or closed, and without a PR.
+  - Within a section, entries are grouped by repo name, then ordered by PR number, then branch; entries without changes or an error are left out.
+  - With several sections, all but the first start folded.
+  - A PR entry shows its description, open when it is the only one; a `pr` entry has a button that checks the PR out in a worktree.
+
+> spec: §diff.ui-file-kinds
+- The :DiffReviewer: filters files by kind: Specs (`.plain`), Tests, Docs (`.md`, `.mdx`, `.markdown`) and Code (the rest).
+  - A path under a `test`, `tests`, `__tests__`, `spec`, `specs`, `e2e`, `testdata`, `fixtures` or `__mocks__` folder, or named like a test, is Tests.
+  - Specs and Code are shown by default; the choice is kept in `fleet.reviewKinds`.
+
+> spec: §diff.ui-layout
+- Files show as a folder tree beside a list of file cards, each card unified or split.
+  - The layout is kept in `fleet.diffView` (default unified, split in a desktop pane); the tree in `fleet.reviewTree`, the :Session:'s chat beside it in `fleet.reviewChat`.
+  - A view toggle offers Files, Map (when a reviewed :Session:'s change has `.plain` files) and Architecture (when its PRs belong to a configured architecture).
+  - Files or Map is kept in `fleet.reviewMode`; Architecture starts only when picked in that review.
+
+> spec: §diff.ui-viewed
+- Ticking Viewed on a file card folds it and is kept per review in `fleet.reviewViewed:<review key>`.
+  - A file's tick holds only while its diff is unchanged: a new change unticks it.
+  - Expanding a viewed card unticks it.
+
+> spec: §diff.ui-commenting
+- Selecting code, or clicking a line number (shift-click for a range), opens a composer on those lines.
+  - A :Session:'s composer offers `Add single comment` (sent now) and `Start a review` / `Add review comment` (a draft).
+  - On an entry with a PR, the comment goes to the :Session: or becomes a :PrNote: on that PR; the choice is kept in `fleet.reviewCommentTarget`.
+  - Ask sends the question as a :SideQuestion: instead; answers list under Side questions.
+  - A thread shows after its last line; one whose lines read differently now is marked Outdated; threads on files no longer changed are listed apart.
+
+> spec: §diff.ui-pr-review
+- A :PrReview:'s composer adds :PrNote: items; its header button is Hand to a session, counting the unresolved notes.
+  - Each note can be posted to GitHub with the PR's head commit as diffed; before the diff loads it says `The PR head is not known yet — wait for the diff`.
+  - A button fetches the PR now.
+
+> spec: §diff.spec-view
+- A `.plain` :DiffFile: shows as a :SpecView: by default, with a Spec / Diff switch kept in `fleet.plainView`.
+  - The module is drawn with its header, a Changes card, definitions as a glossary, requirements and one card per functional spec with its acceptance tests.
+  - Clauses pair by text across the two sides; an unpaired clause with a near match (word overlap over 0.45) is `changed` with a word diff, others are `added` or `removed`, shown where they stood.
+  - A spec is numbered `#n` by position, or by its `> spec: §x` id.
+  - A term chip (a concept name between colons) opens its definition from this module, the modules it imports or requires, or elsewhere in its :Checkout:.
+  - A clause is a comment target on its own lines; a thread on a clause is outdated only when its lines changed.
+
+  ***acceptance tests***
+  - A `.plain` file whose definition of the concept Order changed from `is a purchase.` to `is a customer purchase.` shows that definition as changed, with `customer` inserted.
