@@ -106,6 +106,8 @@ requires:
 
 > spec: §ghc.refresh
 - Connected PRs are also read every 15 minutes (every 2 minutes with `github.notifications: false`), notification or not.
+
+> spec: §ghc.end
 - A PR read as not open ends its :PrConnection: with reason `merged` or `closed`; its waiting events are dropped.
 
 > spec: §ghc.deliver
@@ -189,7 +191,11 @@ requires:
   - Who: `review requests start sessions from: <logins>`, `review requests start sessions in: <repos>`, or `review requests start no sessions (github.spawn)`.
   - Off: `GitHub connections are off: <error | no host runs them — set github.host in the config>`.
   - A line: `<id>  <session name>  <url>` and, when any, `  (asleep | sleeps after <n>d|h|m, <n> waiting, requested by @<login>)`.
+
+> spec: §ghc.cli-connect
 - `fleet github connect <pr> [--session <target>] [--task <text>] [--keep <duration>] [--json]` (alias `link`) connects as §slack.cli-connect does and prints `connected: <line>` or `renewed: <line>`.
+
+> spec: §ghc.cli-disconnect
 - `fleet github disconnect <gl-id> [--json]` (alias `unlink`) asks `github.host`'s :Bridge: and prints `disconnected <id>`.
 
 > spec: §ghc.ui

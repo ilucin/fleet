@@ -93,6 +93,8 @@ exported_concepts:
   - A :ConnectionKeep: of never, a :Connection: already asleep or waking, or one with something to deliver is never put to sleep.
   - Sleep runs `fleet sleep <session id>` on the :Session:'s :Host:: the :FleetCli: on :ThisHost:, else `POST /api/hosts/:host/sessions/:id/sleep` on that :Peer:.
   - The :Connection: is then `asleep`; it stays active.
+
+> spec: §slack.asleep-mark
 - A :Connection: whose :Host: answered without its :Session: is marked `asleep`; one whose :Host: did not answer is left as it is; one whose :Session: is listed again is no longer `asleep`.
 
 > spec: §slack.wake
@@ -119,6 +121,8 @@ exported_concepts:
 
 > spec: §slack.connections-settings
 - `GET /api/connections/settings` answers `{ host, keep, defaultKeep, bridges }`: this server's `connections.keep`, `60`, and every :Host: that runs a :Bridge: of any kind.
+
+> spec: §slack.connections-settings-put
 - `PUT /api/connections/settings` with `{ keep }` sets `connections.keep` on this server and on every other :Bridge: server.
   - `keep` is read by §slack.keep-values; `null` writes `60`. A missing `keep` answers 400 `keep is required: minutes, "never" (0) or null (the default)`.
   - It runs `fleet config set connections.keep <minutes>` and applies at once; without that :FleetCli: 501 `config writes are not available on this server`; a failed write 502 `could not save connections.keep: <error>`.
@@ -244,6 +248,8 @@ exported_concepts:
 - A delivery opens with `[slack <id>] New in <place> — <why> (until <end>; post with …, react with …, or post nothing):`.
   - `<place>`: `the thread`, `the DM with <name>` or `the conversation`.
   - `<why>`: `something for you` when one mentions the app or is a DM; else `step in only if you should` (proactive), `in a thread you posted in — answer only if it is for you`, or `context`.
+
+> spec: §slack.message-line
 - Each message reads `• <who> at %H:%M (ts <ts>)[ · thread <thread ts>][ → mentions you| → to you]:` and then its text.
   - `<who>`: `<name> (<user id>[, the owner of this session])`, or `session "<name>" (another Claude Code session, posting through this same Slack app)`.
   - The text is Slack markup made plain (`<@U1>` → `@Name`, `<#C1|x>` → `#x`, `<!here>` → `@here`, `<url|label>` → `label (url)`, `&lt;` `&gt;` `&amp;` decoded), cleaned (§slack.untrusted-text), cut at 3000 characters.
@@ -298,6 +304,8 @@ exported_concepts:
 - A :SlackConnection: ends by disconnect (`unlinked`) or when its `until` passes (`expired`, checked every 4 seconds).
   - Its waiting messages are dropped; nothing is posted in Slack.
   - The ended list keeps the last 20, newest first.
+
+> spec: §slack.unlink
 - `POST /api/slack/links/:id/unlink` ends one now and answers its view; an unknown active one answers 404 `no active connection <id>`.
 
 > spec: §slack.relink
@@ -320,6 +328,8 @@ exported_concepts:
   - The DM goes to the owner the :SlackConnection: is a DM with, else the owner who started the :Session: from Slack, else the only owner; otherwise nobody.
   - In the owner's own DM only the owner's notice is posted.
   - Waiting messages that would wake it get `hourglass_flowing_sand`.
+
+> spec: §slack.unblocked
 - When the :Session: is no longer `waiting`, the place notice becomes, after the emoji `arrow_forward`, `_Continued — it waited on its owner (<what>) for ~<n> min._` and the DM, after `white_check_mark`, `*<name>* is no longer blocked (<what>, ~<n> min, <id>).`
   - `<n>`: the minutes since the notice plus 30 seconds, rounded, at least 1.
   - The hourglass comes off each message as it is typed in.
@@ -451,10 +461,14 @@ exported_concepts:
   - Without `--session` it is the :Session: of `$TMUX_PANE`; outside tmux it fails with `not inside a tmux session — name the session to connect: --session <target>`.
   - `--session` resolves by :TargetResolution:; one without a session id fails with `<headline> has no session id yet`.
   - It prints `connected: <line>` or `renewed: <line>`; `--json` prints the view.
+
+> spec: §slack.cli-disconnect
 - `fleet slack disconnect <sl-id> [--json]` (alias `unlink`) prints `disconnected <id>`.
 
 > spec: §slack.cli-reply
 - `fleet slack reply <sl-id> <text> [--thread <ts>] [--json]` prints `posted in Slack (<id>), ts <ts>` and the permalink below.
+
+> spec: §slack.cli-react
 - `fleet slack react <sl-id> <ts> <emoji> [--remove] [--json]` prints `reacted :<emoji>: on <ts> (<id>)`, or `removed …`.
 
 > spec: §slack.cli-read
@@ -464,6 +478,8 @@ exported_concepts:
   - Outside a thread it adds ` · <n> repl(y|ies) (fleet slack thread … <ts>)` and ` · in thread <t>`; a subtype other than `file_share` adds ` · <subtype>`.
   - The text follows, then `  [file <id> · <name> · <mimetype> · <size>]` per file.
   - The page ends with `older: <command> --cursor <c>`, or `(no more)`; an empty page prints `no messages`.
+
+> spec: §slack.cli-file
 - `fleet slack file <sl-id> <file-id> [-o <path>] [--json]` writes the file and prints `<path> (<mimetype>, <size>)`.
   - `-o` names a file or a directory; the default is `<temp dir>/fleet-slack/<file id>-<name>`.
   - The name has `/`, `\` and control characters replaced by `_` and leading dots removed (`file` when empty).
@@ -491,6 +507,8 @@ exported_concepts:
 
 > spec: §slack.ui-chip
 - A row of a :Session: with active :SlackConnection: items shows a chip with the time left of the longest (`42m`, `1h 5m`, `1d 3h`, `∞` for no end).
+
+> spec: §slack.ui-new-session
 - The New session form has an optional Slack field (a link or `@person`) with duration and mode; filled, the spawn carries `slack` (§slack.spawn-route).
 
 > spec: §slack.ui-screen

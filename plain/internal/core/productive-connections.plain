@@ -102,6 +102,8 @@ requires:
 
 > spec: §pc.refresh
 - Connected tasks are also read every 3 minutes, notification or not.
+
+> spec: §pc.end
 - A task read as closed ends its :TaskConnection: with reason `closed`, one Productive answers without data with `gone`; its waiting events are dropped.
 
 > spec: §pc.throttle
@@ -183,7 +185,11 @@ requires:
 - `fleet productive [list] [--json]` prints `Productive bridge on <host> as <name> (person <id>): polling` (or `failing (<error>)`), then `mentions start sessions from: <from>` or `mentions start no sessions (productive.spawn)`, then the active :TaskConnection: items.
   - Off: `Productive connections are off: <error | no host runs them — set productive.host in the config>`.
   - A line: `<id>  <session name>  #<number> <url>` and, when any, `  (asleep | sleeps after <n>d|h|m, <n> waiting, mentioned by <name>)`.
+
+> spec: §pc.cli-connect
 - `fleet productive connect <task-url | id> [--session <target>] [--task <text>] [--keep <duration>] [--json]` (alias `link`) prints `connected: <line>` or `renewed: <line>`.
+
+> spec: §pc.cli-disconnect
 - `fleet productive disconnect <pl-id> [--json]` (alias `unlink`) prints `disconnected <id>`.
 
 > spec: §pc.ui
