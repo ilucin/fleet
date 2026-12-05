@@ -1,0 +1,281 @@
+---
+description: "The web UI's session screen (`#/s/<host>/<id>`, a phone page or the desktop pane): its header and notices, polling the chat, scrolling, the outbox with its undo window, drafts, the message box's chips and attachments, the details panel and its actions, the snooze picker, the background panel, the compact hint, title editing and Peek."
+key: sessui
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :SessionScreen: is the :WebUi: view of one :Session: at `#/s/<host>/<session id>`: its header, its chat, and the message box under it.
+  - On a phone it is a full-screen page; on a desktop it is the detail pane beside the session list.
+  - Embedded, it sits beside the diff reviewer or VS Code in Fleet, or in another app's frame.
+
+- :SteerLock: is the reason the :User: cannot steer the :Session: from the :SessionScreen:, or none.
+  - Gone: `Session is gone — nothing to steer.` (§chat.chat-gone).
+  - :Backend: `unknown`: `Backend is unknown — this session can't be steered.`
+
+- :OutboxItem: is one message the :User: sent from the :SessionScreen: that the chat does not show yet.
+  - `state`: `pending` (counting down the send delay), `queued`, `sending`, `sent` or `failed`.
+  - `anchor`: the chat's last user message, not a queued one, when it was sent; empty when there was none, unknown when the chat had not loaded.
+  - `error`: why it failed.
+
+- :Outbox: is the list of :OutboxItem: entries of one :SessionScreen:, shown as user bubbles after the chat.
+
+- :SavedDrafts: is the localStorage entry `fleet.drafts` that keeps unsent message box text per :Session: across screens and restarts: `{ "<host>/<session id>": { text, at } }`.
+
+- :SessionDetails: is the details panel of a :Session:: a column beside the chat in the desktop pane, else a bottom drawer opened with `⋯`.
+
+- :TitleEditor: is the inline editor that renames a :Session: from its title in the :WebUi:.
+
+***functional specs***
+
+> spec: §sessui.route
+- `#/s/<host>/<session id>` opens the :SessionScreen: of that :Session:; both parts are URL-encoded.
+  - On a phone, Back goes to the screen that opened it, else the previous page, else the session list `#/`.
+  - A :Session: missing from `GET /api/fleet` still opens; its title is the name the chat poll gives, else the first 8 characters of the id.
+
+> spec: §sessui.header
+- The header shows the title, then a line with the status, the :Host:, the PR and task chips, the model, the context meter and the last poll's age.
+  - The status reads `needs you`, `working`, `idle` or `unknown`; `gone` once the :Session: is gone; `done` with a check mark while it is done (§life.done-shown).
+  - The status comes from the last chat poll, else from the fleet row.
+  - The age reads `· <age> ago` (`12s`, `4m`, `3h`, `2d`), and `· connecting…` before the first poll answers.
+  - The desktop pane also shows the cwd, `~` for the home, cut from the front to 60 characters.
+  - Buttons: Back (phone only), voice mode (§op.voice-mode), `More` (`⋯`, while no details column shows) and, in the board's flyout, `Close session` (Esc).
+  - The voice mode button is hidden while a :SteerLock: holds, and when embedded unless the embedding view asks for it.
+
+> spec: §sessui.notices
+- A notice under the header tells why the :Session: may not answer.
+  - Its :Host: is unreachable in `GET /api/fleet`: `<host> unreachable: <error>`, or `no response` for a missing error.
+  - Missing from the fleet list while its :Host: answers: `Not in the fleet list right now — it may have ended.`, or `This session has ended.` once it is gone.
+  - A failed chat poll shows its error in a pill over the chat; a 404 without a :Transcript: shows `No transcript for this session yet` only once messages were loaded before.
+
+> spec: §sessui.error-text
+- The :SessionScreen: words a failed request by its status code.
+  - 409: `This session's backend can't be controlled from here`; 404: `Session gone`; 502 and 504: `host unreachable`.
+  - 503: `session discovery failed on that host`; no answer at all: `network unreachable`; else the server's error, or `request failed`.
+  - A failed message send with a 409 that carries the server's reason shows that reason instead.
+  - A failed key press, answer or queue action shows the text as a toast; its 404 marks the :Session: gone.
+
+> spec: §sessui.steer-lock
+- While a :SteerLock: holds, the :SessionScreen: sends nothing.
+  - The message box reads `Read-only` and shows the reason under it; its buttons and chips are disabled.
+  - Question cards take no answers, the compact hint and voice mode button are hidden, and dropped files are not taken.
+
+> spec: §sessui.chat-poll
+- The chat is polled with `GET …/messages?limit=<n>` (§chat.messages-route) every 3 seconds, one request at a time.
+  - After the first poll, a hidden page polls nothing; it polls at once when it shows again.
+  - A change of `limit` polls at once.
+  - After a message is delivered, a key is pressed, a question is answered or dismissed, or a queued message is sent now, the chat is polled again after 0.8 s and 2 s.
+  - Each poll also carries the :Session:'s prompt queue (§queue.chat-poll).
+
+> spec: §sessui.follow-scroll
+- The chat follows its newest message while the :User: is within 60 px of the bottom.
+  - Scrolling up further stops following and shows a `Latest` button bottom right; scrolling back down follows again.
+  - `Latest` and every message the :User: sends jump to the bottom and follow again.
+  - While following, new messages, bubbles and a resized chat keep it at the bottom.
+  - `Load older` keeps the message under the :User:'s eye in place and stops following.
+
+  ***acceptance tests***
+  - The :User: scrolls 300 px up to read an earlier reply: `Latest` appears and a new assistant message leaves the view where it is. The :User: taps `Latest`: the chat jumps to that message and follows again.
+
+> spec: §sessui.load-older
+- `Load older` shows above the first message while the poll says `truncated` and the limit is below 500; while it loads it reads `Loading…`.
+
+> spec: §sessui.bubbles
+- The chat draws each kind of chat message (§chat.claude-parse) its own way.
+  - A user prompt is a right-hand bubble; a final assistant reply a left-hand bubble with a speaker button (§op.speak-button); a progress note a muted line with a rule.
+  - A command with arguments is a user bubble headed by a chip with its name, `shell` for `!`; a command without arguments is a centred chip.
+  - A `system` message is small centred text.
+  - A `queued: true` user prompt is a dashed bubble with `Queued · Claude reads it when it finishes the current step`.
+  - A pasted block of a prompt is a collapsible quote `Pasted · <n> line(s)`, open when it has 6 lines or fewer.
+
+> spec: §sessui.captions
+- Only the last message of a burst carries a time caption.
+  - A burst is consecutive messages of one kind with timestamps at most 2 minutes apart; commands and `system` messages are never a burst.
+  - The caption is `%H:%M` for today, else `<day>.<month>. %H:%M`.
+
+> spec: §sessui.chat-states
+- The chat shows a line for what the :Session: is doing, after the last message.
+  - `busy`: `Agent is working...`.
+  - `waiting` on a question it can answer here: `Needs you · answer the question above`.
+  - Other `waiting`: `Needs you · <waiting_for>`, else `Needs you — Claude is waiting for an answer`.
+  - Before messages load: `Loading conversation…`; none at all: `No messages yet`; only progress notes while they are hidden: `Only progress notes here — show them from the ⋯ menu`.
+  - Gone before any load: `This session has ended`; no :Transcript: yet: `No transcript for this session yet`.
+
+> spec: §sessui.question-card
+- Only the last question card (§chat.view) of a `waiting` :Session:, while it is open, takes answers; every other one is a read-only record.
+  - A single-select tap picks one option and clears the typed text; a multi-select tap toggles the option.
+  - Non-blank text in a single-select's `Something else…` field drops its picked option; line breaks become spaces.
+  - `Answer` is enabled once every question has an option or text; Enter in a filled text field answers then.
+  - `Dismiss` presses Escape in the :Session: and puts the caret in the message box.
+  - A record shows each answer with a check mark, `Dismissed — answered in the chat` when declined, else the numbered options and `Waiting for an answer`.
+
+> spec: §sessui.outbox-send
+- A message sent from the message box becomes a `pending` :OutboxItem: for the send delay (§chat.composer-send), then goes out as `POST …/send`.
+  - At most one item is `pending`: sending another sends the pending one at once.
+  - With the delay `Off`, and in voice mode, an item is `queued` at once.
+  - `queued` items go out one at a time, oldest first, each request kept alive past a page unload.
+  - A delivered item is `sent` and stays until the chat shows it; a refused one is `failed`.
+  - A 404 on a send marks the :Session: gone.
+
+> spec: §sessui.outbox-bubbles
+- Each :OutboxItem: shows as a user bubble after the chat, with a status line by its `state`.
+  - `pending`: a draining ring, `Sending in <n>s`, on desktop `· ⌫ to cancel`, and `Undo`.
+  - `queued` and `sending`: `Sending…`; `sent`: `Sent`.
+  - `failed`: `Not sent: <error>` with `Retry` and `Edit`.
+  - `Retry` puts the item at the back of the line, anchored at the chat's current last user message.
+  - `Edit` removes the item and puts its text back in the message box.
+
+> spec: §sessui.outbox-undo
+- `Undo`, or Backspace, removes the `pending` :OutboxItem: and puts its text back in the message box.
+  - The text goes before what was typed since, a blank line between them, and the caret goes to the end.
+  - Backspace counts only without modifiers, outside a text field or in an empty one, and while no dialog or drawer is open.
+
+  ***acceptance tests***
+  - With the send delay at 3 s, the :User: sends `run the tests`. The bubble shows `Sending in 3s` with `Undo`. The :User: types `and lint` and presses Undo: the message box holds `run the tests`, a blank line, then `and lint`, and nothing was sent.
+
+> spec: §sessui.outbox-match
+- A `sending` or `sent` :OutboxItem: leaves the :Outbox: once the chat shows it as a user message.
+  - Texts match when they are equal after removing `<pasted_content>` tags and collapsing whitespace, or share their first 32 characters.
+  - Items match in order, each after its `anchor` and after the previous match, so two identical messages need two in the chat.
+  - An item whose `anchor` is unknown or no longer in the chat matches messages stamped at most 60 seconds before it was sent, or later.
+  - A `sent` item the chat never shows is dropped 3 minutes after it was sent.
+
+  ***acceptance tests***
+  - The :User: sends `yes` twice. Both bubbles show `Sent`. The next poll has one new user message `yes`: one bubble goes and one stays; the poll after that has a second `yes`, and both are gone.
+
+> spec: §sessui.outbox-leave
+- Leaving the :SessionScreen:, or the page going to the background, sends the `pending` :OutboxItem: at once.
+  - On page unload, every item not yet sent goes out as its own kept-alive `POST …/send`.
+  - A send that fails after the screen is gone shows the toast `Not sent: <error>`.
+
+> spec: §sessui.drafts
+- The message box text is saved in :SavedDrafts: on every change, and the message box of a :Session: starts with its saved text.
+  - Blank text removes the :Session:'s entry; the key is removed when no entry is left.
+  - Entries older than 14 days, or without text, are dropped whenever :SavedDrafts: is read.
+  - Text another screen hands to the :Session: (§brain.note-view) is appended to the saved text, with a space when it does not end in whitespace.
+  - Sending clears the text, and so its entry.
+
+  ***acceptance tests***
+  - The :User: types `check the logs` for `workstation/abc123`, opens another :Session:, then comes back: the message box holds `check the logs`. After a reload 15 days later it is empty.
+
+> spec: §sessui.composer-chips
+- On a phone, the quick replies and key chips (§chat.quick-replies) sit in a drawer above the message box, closed by default.
+  - A swipe up of 24 px or more opens it, a swipe down closes it, and a tap on its handle toggles it.
+  - The drawer also holds `Attach files` and, with dictation on, the microphone; on a desktop these two sit beside the text field.
+  - A key chip sends `POST …/keys` with its key and shows the toast `<key> sent`.
+
+> spec: §sessui.composer-placeholder
+- The message box placeholder names the agent: `Claude`, `Codex` or `pi`.
+  - Desktop: `Message <agent>…  (Enter to send, Shift+Enter for a new line)`; phone: `Message <agent>…`.
+  - Desktop with messages queued: `⌘Enter sends the first queued message now`, preceded by `<agent> is working — Enter queues, ` while it is busy.
+  - The text field grows with its text to about five lines, then scrolls.
+
+> spec: §sessui.attach-messages
+- Attaching files (§chat.attach) uploads them one after another and reports each step.
+  - While uploading, the message box shows `Uploading <name>…`, with ` (<i>/<n>)` for several files.
+  - A file over the limit: the toast `<name> is too large` with `<size> — the limit is <n> MB`; the other files still go.
+  - A failed upload: the toast `Couldn't attach <name>` with `network unreachable`, `<host> unreachable` (502, 504), or `<host>'s server does not take uploads (update fleet there)` (404, 501).
+  - Files given during an upload are refused with `Still uploading the previous files`.
+
+> spec: §sessui.drop
+- Files dropped anywhere on the :SessionScreen: are attached through its message box.
+  - While files are dragged over it, an overlay reads `Drop to attach` and `Uploaded to <host>; the path goes into the message`.
+  - Drags that carry no files are left alone; a file dropped outside every drop zone opens nothing.
+
+> spec: §sessui.compact-hint
+- A `Compact <pct>%` button shows bottom left over the chat of a `claude` :Session: whose context is at least 30% used.
+  - Tapping it sends `/compact` through the :Outbox:, so the undo window applies.
+  - It is hidden while a :SteerLock: holds and while an unsent `/compact` waits in the :Outbox:.
+
+> spec: §sessui.background-panel
+- While the :Session: runs background work (`background`, §disc.background-status), a panel above the message box reads `Running <what>`, open by default.
+  - `<what>` joins `<n> agent(s)`, `<n> shell(s)` and `<n> waiting` with `, `, leaving out zeros.
+  - Each agent shows its description (else `Subagent`), `foreground` when not in the background, its type and model, its age and its last step.
+  - Each agent waiting on shells shows `waiting on <n> shell(s)`; background shells show as `<n> background shell(s)`.
+  - Folded, the panel is one line with the agents' descriptions after the count.
+
+> spec: §sessui.details-layout
+- The desktop pane shows :SessionDetails: as a column right of the chat while the pane is at least 640 px wide: 380 px for the chat, 260 px for the column.
+  - The width is kept as `fleet.detailsWidth`, default 320 px, clamped to 260–560 px and to the pane's width less 380 px.
+  - Dragging its left edge resizes it; a double click resets it; the arrow keys step it by 24 px.
+  - A narrower pane, a phone and an embedded :SessionScreen: open :SessionDetails: as the `⋯` drawer instead.
+
+> spec: §sessui.details-sections
+- :SessionDetails: show, in this order: a header, the actions, the Stack section, Connections (§slack.ui-section), the Brief (§brief.ui-section), Beads (§beads.details) and Session.
+  - The header: the title with `Regenerate name`, `<host> · <cwd>`, and `Context <used> / <window> · <pct>%` with the model.
+  - Actions: `Review`, `VSC` (§code.entry), `New` (§brief.ui-continue) and `Attach`; Review only with a cwd; Review and VSC never when embedded.
+  - Session lists agent, model, tmux, backend, pid and session id, leaving out empty ones.
+
+> spec: §sessui.regenerate-name
+- `Regenerate name` sends `POST …/autoname` (§disc.autoname-session-route) and shows the toast `Renamed to <name>`, or `Name unchanged`.
+  - A failure shows the server's error, else `Naming failed`.
+
+> spec: §sessui.attach-command
+- `Attach` in :SessionDetails: shows only for a tmux :Session: and copies `fleet -H <host> enter <tmux session>`.
+  - Each word is single-quoted when it holds characters other than letters, digits and `_@%+=:,./-`; a name starting with `-` gets `--` before it.
+  - A copy shows the toast `Copied` with the command, else `Select and copy manually`.
+  - Inside a desktop app that opens `fleet://attach` links, it is the link `fleet://attach?host=<host>&session=<tmux session>` instead.
+
+> spec: §sessui.stack-section
+- The Stack section opens the stack picker and sheet (§stack.ui-link, §stack.ui-sheet); it shows only when the :Host:'s server knows stacks, and never embedded.
+  - In no stack: `Not in a stack` and a `Stack` button that opens the picker.
+  - In a stack: its label, `StackBrief`, `Add a session` and `Move`.
+
+> spec: §sessui.close
+- Close in :SessionDetails: and in the Done card (§life.done-card) ends the :Session: with `POST …/kill` (§ctl.kill).
+  - The first tap arms it for 5 seconds; closing the drawer disarms it.
+  - Success shows the toast `Closed <name>` with its `terminal` value, dashes as spaces.
+  - The :Session: then leaves the session list at once, the fleet is read again after 2.5 s, and the :WebUi: goes to the session list.
+  - A failure shows `Close failed` with the error and disarms.
+
+  ***acceptance tests***
+  - The :User: taps Close on `fix-login`: it turns into `Close` beside `Pause`. A second tap within 5 s ends it, shows `Closed fix-login` with `tmux session killed`, and opens the session list without `fix-login`.
+
+> spec: §sessui.pause
+- `Pause`, offered while Close is armed, sends `POST …/sleep` (§recov.sleep).
+  - Success shows the toast `Paused <name>` with `Resume it from Paused`, refreshes the Paused list and goes on as a close does.
+  - A failure shows `Pause failed` with the error.
+
+> spec: §sessui.snooze-picker
+- The clock button in the :SessionDetails: header opens the snooze picker (§life.snooze-picker) under it; it is hidden while Close is armed.
+  - Each preset shows the time it lands on: `%H:%M` today, `tomorrow %H:%M`, `<weekday> %H:%M` within the week, else `<day>.<month>. %H:%M`.
+  - The custom time starts at `Tomorrow morning`; its `Snooze` button is enabled only for a future time.
+  - A snoozed :Session: shows `Snoozed until <time>` with `Unsnooze`.
+  - Success shows `Snoozed until <time>` with `It keeps running; it comes back to the list then`, or `Unsnoozed`; a failure shows `Snooze failed`.
+  - After a snooze, a phone goes back to the session list.
+
+> spec: §sessui.swipe-back
+- On a phone, a swipe right on the :SessionScreen: goes Back; the page follows the finger and snaps back when the swipe is cancelled.
+  - It counts at 70 px or more to the right, with vertical travel at most half of it, and either 120 px long or at 0.3 px/ms.
+  - It is ignored from a text field, a dialog, an element that can still scroll left, or while text is selected.
+  - Outside the installed app, a touch within 20 px of the left edge is left to the browser.
+  - It is off while :SessionDetails: or the New session form is open.
+
+> spec: §sessui.pane-focus
+- The desktop pane opened with Enter puts the caret in the message box; Enter on the already open :Session: does too.
+
+> spec: §sessui.title-edit
+- A click on a :Session:'s title in the header opens the :TitleEditor: in its place; on a touch screen a tap does too.
+  - In a session row or board card on a touch screen a tap opens the :Session:; a long press of 550 ms edits.
+  - Enter or clicking away saves; Esc cancels; an empty or unchanged title closes the editor without saving.
+  - The title is at most 64 characters.
+
+> spec: §sessui.title-save
+- A saved title shows at once everywhere the :Session: is drawn, with a spinner, and is sent as `POST …/rename` (§ctl.rename-web).
+  - The new title stands in until `GET /api/fleet` shows it, for at most 30 seconds.
+  - Success shows `Renamed to <title>` with `tmux session → <name>` when tmux was renamed, or `Sent — the list catches up in a moment` for result `sent`.
+  - The fleet is read at once and again after 2.5 s.
+  - A 409 rolls back with the warning `Not renamed — the session is waiting on you` and `Nothing was typed into it. Answer it first, then rename.`
+  - Another failure rolls back with `Rename failed` and the error.
+
+  ***acceptance tests***
+  - The :User: clicks the header title `app-3f`, types `Fix Login` and presses Enter: the header shows `Fix Login` with a spinner, the toast says `Renamed to Fix Login` and `tmux session → fix-login`, and the session row reads `Fix Login` too.
+
+> spec: §sessui.peek
+- Peek (§recov.inactive-ui) is a large dialog on a desktop and a full screen on a phone.
+  - Its header holds the title, the :Host:, the close reason badge, `Peek · read-only · <closed | paused> · <age> · <cwd>`, `Resume` and Close.
+  - An entry with several Claude sessions shows a tab for each; picking one starts again at 60 messages.
+  - The conversation is read once, then every 60 seconds, with progress notes hidden.
+  - An entry without a Claude session reads `No Claude session in this entry`; a failed read shows its error.
