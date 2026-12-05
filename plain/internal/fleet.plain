@@ -4,33 +4,33 @@ description: Shared concepts, stack and test rules that every Fleet module impor
 
 ***definitions***
 
-- :User: is the person who owns the fleet: the one who runs the :FleetCli:, opens the :WebUi: and reads what the sessions report.
+- :User: is the person who owns the fleet: the one who runs the `fleet` binary, opens the web app and reads what the sessions report.
+
+- :Config: is the JSON file of one machine, at `$FLEET_CONFIG`, else `${XDG_CONFIG_HOME:-~/.config}/fleet/config.json`. It says which machine this is, how to reach the others, and how each feature behaves.
 
 - :Host: is a machine named in the :Config: under `hosts.<name>`. Every command and every web request targets one :Host:.
   - Name: the key under `hosts`.
-  - `ssh`: the ssh destination the :FleetCli: reaches it by (`null` for :ThisHost:).
-  - `web`: the URL of its :WebServer: (a :Host: without one is no :Peer:).
+  - `ssh`: the ssh destination the `fleet` binary reaches it by (`null` for this machine).
+  - `web`: the URL of its web server (a :Host: without one is not a peer).
   - `shared`: `true` for a shared shed where other people's sessions run too; default `false`.
 
 - :ThisHost: is the :Host: the :Config: names in `self`. Without a :Config:, :ThisHost: is the single :Host: `local`.
 
-- :Peer: is a :Host: other than :ThisHost: that has a `web` URL. A :WebServer: merges its own :Session: rows with each :Peer:'s.
+- :Peer: is a :Host: other than :ThisHost: that has a `web` URL.
 
-- :Config: is the JSON file of one machine, at `$FLEET_CONFIG`, else `${XDG_CONFIG_HOME:-~/.config}/fleet/config.json`. It says which :Host: this machine is, how to reach the others, and how each feature behaves.
+- :FleetCli: is the `fleet` binary. It owns the :Config:, finds and drives sessions, and dispatches a command for another :Host: over ssh.
 
-- :FleetCli: is the `fleet` binary. It owns the :Config:, finds and drives :Session: items, and dispatches a command for another :Host: over ssh.
+- :HttpApi: is the JSON HTTP API of a web server, under `/api/`.
 
-- :WebServer: is the Fleet web server that runs on every :Host: (default port 7777). It serves the :WebUi:, the :HttpApi: and its own :Session: items, and proxies requests for a :Peer: to that :Peer:.
+- :WebUi: is the browser app (desktop and phone, installable as a PWA) that a web server serves.
 
-- :WebUi: is the browser app (desktop and phone, installable as a PWA) that a :WebServer: serves.
-
-- :HttpApi: is the JSON HTTP API of a :WebServer:, under `/api/`.
+- :WebServer: is the Fleet web server that runs on every :Host: (default port 7777). It serves the :WebUi:, the :HttpApi: and its own sessions, merges each :Peer:'s sessions with its own, and proxies requests for a :Peer: to that :Peer:.
 
 - :JsonContract: is a JSON shape other programs read: every `--json` output of the :FleetCli:, the :Config: file shape and the :HttpApi:.
 
-- :Harness: is the coding agent a :Session: runs: `claude` (Claude Code), `codex` (Codex) or `pi` (pi).
+- :Harness: is the coding agent a session runs: `claude` (Claude Code), `codex` (Codex) or `pi` (pi).
 
-- :Backend: is the terminal that hosts a :Session:: `tmux` (a tmux pane), `iterm` (an iTerm tab, macOS only) or `unknown`. A :Session: on `unknown` is listed but cannot be driven.
+- :Backend: is the terminal that hosts a session: `tmux` (a tmux pane), `iterm` (an iTerm tab, macOS only) or `unknown`. A session on `unknown` is listed but cannot be driven.
 
 - :Session: is one live, interactive agent session on one :Host:, found by discovery.
   - Session id: the :Harness:'s own session id (a Codex session before its first prompt has none).
