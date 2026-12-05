@@ -1,0 +1,206 @@
+---
+description: "Architecture maps: the `architectures` a host configures, building a map or a PRs' diff with their commands, the viewer page, Settings → Architectures, the Architecture screen and the review's Architecture view, asking Claude about a box, and talking to a local agent that moves the map."
+key: arch
+import:
+  - internal/fleet
+requires:
+  - internal/core/diff-review
+---
+
+***definitions***
+
+- :Architecture: is one entry of the :Config: list `architectures` on the :Host: that has its checkouts: a system spanning several repos, drawn from a model its own commands build.
+  - `id`: 1–40 lowercase letters, digits and dashes, starting with a letter or digit; without one, the slug of `name`.
+  - `name`: 1–60 characters; `repos`: up to 60 `{ path, remote? }` (a bare path string is accepted); `central`: an optional folder.
+  - `map`: the command that builds the current state; `diff`: the command that builds what a set of PRs changes.
+  - `timeoutMinutes`: 1–120, default 15.
+  - Keys Fleet does not know are kept.
+
+- :ArchModel: is the architecture model JSON a command writes (docs/architecture-model.md): an object with an `elements` list and a `relations` list, and optional `groups`, `entities`, `flows`, `files`, `repos`, `contracts` and `diff`.
+
+- :ArchBuild: is one build of an :Architecture:: its `map`, or its `diff` for a sorted set of PRs, run on its :Host:.
+  - `key`: `map`, or `diff-` and the first 16 hex digits of the sha1 of the PRs' lowercase refs, sorted and joined by spaces.
+  - `state`: `none`, `queued`, `building`, `ready` or `error`.
+  - `rev`: the PRs' head commits the :WebUi: asked for; `builtRev`: the `rev` the ready model was built from.
+
+- :BuildStatus: is the answer about an :ArchBuild:: `{ host, id, name, kind, key, prs, rev, state, queuedAt, startedAt, builtAt, durationMs, builtRev, error, log, stats, hasModel }`.
+  - `stats`: `{ boxes, relations }` (boxes: elements plus entities), plus `changes`, `counts` and `notice` for a model with `diff`.
+
+- :ArchViewer: is the dependency-free page module in `web/arch-viewer`, a copy synced from where it is developed; Fleet uses its `canvasData(model)` and `renderPage(data)` and never edits it.
+
+- :ArchTalk: is a conversation with a local agent about one built map, run headless on the map's :Host: with tools that read the map and move it in the :WebUi:.
+  - `id`: `t-` and 12 lowercase hex digits; `agent`: `claude`, `codex` or `pi`; `status`: `starting`, `warming`, `ready`, `busy`, `closed` or `error`.
+  - Answered as `{ id, archId, kind, prs, agent, label, model, status, error, startedAt, warmMs, turns, last }`.
+
+- :MapView: is what the :WebUi: reports the viewer shows: `{ sel, persp, flowId, step, drill, k, onScreen }`.
+
+- :ArchContextLine: is the line `[map: …]` the server puts ahead of each message of an :ArchTalk:.
+
+- :AgentTalk: is the self-contained library `web/lib/agent-talk/` that runs one headless conversation with a local agent and serves the host's tools to it; it uses nothing from Fleet.
+
+***functional specs***
+
+> spec: §arch.settings-route
+- `GET /api/hosts/:host/architectures` answers `{ host, architectures, limits }` for Settings → Architectures.
+  - Each is `{ id, name, repos, central, map, diff, timeoutMinutes, lastMap }`; `lastMap` is the :BuildStatus: of its last map, or `null`.
+  - Each repo is `{ path, resolved, exists, remote, remoteOverride? }`: `remote` is the given `owner/name`, else the GitHub `owner/name` of its `origin` in lower case, else `null`.
+  - `limits`: `{ maxEntries: 20, maxName: 60, maxRepos: 60, maxPath: 1024, maxCommand: 4000, maxPrs: 12 }`.
+  - The :Config: file is read on every request, so a save applies at once.
+
+> spec: §arch.settings-save
+- `PUT /api/hosts/:host/architectures` with `{ architectures }` validates the list, writes it with `fleet config set architectures` and answers the GET body plus `saved: true`.
+  - A bad list answers 400 `{ error, errors }` with every error, each starting `#<n> (<name>):`.
+  - At most 20 entries; ids are unique; a repo path or `central` is absolute or starts with `~/`, without control characters.
+  - A `remote` is `owner/name`; each command is one line of at most 4000 characters; at least one of `map` and `diff` is given.
+  - The `diff` command contains `{prs}`; else `the diff command must take the PRs: put {prs} where they go`.
+  - Saves run one at a time; a :WebServer: without the :FleetCli: answers 501 `saving needs the fleet CLI on this host`.
+
+  ***acceptance tests***
+  - Saving `[{ "name": "Shop", "repos": ["~/Code/shop-api"], "diff": "tools/arch diff --out {out}" }]` answers 400 with `#1 (Shop): the diff command must take the PRs: put {prs} where they go`; the :Config: is unchanged.
+
+> spec: §arch.fleet-stamp
+- `GET /api/fleet` stamps each :Host: that has architectures with `architectures: [{ id, name, remotes, map, diff }]`.
+  - `remotes`: its repos' GitHub remotes; `map` and `diff`: whether each command is set.
+  - A repo's remote is cached 5 minutes.
+
+> spec: §arch.command-line
+- A build runs its command with `/bin/sh -c` in the `central` folder, else in the home directory.
+  - `{out}` becomes a shell-quoted path to write the :ArchModel: to; `{prs}` becomes the PRs' GitHub URLs, each shell-quoted.
+  - The environment adds `NO_COLOR=1`, `FLEET_ARCH_ID`, `FLEET_ARCH_NAME`, `FLEET_ARCH_KIND`, `FLEET_ARCH_OUT`, `FLEET_ARCH_PRS` (URLs, space-separated), `FLEET_ARCH_REPOS` (resolved paths, one per line) and `FLEET_ARCH_CENTRAL`.
+  - The model is read from `{out}` when the command wrote it, else from stdout.
+
+  ***acceptance tests***
+  - A diff of `acme/api#12` with command `tools/arch diff {prs} --out {out}` runs `tools/arch diff 'https://github.com/acme/api/pull/12' --out '<tmp>/model.json'`.
+
+> spec: §arch.build-run
+- One :ArchBuild: runs at a time per :Architecture:; others wait in a queue.
+  - A build over `timeoutMinutes` is stopped with `the <kind> command ran longer than <n> minutes and was stopped`.
+  - The last 8 KB of its output is kept in `log`.
+  - A failure sets `state: error` with `error`: `the <kind> command failed (exit <code>)`, `the <kind> command did not start: …`, `the central folder <path> does not exist on <host>`, or `the <kind> command wrote no model JSON (to {out} or stdout)`.
+  - A model over 64 MB, or without `elements` and `relations` lists, fails the build.
+
+> spec: §arch.build-keep
+- A ready :ArchBuild:'s model is kept in memory and in `<state>/fleet/architectures/<id>/<key>.json` (directory 0700, file 0600), so a restart keeps it.
+  - The newest 40 files per :Architecture: are kept; `map.json` is never removed.
+  - The old model is served while a new build runs.
+
+> spec: §arch.build-route
+- `GET /api/hosts/:host/architectures/:id/build?kind=map|diff&pr=<owner/repo#n>…&rev=&ensure=1` answers the :BuildStatus:.
+  - `ensure=1` starts a build when there is none, when a map is more than an hour old, or when a diff was built from another `rev`.
+  - `POST …/build` with `{ kind, prs, rev }` builds now, unless one is already running or queued.
+  - A diff takes 1–12 PRs as `owner/repo#n`, deduplicated case-insensitively and sorted; a bad one answers 400 `not a PR: <value> (owner/repo#n)`, none 400 `a diff needs at least one PR`.
+  - An unknown :Architecture: answers 404 `no architecture "<id>" on <host>`; a missing command 409 `<name> has no <kind> command`; another `kind` 400 `kind is map or diff`.
+
+  ***acceptance tests***
+  - The Architecture screen asks for the map of `shop` with `ensure=1` on a fresh host: the answer has `state: queued`; a later poll has `state: ready`, `builtAt` and `stats.boxes`.
+
+> spec: §arch.model-route
+- `GET /api/hosts/:host/architectures/:id/model?kind=&pr=…` answers the last built :ArchModel: as JSON, as the command wrote it plus empty defaults for the optional lists.
+  - Before the first build it answers 404 `<name>: no <kind> built yet`.
+
+> spec: §arch.view-route
+- `GET /api/hosts/:host/architectures/:id/view?kind=&pr=…` answers the :ArchViewer: page with the last built model inlined, as `text/html` with `Cache-Control: no-store`.
+  - Before the first build it answers a short page `No map of <id> built yet.` (`No diff …` for a diff).
+  - A :Peer: proxies it unbuffered.
+
+> spec: §arch.availability
+- A :WebServer: without architecture maps answers 501 `architecture maps are not available on this server`; without conversations, 501 `talking about a map is not available on this server`.
+  - An architecture id that cannot be decoded answers 400 `bad architecture id`.
+
+> spec: §arch.screen
+- The :WebUi:'s Architecture screen, `#/arch[/<host>/<id>]`, shows each :Architecture:'s map, built on its :Host:, in a frame of the view route.
+  - The module nav shows Architecture when any :Host: has an :Architecture:; Configure opens Settings → Architectures.
+  - A status line shows building with the elapsed time, built (when, how long, boxes and relations), or failed with the error and Output; Rebuild builds again.
+  - The build status is polled with `ensure=1`, every 2 seconds while building, else every 30 seconds.
+
+> spec: §arch.settings-ui
+- Settings → Architectures edits each :Host:'s list: name, id, repos (one path per line, each shown with its remote or `missing`), central folder, map and diff commands.
+  - A repo without a GitHub remote says its PRs are not matched.
+
+> spec: §arch.review-view
+- The :DiffReviewer:'s Architecture view shows the diff its PRs make to an :Architecture: with a `diff` command whose repos' remotes hold the most of them (the first on a tie).
+  - A :Session:'s review diffs every :ReviewEntry: PR of that :Architecture:.
+  - A PR review diffs that PR; `+ N linked` adds the open PRs on the same head branch in the :Architecture:'s other repos, one per repo, and This PR only goes back; the choice is kept in `fleet.archLinked`.
+  - `rev` is the PRs' `<ref>@<first 12 digits of the head>`, sorted and joined by commas, so a push rebuilds the diff.
+
+> spec: §arch.ask
+- With a box selected, Ask about <box> sends a question that starts with an architecture focus line and says where the whole model is.
+  - The focus line: `[architecture focus: <kind> "<title>" · id <id> · in <path> · repo <repo> · stated in <file>` with its line, ` · <diff> by this change`, then ` · on the architecture map of <name>]` (or `the architecture diff of <prs>`).
+  - Next comes how to read the model (`GET …/model` on the Fleet web server) and to change nothing unless asked, then the question.
+  - In a :Session:'s review the question is typed into that :Session:; elsewhere the New session dialog opens on the architecture's :Host:, prefilled.
+
+> spec: §arch.talk-agents
+- `GET /api/hosts/:host/architectures/:id/talk` answers `{ host, agents, sessions }`: each agent `{ id, label, available, model }` and the open :ArchTalk: items of that :Architecture:.
+  - The agents are `claude` (Claude, model `sonnet`), `codex` (Codex) and `pi` (pi); `available` when its binary is on `PATH` or at the given path and executable.
+
+> spec: §arch.talk-start
+- `POST …/talk` with `{ agent, model?, kind?, prs? }` starts an :ArchTalk: on the last build of that map or diff and answers it.
+  - An unknown agent answers 400 `agent is claude, codex or pi`; a model other than 1–80 letters, digits, `.`, `_`, `/`, `:`, `-` answers 400 `bad model name`.
+  - An agent not installed answers 409 `<label> is not installed on this host`; no build yet answers 404.
+  - At most 4 are open per :Host:; a fifth answers 429 `4 conversations are open on this host: close one first`.
+  - A :Host: with `spawn: false` refuses it like a spawn.
+
+> spec: §arch.talk-events
+- `GET …/talk/:sid/events?after=<seq>&wait=<ms>` answers `{ events, session }`: the events after `after`, waiting up to `wait` (at most 25000) for one.
+  - Event types: `status`, `warm { ms }`, `turn` with `phase: start` and `text`, `delta { turn, text }`, `tool { turn, name, args }`, `turn` with `phase: end`, `text`, `error?` and `ms: { ttft, firstTool, total }`, and `map { cmd, name, args }`.
+  - A map command's `name` is `show`, `flow` or `persp`.
+  - An ended conversation answers 404 `no such conversation (it ended or the server restarted)`; the last 4000 events are kept.
+
+> spec: §arch.talk-actions
+- `POST …/talk/:sid/send` with `{ text, view }` puts the :ArchContextLine: ahead of the text, sends it to the agent and answers `{ ok, context }`.
+  - `text` is required (`nothing to send`) and at most 4000 characters (`at most 4000 characters`).
+  - `view { view }` records the :MapView:; `ack { cmd, error?, view }` answers a map command; `interrupt` stops the answer; `close` ends the conversation.
+  - A map command the :WebUi: does not ack within 6 seconds tells the agent `the map did not answer (is it still open?)`.
+  - A conversation no request touches for 3 minutes is closed.
+
+  ***acceptance tests***
+  - The agent calls `show` on `Api.Orders`: the events carry `map` with `name: show`; the :WebUi: flies the map there and acks with its new view, and the tool returns `ok: true` with what the map now shows.
+
+> spec: §arch.context-line
+- The :ArchContextLine: is `[map: perspective <p> · …]` built from the last :MapView:, or `[map: the person has the map open]` without one.
+  - A selected box: `selected <kind> "<title>", id <id>, in <path> — <description>`, then `it talks to (<n> relations): …`, one entry per counterpart with its id, counts and kinds.
+  - A counterpart is the far end's repo container, else its outermost box that is not a group; most relations first, at most 15.
+  - Else `selected <n> relation(s)` or `nothing selected`; then the use case and its step, the box zoomed into, and up to 8 boxes on screen.
+
+> spec: §arch.talk-instructions
+- An :ArchTalk:'s agent is told it talks about the architecture map of <name>, open beside the panel, and to point while it talks.
+  - It speaks first, then calls `show` for a box it names (at most two per answer), with a short note.
+  - "Walk me through" plays a use case step by step with `play_flow`, one step per "next", and says when it is the last.
+  - It switches perspective (`structure`, `data`, `entities`, `flows`, `deploy`) when asked; it answers from the model and says when the model does not say; it changes no model or code.
+
+> spec: §arch.talk-tools
+- An :ArchTalk:'s agent has only these tools: `viewer_state`, `describe`, `search`, `list_flows`, `show`, `play_flow`, `set_perspective` and `diff_changes`.
+  - `show`, `play_flow` and `set_perspective` move the map and return what it now shows.
+  - An unknown id fails with `no box with id <id>; use search`; `play_flow`'s step is clamped to the use case.
+  - `diff_changes` lists up to 200 changes with their PRs, or says `this map is not a diff`.
+
+> spec: §arch.agent-talk-conversation
+- :AgentTalk:'s `conversation` mode prepends a fixed preamble to the instructions: answer in 1–3 short spoken-style sentences under 60 words, look things up first, never name the tools.
+  - The preamble also says a message may start with a bracketed context line that is not the person's words.
+  - A hidden warm-up turn runs on connect; the conversation is `ready` after it, and its time is the `warm` event.
+  - Each turn reports `ttft`, `firstTool` and `total` in ms; text after a pointing tool, once the agent has said something, is dropped.
+  - Messages queue: one turn runs at a time.
+
+> spec: §arch.agent-talk-claude
+- :AgentTalk: runs Claude as one long-lived `claude -p --input-format stream-json --output-format stream-json`.
+  - It passes `--no-session-persistence`, `--setting-sources ""`, `--tools ""`, `--strict-mcp-config`, and an MCP config naming only its own stdio shim, allowed as its only tools.
+  - The shim forwards tool calls to a unix socket in a fresh temp directory of mode 0700.
+
+> spec: §arch.agent-talk-codex
+- :AgentTalk: runs Codex as `codex app-server` with an ephemeral thread whose dynamic tools are the host's.
+  - The sandbox is read-only and approvals are `never`; the shell tool, apps, plugins, the user's MCP servers and web search are off.
+  - It picks the account's small fast model from `model/list` (luna, mini, nano, flash), else Codex's default, with low effort.
+
+> spec: §arch.agent-talk-pi
+- :AgentTalk: runs pi as `pi --mode rpc --no-session` without built-in tools, MCP, skills, context files, prompt templates, themes or extensions, except its own extension that registers the host's tools.
+  - Thinking is off.
+
+> spec: §arch.talk-ui
+- Connect agent on the Architecture screen opens a side panel (below the map on a phone) to pick Claude, Codex or pi and talk, typed or by voice.
+  - The panel long-polls events with `wait=20000`, runs map commands through the viewer in the frame, and reports the :MapView: every 600 ms when it changed.
+  - Each answer shows its map moves as chips and its timings: first word, first map move, done.
+  - An answer to a spoken question is read aloud; the speaker toggle reads every answer.
+  - Leaving the screen closes the conversation.
+
+  ***acceptance tests***
+  - The :User: connects Claude on the map of Shop and asks `what does Orders talk to?`: the answer names its main counterparts, the map flies to Orders, and a `show` chip sits under the answer.
