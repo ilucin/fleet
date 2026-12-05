@@ -1,0 +1,282 @@
+---
+description: "Subscription usage and fallback: `fleet usage` (the Claude and ChatGPT plan limits), the `usage` config, which harness a spawn at its limit starts on, the usage alerts, and the web routes and screens for them."
+key: usage
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :Subscription: is a paid plan a :Harness: bills against: `claude` (the Claude login of Claude Code) or `openai` (the ChatGPT login of Codex).
+
+- :UsageLimit: is one rate-limit window of a :Subscription:, as `fleet usage --json` lists it.
+  - `kind`: `session`, `weekly_all`, `weekly_scoped` or `session_scoped`; `group`: `session` or `weekly`.
+  - `label`, `model` (the model a scoped weekly window counts, else `null`), `percent` (may exceed 100), `severity` (an open set: `normal`, `warning`, `exceeded`, …), `resets_at` (RFC 3339 or `null`), `active` (the window that binds now).
+
+- :UsageRead: is one :Subscription:'s state on one :Host:: `{ provider, account, limits, extra_usage, fetched_at, stale, error }`.
+  - `provider`: `claude` or `openai`.
+  - `account`: `{ uuid, email, organization, plan, tier, plan_label }`, or `null` when none of `uuid`, `email` and `plan` is known.
+  - `limits`: a list of :UsageLimit:.
+  - `extra_usage`: `{ enabled, used, limit, currency, percent, balance }` or `null`; pay-as-you-go spend for `claude`, credits for `openai`.
+  - `fetched_at`: when the read was made; `stale`: `true` when a newer attempt failed; `error`: that failure, else `null`.
+
+- :UsageCache: is the file that keeps a :Subscription:'s last good :UsageRead: and its last failure: `~/.claude/fleet-usage.json` for `claude`, `$CODEX_HOME/fleet-usage.json` for `openai`.
+
+- :FallbackSettings: are the :Config: key `usage`, read by the :FleetCli: on every run and by the :WebServer: at start: `{ enabled, fallback: { claude, codex, pi }, limits: { session, weekly, paceMargin } }`.
+
+- :SpawnContext: is who starts a new :Session:, which decides what a spawn at its limit does.
+  - `manual`: a :FleetCli: spawn or the New session form of the :WebUi:.
+  - `auto`: a Slack mention or a GitHub review request.
+  - `bot`: a bot run (`fleet bots tick` / `run`) or a scheduled session.
+
+- :FallbackDecision: is the answer of `fleet usage check --json`: where a new :Session: starts now.
+  - `enabled`, `primary` (the :Harness: asked for), `harness` (the one it starts on), `model`, `fellBack`, `note`, `hold`.
+  - `primaryState` and `fallback.state`: `{ provider, exhausted, reasons }`.
+  - `fallback`: `{ harness, usable, whyNot?, state }`, or `null` when the primary has no fallback.
+  - `overrideUntil`: epoch milliseconds, present only while a :UsageOverride: is active.
+
+- :UsageOverride: is a time until which the fallback check is off on one machine, kept as `{ "until": <epoch ms> }` in `${XDG_STATE_HOME:-~/.local/state}/fleet/usage-override.json`.
+
+***functional specs***
+
+> spec: §usage.cli
+- `fleet usage [--json] [--refresh]` reports this :Host:'s :UsageRead: for `claude`, then for `openai` when Codex has a ChatGPT login.
+  - `--json` prints the `claude` :UsageRead: with the `openai` one nested under `openai`; `openai` is absent without a ChatGPT login.
+  - `--refresh` skips the 60-second cache of §usage.cache.
+  - `-H <host>` reads that :Host:'s logins.
+
+> spec: §usage.one-provider-failed
+- When one :Subscription: read fails with nothing cached and the other has a read, `fleet usage` still succeeds.
+  - A failed `openai` read comes back as an `openai` :UsageRead: with empty `limits` and `error` set.
+  - A failed `claude` read makes the top level `account: null`, `limits: []` and `error` set, with `openai` filled.
+  - When the `claude` read fails and there is no ChatGPT login, the command exits 1 with the error.
+
+> spec: §usage.text-view
+- The text view prints one block per :Subscription:, headed `Claude usage` or `ChatGPT usage`, then ` — <email or organization> (<plan_label>)` when known.
+  - Each :UsageLimit: is a line: its label, a bar of 20 cells, the percent rounded, then `resets in <m>m` or `resets in <h>h <m>m` within a day, else `resets <Weekday> <HH:MM>` local.
+  - A bar is red from 90 % or with severity `critical`, `exceeded` or `blocked`; yellow from 70 % or with severity `warning`; green otherwise.
+  - `claude` ends with `Extra usage`: `off`, `<used> / <limit> <currency>`, `<used> <currency> spent` or `on`.
+  - `openai` ends with `Credits`: `none`, `<balance> left` or `on`.
+  - A :UsageRead: with no limits and an error prints only the error.
+  - A stale :UsageRead: ends with `as of <HH:MM> — <error>`.
+
+  ***acceptance tests***
+  - A Max 5x login at 18 % session (resets in 2h 20m) and 38 % weekly prints `Claude usage — <email> (Max 5x)`, a green bar `18%  resets in 2h 20m` and a green bar `38%`.
+
+> spec: §usage.cache
+- Every :UsageRead: goes through its :UsageCache:.
+  - A cached good read younger than 60 seconds is served without asking the endpoint, unless `--refresh`.
+  - A failure is recorded with its time; for 2 minutes after it, even with `--refresh`, the endpoint is not asked and the last good read is served.
+  - After a failure the last good read is served with `stale: true` and `error` set to the failure.
+  - A success replaces the cache and clears the failure.
+  - With no good read cached, a failure is an error.
+  - A cache written before `provider` existed reads as `claude`.
+
+  ***acceptance tests***
+  - A good read at second 0; at second 30 the cached read comes back; at second 90 the endpoint answers 429 and the read of second 0 comes back with `stale: true` and `error` `usage endpoint is rate-limited (HTTP 429)`; at second 150, with `--refresh`, the endpoint is still not asked.
+
+> spec: §usage.claude-source
+- The `claude` :UsageRead: is fetched from `GET https://api.anthropic.com/api/oauth/usage` with Claude Code's OAuth access token.
+  - The credentials come from the macOS Keychain item `Claude Code-credentials`, else `~/.claude/.credentials.json`.
+  - The request sends `Authorization: Bearer <token>`, `anthropic-beta: oauth-2025-04-20` and `User-Agent: fleet/<version>`, with a 10-second timeout.
+  - The request runs through `curl` with the headers on stdin; the token never appears in a command line.
+  - The token is never refreshed.
+  - No credentials: `no Claude Code login found (run \`claude\` and /login)`.
+  - No `claudeAiOauth.accessToken`: `Claude Code is not logged in with a Claude subscription`.
+  - `expiresAt` in the past: `the Claude Code login token has expired — run \`claude\` once to renew it`.
+  - HTTP 401 or 403: `usage endpoint refused the login (HTTP <code>) — run \`claude\` and /login`.
+
+> spec: §usage.http-errors
+- A usage request that fails other than by a refused login gives one of these errors, for both :Subscription: items.
+  - HTTP 429: `usage endpoint is rate-limited (HTTP 429)`.
+  - Any other status but 200: `usage endpoint answered HTTP <code>`.
+  - A body that is not JSON: `usage endpoint: bad JSON (<reason>)`.
+  - `curl` failing: `usage request failed: <curl's error>`.
+
+> spec: §usage.claude-limits
+- The `claude` limits come from the endpoint's `limits` list when it is not empty, else from its named windows.
+  - A `limits` entry maps `kind`, `group`, `percent` (default 0), `severity` (default `normal`), `resets_at` and `is_active` to `active`; `model` is its scope's model display name, else id.
+  - Labels: `session` is `Current session`; `weekly_all` is `Weekly · all models`; a scoped one is `<Weekly|Session|Limit> · <model or surface>`.
+  - The named windows, from `utilization`: `five_hour` (`session`, `Current session`), `seven_day` (`weekly_all`), `seven_day_opus` and `seven_day_sonnet` (`weekly_scoped`, `Weekly · Opus` and `Weekly · Sonnet`).
+
+> spec: §usage.claude-account
+- The `claude` `account` comes from `oauthAccount` in `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set) and from the credentials.
+  - `uuid`, `email`, `organization`: `accountUuid`, `emailAddress`, `organizationName`.
+  - `plan`: `subscriptionType`; `tier`: `rateLimitTier`, else `userRateLimitTier`.
+  - `plan_label`: the tier without `default_` and `claude_`, each `_`-separated word capitalised; the plan alone when there is no tier or the tier is `raven`.
+  - When the tier label starts with the plan, it is the label alone; else `<Plan> · <tier label>`.
+
+  ***acceptance tests***
+  - Plan `max` with tier `default_claude_max_20x` is `Max 20x`; plan `team` with tier `default_claude_max_5x` is `Team · Max 5x`; plan `pro` without a tier is `Pro`.
+
+> spec: §usage.claude-extra
+- The `claude` `extra_usage` comes from the endpoint's `spend` object when present, else from `extra_usage`.
+  - `spend`: `enabled`; `used` and `limit` (else `cap`) as `amount_minor / 10^exponent` (exponent default 2); `currency` from `used`; `percent`.
+  - `extra_usage`: `is_enabled`, `used_credits`, `monthly_limit`, `currency`, `utilization`.
+
+> spec: §usage.openai-source
+- The `openai` :UsageRead: is fetched from `GET https://chatgpt.com/backend-api/wham/usage` with Codex's login in `$CODEX_HOME/auth.json`.
+  - A ChatGPT login has a non-empty `tokens.access_token` and an `auth_mode` that is absent or `chatgpt`; anything else is no ChatGPT login.
+  - The request sends `Authorization: Bearer <token>`, `User-Agent: fleet/<version>` and, when `tokens.account_id` is set, `ChatGPT-Account-Id`.
+  - HTTP 401 or 403: `ChatGPT usage endpoint refused the Codex login (HTTP <code>) — run \`codex\` once to renew it`.
+  - pi's own login is never read.
+
+> spec: §usage.openai-limits
+- The `openai` limits come from the `primary_window` and `secondary_window` of `rate_limit`, `code_review_rate_limit` and each `additional_rate_limits` entry.
+  - A window with `used_percent` becomes a :UsageLimit: with that `percent` and `resets_at` from `reset_at` (epoch seconds).
+  - A window of 24 hours or more, or a `secondary_window` without a length, is weekly; the rest are session windows.
+  - The label is `Current session` for 18000 s, `Weekly` for 604800 s, `<n>-day` for whole days, else `<n>h window`.
+  - `rate_limit` gives `session` and `weekly_all`; the others give `session_scoped` and `weekly_scoped` labelled `<window> · <scope>`.
+  - The scope is `Code review` for `code_review_rate_limit`, else the entry's `limit_name`, else `metered_feature`, else `Other`.
+  - `severity` is `exceeded` when `limit_reached` is true and the percent is at least 100, else `normal`; `active` is `false`.
+
+> spec: §usage.openai-account
+- The `openai` `account` has `uuid` from `account_id`, `email`, and `plan` from `plan_type`; `organization` and `tier` are `null`.
+  - `plan_label`: `ChatGPT Plus` for `plus`, `ChatGPT Pro` for `pro`, else `ChatGPT <Plan>` capitalised.
+  - `extra_usage` comes from `credits`: `enabled` when `has_credits` or `unlimited`; `balance` from `balance` (number or numeric string); the other fields `null`.
+
+> spec: §usage.settings
+- :FallbackSettings: default to off, `claude→codex`, `codex→claude`, `pi→claude`, session 90, weekly 95 and paceMargin 15.
+  - `enabled` is on only when it is `true`.
+  - A `fallback.<harness>` that names another :Harness: replaces the default; `null`, `""` or `"none"` removes that :Harness:'s fallback; any other value keeps the default.
+  - `limits.session` and `limits.weekly` must be numbers from 1 to 100, `limits.paceMargin` from 0 to 100; another value keeps the default.
+
+> spec: §usage.subscription-of
+- A :Harness: bills a :Subscription:: `claude` bills `claude`, `codex` bills `openai`.
+  - `pi` bills `claude` when its model (the one asked for, else its :Config: default) starts with `anthropic/`, ignoring case; any other model bills `openai`.
+
+> spec: §usage.at-limit
+- A :Subscription: is at its limit for a spawn when one of its :UsageLimit: items, read through the cache, meets a rule below; each such limit adds a reason.
+  - A `session` group limit at or above `limits.session`: reason `session <p>%`.
+  - A `weekly` group limit at or above `limits.weekly`: reason `weekly <p>%`, or `weekly <model> <p>%` for a scoped one.
+  - A limit with a `model` counts only when the spawn's model (the one asked for, else the :Harness:'s default) contains that model name, ignoring case.
+  - A limit whose `resets_at` has passed does not count.
+  - For :SpawnContext: `bot` only: a weekly limit above the share of the week gone plus `limits.paceMargin` points: reason `<weekly name> <p>%, ahead of the week (<gone>% gone)`.
+  - The share of the week gone is 100 % minus the time left until `resets_at` as a share of 7 days, clamped to 0–100 %.
+  - Extra usage does not count as room.
+
+  ***acceptance tests***
+  - A bot spawn with weekly at 60 % resetting in 4.2 days (40 % of the week gone) and paceMargin 15 is at its limit with `weekly 60%, ahead of the week (40% gone)`; a manual spawn at the same moment is not.
+
+> spec: §usage.fail-open
+- A :Subscription: whose read failed, is missing, or was fetched more than 30 minutes ago counts as below its limit.
+  - A web spawn whose check fails starts on the :Harness: asked for.
+
+> spec: §usage.fallback-usable
+- A fallback :Harness: is usable when none of these holds, checked in this order; `whyNot` is the first that does.
+  - Its launcher's first word is not an executable: `<harness> is not installed`.
+  - `codex` without a ChatGPT login: `codex has no ChatGPT login`.
+  - `pi` without `auth.json` in its agent directory: `pi has no login`.
+  - It bills the same :Subscription: as the primary: `<harness> bills the same subscription`.
+
+> spec: §usage.decide
+- With :FallbackSettings: `enabled` and no active :UsageOverride:, a spawn whose primary :Subscription: is at its limit is decided by its :SpawnContext:.
+  - A usable fallback that is not at its limit itself: the spawn starts on the fallback with its own launcher and default model; `note` is `<primary> → <fallback>: <reasons>`.
+  - Otherwise, for `manual`, or with `--no-fallback`: the spawn starts on the primary; `note` is `<primary> (<reasons>) is at its usage limit — starting on it anyway`.
+  - Otherwise, for `auto` and `bot`: the spawn is held with `<host>: <primary> (<reasons>) is at its usage limit<other> — new sessions wait until it recovers`.
+  - `<other>` is ` and so is <fallback> (<its reasons>)`, `; <fallback> cannot take it (<whyNot>)`, or `; no fallback set`.
+  - A primary below its limit always starts on the primary, and :FallbackSettings: off leaves every spawn on the primary.
+
+  ***acceptance tests***
+  - `claude` at session 92 %, `codex` usable at 10 %: a manual spawn starts on `codex` with note `claude → codex: session 92%`.
+  - `claude` at session 92 % and `codex` at weekly 97 %: a manual spawn starts on `claude` with a note; a Slack spawn on `workstation` is held with `workstation: claude (session 92%) is at its usage limit and so is codex (weekly 97%) — new sessions wait until it recovers`.
+
+> spec: §usage.never-switch
+- Restoring or resuming a :Session: never changes its :Harness:, whatever the :FallbackDecision:.
+
+> spec: §usage.cli-spawns
+- `fleet spawn`, `fleet spawn --from`, `fleet handoff`, `fleet pr spawn`, `fleet task spawn` and `fleet stack spawn` decide with :SpawnContext: `manual`.
+  - A `note` is printed on stderr as `usage: <note>`.
+  - A :Session: started on the fallback gets the tmux pane option `@fleet_fallback` set to the note.
+
+> spec: §usage.bots-held
+- A bot run and a scheduled session decide with :SpawnContext: `bot`; a held one starts nothing.
+  - `fleet bots tick` skips a held bot, and its due slot stays due.
+  - A held scheduled entry stays pending, and the tick moves on to the next round.
+
+> spec: §usage.no-fallback
+- The global flag `--no-fallback`, or `FLEET_NO_FALLBACK` set to `1` or `true`, keeps the :Harness: asked for in that one command.
+  - A spawn at its limit then starts on the primary with the `starting on it anyway` note and is never held.
+
+> spec: §usage.override
+- `fleet usage override <minutes>` sets a :UsageOverride: of at most 1440 minutes from now and prints `fallback check off until <HH:MM>`.
+  - `0` or less removes it and prints `fallback check back on`.
+  - While it is active, every spawn on that machine starts on the :Harness: asked for, and :FallbackDecision: `enabled` is `false`.
+
+> spec: §usage.check
+- `fleet usage check [--harness claude|codex|pi] [--model <id>] [--ctx manual|auto|bot] [--json]` prints the :FallbackDecision: for a spawn now.
+  - `--harness` defaults to `claude`, `--ctx` to `manual`; another `--ctx` fails with `--ctx: manual, auto or bot, not <ctx>`.
+  - Off: `<harness>: fallback check off (config usage.enabled)`, or `<harness>: fallback check overridden` during a :UsageOverride:.
+  - On: `<harness>: <provider> ok` or `<harness>: <provider> at its limit (<reasons>)`, then `fallback <harness>: …` (its state, or `unusable (<whyNot>)`), then `→ waits: <hold>`, `→ starts on <harness>: <note>` or `→ starts on <harness>`.
+
+> spec: §usage.web-read
+- `GET /api/hosts/:host/usage` answers `fleet usage --json` of that :Host: with `host` added.
+  - `?refresh=1` passes `--refresh`.
+  - A failing command answers 502 with its error, 504 when it timed out after 20 seconds.
+
+> spec: §usage.web-check
+- `GET /api/hosts/:host/usage/check?harness=&model=&ctx=` answers that :Host:'s :FallbackDecision: with `host` added.
+  - `harness` defaults to `claude`; another value than `claude`, `codex` or `pi` answers 400 `unknown harness: <harness>`.
+  - `ctx` defaults to `manual`; another value answers 400 `ctx must be manual, auto or bot`.
+  - A :FleetCli: without `usage check` answers 501 `this host’s fleet CLI has no \`usage check\` — update it`.
+
+> spec: §usage.web-settings
+- `GET /api/hosts/:host/usage/settings` answers that :Host:'s `{ host, settings, defaults, overrideUntil, checks, spawn }`.
+  - `settings`: the full :FallbackSettings: after §usage.settings; `defaults`: the built-in ones; `overrideUntil`: epoch ms or `null`.
+  - `checks`: `{ claude, codex }`, the :FallbackDecision: of each, or `{ error }` when its check failed.
+  - `spawn`: `false` when the :Host: has `spawn: false`.
+
+> spec: §usage.web-settings-put
+- `PUT /api/hosts/:host/usage/settings` with any of `{ enabled, fallback, limits }` stores the merged :FallbackSettings: with `fleet config set usage` and applies them at once; it answers like `GET`.
+  - Errors answer 400: `body must be an object`, `enabled must be true or false`, `fallback must be an object`, `fallback: unknown harness <h>`, `fallback.<h> must be another harness or null`, `limits must be an object`, `limits.<k> must be a number from <1 or 0> to 100`.
+  - The stored value holds `enabled` and only the fallbacks and limits that differ from the defaults.
+  - A failed write answers 502 `could not save the usage settings: <error>` (504 on a timeout).
+
+  ***acceptance tests***
+  - `PUT { "enabled": true, "limits": { "session": 80 } }` stores `usage` as `{ "enabled": true, "limits": { "session": 80 } }`; a later `PUT { "fallback": { "pi": null } }` stores `{ "enabled": true, "fallback": { "pi": null }, "limits": { "session": 80 } }`.
+
+> spec: §usage.web-override
+- `POST /api/hosts/:host/usage/override` with `{ minutes }` runs `fleet usage override <minutes>` on that :Host: and answers like `GET …/usage/settings`.
+  - `minutes` must be a number from 0 to 1440, else 400 `minutes must be a number from 0 to 1440`.
+
+> spec: §usage.web-methods
+- The usage routes answer 405 `method not allowed` to any other method: `usage` and `usage/check` take `GET`, `usage/settings` `GET` and `PUT`, `usage/override` `POST`.
+
+> spec: §usage.web-spawn
+- A web spawn asks `fleet usage check` on its :Host: when that :Host:'s :FallbackSettings: are `enabled`.
+  - The request's `ctx` is `auto` only when it says `"auto"`, else `manual`; `noFallback: true` skips the check.
+  - A held spawn answers 409 `{ error: <hold>, overloaded: true, usage: true }`, unless the request has `ignoreLoad: true`.
+  - A spawn on the fallback drops the model asked for and gets the pane option `@fleet_fallback`.
+  - The response's `usage` is `{ primary, note, fellBack }` when there was a note, else `null`.
+
+> spec: §usage.alerts
+- The :WebServer: that runs the Slack bridge, with `slack.owner` set, checks every :Host: every 5 minutes and DMs the owner when a :Subscription: reaches its limit or recovers.
+  - Per :Host: it asks for a `claude` and a `codex` :FallbackDecision: (:ThisHost: through its own :FleetCli:, a :Peer: through `GET …/usage/check`, 25-second timeout); a :Host: that does not answer or has the check off is skipped.
+  - It tells only a change of `primaryState.exhausted` per `<host>/<provider>`, and keeps what it told in `usage-alerts.json` under `${XDG_STATE_HOME:-~/.local/state}/fleet/`, so a restart does not repeat it.
+  - At its limit, after the Slack emoji `hourglass_flowing_sand`: `*<host>*'s <Claude|ChatGPT> subscription is at its limit (<reasons>). New sessions on it start on <fallback> instead.`
+  - With no usable fallback, the second sentence is `There is no usable fallback: automatic sessions wait, one you start runs on it anyway.`
+  - Below again, after the Slack emoji `white_check_mark`: `*<host>*'s <Claude|ChatGPT> subscription is below its limit again (after <n> min). Sessions start on it again.`
+  - A DM that fails is tried again on the next check.
+
+  ***acceptance tests***
+  - `workstation`'s Claude reaches session 91 % with `codex` usable: the owner gets one DM naming `codex`; five minutes later, nothing more; when it drops below 90 minutes after the first DM, one DM `… below its limit again (after 90 min) …`.
+
+> spec: §usage.ui-page
+- The :WebUi: page `#/usage` (Usage limits) shows one card per :Subscription: account, from every reachable :Host:, refreshed every 60 seconds.
+  - Hosts logged in to the same account (provider and `uuid`, else `email`) share one card with the freshest read; Claude cards come before ChatGPT cards.
+  - A bar is red from 90 % or with severity `critical`, `exceeded`, `blocked` or `limited`; amber from 70 % or with severity `warning`.
+  - A reset shows as `in <m>m`, `in <h>h <m>m` within a day, else `<weekday> <HH:MM>`.
+  - A stale read shows `As of <age> ago — <error>`; a :Host: that failed, or a :Subscription: read with no limits and an error, is listed under the cards with its error.
+  - A refresh button reads again with `refresh=1`.
+
+> spec: §usage.ui-settings
+- Settings → Usage limits shows this :Host:'s :FallbackSettings:, each harness family's state and where its sessions go, and edits them through `usage/settings`.
+  - `Ignore limits 1 h` posts a 60-minute :UsageOverride: while the check is on; during one, `Check off until <HH:MM>` and `End the override` (0 minutes) show instead.
+
+> spec: §usage.ui-new-session
+- The New session form marks a :Harness: whose :Subscription: is at its limit with an hourglass and says where the spawn will start.
+  - With a fallback: `<harness> is at its usage limit (<reasons>) — starts on <fallback> instead` and a `Keep <harness>` button that sends `noFallback: true`.
+  - Without one: `… — no usable fallback (<whyNot>), starts on <harness> anyway`.
+
+> spec: §usage.ui-session-chip
+- A :Session: row with `fallback` shows its :Harness: chip as `<harness> · fallback` in amber, with the title `Started on the fallback: <note>`.
