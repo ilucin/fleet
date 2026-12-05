@@ -1,0 +1,134 @@
+---
+description: "The cross-cutting rules of the web server's HTTP API: error shape and status codes, `/api/health`, `/api/settings`, the local entry and warm snapshot of `/api/fleet`, static UI serving with its \"not built\" page and default palette, and `fleet web serve|build|install-service`."
+key: api
+import:
+  - internal/fleet
+---
+
+***definitions***
+
+- :ApiError: is the JSON body of every failed :HttpApi: request: `{ "error": "<message>" }`, plus the extra fields a route names (`noSpawn`, `overloaded`, `usage`, `candidates`, …).
+
+- :LocalHostEntry: is :ThisHost:'s entry in `GET /api/fleet`, built from `fleet list --json`.
+  - `name`, `ok`, `error` (when discovery failed), `fetchedAt`, `sessions`.
+  - Fields other modules add: `spawn`, `spawnDirs`, `hiddenSpawnDirs`, `home`, `load`, `notes`, `stacks`, `architectures`, `shared`, and per row `editorUrl`.
+
+- :FleetSnapshot: is the merged `GET /api/fleet` body a :WebServer: keeps warm in memory, with the time it was built as `snapshotAt`.
+
+- :UiDir: is the directory of static files a :WebServer: serves: `$FLEET_WEB_UI`, else `web.ui` (`~` expanded), else `<web dir>/ui/dist`; `web.ui` `"classic"` counts as unset.
+
+- :DefaultPalette: is `web.theme.palette`: the colour palette of the :WebUi: until a browser picks its own, or `null` for the :WebUi:'s own default, `suite`.
+
+- :WebService: is the background service that keeps `fleet web serve` running: the launchd agent `fleet.web` on macOS, the systemd user unit `fleet-web.service` elsewhere.
+
+***functional specs***
+
+> spec: §api.route-ownership
+- Each route of the :HttpApi: belongs to the module of its feature; this module states only the rules all routes share.
+  - Session control, chat, spawn, briefs, stacks, the prompt queue, recovery, bots, schedule, host load, usage, connections and the optional features each specify their own routes.
+  - Every route under `/api/hosts/:host/` is answered locally or proxied as the hosts module says.
+
+> spec: §api.error-shape
+- Every failed :HttpApi: request answers its status with an :ApiError: as `application/json; charset=utf-8` and `Cache-Control: no-store`.
+  - An error a route did not expect answers 500 `{ "error": "<message>" }`, else `internal error`.
+  - A response that already started is cut off instead.
+
+> spec: §api.status-conventions
+- The :HttpApi: uses the same status for the same kind of failure on every route.
+  - 400: a bad request value; 404: an unknown route (`not found`), host, session or item; 405 `method not allowed`: a method the route does not take.
+  - 409: a state that forbids the action now (a held rename, an answered question, a host under heavy load).
+  - 413: a body over its limit; 501: a feature this server or its :FleetCli: does not have; 502: a failed :FleetCli: call or upstream; 504: a timeout.
+  - A spawn on a `spawn: false` :Host: answers 403 `{ error, noSpawn: true }`, as the spawn module says.
+
+> spec: §api.json-body
+- A JSON request body is read up to 64 KB unless a route sets another limit; past it the answer is 413 `request body too large (max <n> bytes)`.
+  - An empty body counts as `{}`.
+  - A body that is not JSON answers 400 `invalid JSON body`; JSON that is not an object answers 400 `body must be a JSON object`.
+
+> spec: §api.request-limits
+- A :WebServer: drops a request whose headers take more than 30 seconds, and any request that takes more than 15 minutes.
+  - A request URL that cannot be parsed answers 400 `bad request url`.
+
+> spec: §api.health
+- `GET /api/health` answers `{ name, version, apiVersion, self, uptime, now, autoName, grouping, briefs, inbox, stacks }`.
+  - `name` is `fleet-web`; `version` is the web app's `package.json` version; `apiVersion` is `1`; `uptime` is in whole seconds; `now` is epoch ms.
+  - `autoName` is `web.autoName` with `lastRun`; `grouping` is `{ enabled, host, lastRun }`; `briefs`, `inbox` and `stacks` are their modules' status.
+  - It never needs the auth token, as the access module says.
+
+> spec: §api.settings
+- `GET /api/settings` answers what the :WebUi: needs from the server it loaded from: `{ apiVersion, self, hosts, quickReplies, models, uploads, transcribe, features, speak, memos, operator, notes, focus, theme, stacks }`.
+  - `hosts`: the :Host: names of the :Config:; `theme`: `{ palette }`, the :DefaultPalette:.
+  - Each other field belongs to its module.
+  - Any other method answers 405.
+
+> spec: §api.fleet-local-entry
+- The :LocalHostEntry: lists this :Host:'s :Session: rows from `fleet list --json`, each with `host` set to :ThisHost:.
+  - Rows are ordered `waiting`, `busy`, `idle`, then any other status, each group by `updated_at`, newest first.
+  - A row without a session id gets `session_id` `pid-<pid>`.
+  - A `title` over 300 characters is cut to 300 and ends with `…`.
+  - A failed `fleet list` gives `ok: false`, its message as `error`, and `sessions: []`.
+  - The entry is reused for 2 seconds; concurrent requests share one `fleet list`.
+
+> spec: §api.fleet-snapshot
+- `GET /api/fleet` without `local=1` answers the :FleetSnapshot:, so a page load waits only for the first build.
+  - The first request, with no :FleetSnapshot: yet, waits for a build.
+  - After that, a request answers the :FleetSnapshot: as it is and starts a rebuild when none is running or due.
+  - It rebuilds every 3 seconds while a request came within the last 90 seconds, and stops rebuilding after that.
+  - A failed rebuild keeps the previous :FleetSnapshot:.
+  - A change made through the :HttpApi: (a spawn, a rename, a settings save) rebuilds it at once.
+  - `GET /api/fleet?local=1` never uses the :FleetSnapshot:.
+
+  ***acceptance tests***
+  - The UI asks `GET /api/fleet` every 2 seconds: the first answer waits for discovery and the peers; later answers come at once with a `snapshotAt` at most about 3 seconds old. After the UI has been closed for two minutes, the next request answers the old :FleetSnapshot: at once and starts a rebuild.
+
+> spec: §api.static
+- A request outside `/api/` (and outside routes other modules own, such as `/login` and `/code/`) is served from the :UiDir:.
+  - Only `GET` and `HEAD` are served; another method answers 405 `{ "error": "method not allowed" }`.
+  - A path that does not decode, holds a NUL or does not start with `/` answers 400 `bad request path`; a `..` segment or an escape from the :UiDir: answers 400 `path traversal rejected`.
+  - `/` and a directory serve its `index.html`; a missing file answers 404 `{ "error": "not found" }`.
+  - The content type follows the extension, `application/octet-stream` for an unknown one.
+
+> spec: §api.static-cache
+- Static files carry a weak ETag from their size and mtime, and a matching `If-None-Match` answers 304.
+  - A file under `/assets/` whose name ends in `-<8 or more of A–Z a–z 0–9 _ ->.<ext>` gets `Cache-Control: public, max-age=31536000, immutable`; every other file `no-cache`.
+
+> spec: §api.not-built
+- While the :UiDir: has no `index.html`, `GET /` and `GET /index.html` answer 200 with an HTML page that says `fleet-web: the web UI is not built — run fleet web build (API is at /api/)`; the :HttpApi: works as usual.
+
+  ***acceptance tests***
+  - A host installed without a built UI answers `GET /` with the "not built" page, `GET /api/health` with its JSON, and `GET /assets/app.js` with 404 `not found`.
+
+> spec: §api.theme
+- With a :DefaultPalette: set, the served `index.html` gets `data-default-palette="<palette>"` on its `<html>` element, and its ETag ends with `-<palette>`.
+  - `web.theme` must be an object and `palette` an id of a lowercase letter followed by up to 31 lowercase letters, digits or `-`; else the :WebServer: does not start (`config.web.theme.palette must be a palette id (lowercase letters, digits and -), e.g. "suite"`).
+  - The :WebUi: starts in the palette the browser picked in Settings → Theme, else in the :DefaultPalette:, else in `suite`; a palette its build lacks counts as not set.
+  - A change applies when the :WebServer: restarts.
+
+  ***acceptance tests***
+  - With `web.theme.palette` `"dusk"`, a browser that never picked a palette opens the :WebUi: in `dusk`; after picking `earth` in Settings → Theme it opens in `earth`, while another browser still gets `dusk`.
+
+> spec: §api.web-serve
+- `fleet web serve [--port N] [--bind ADDR] [--dir PATH]` replaces itself with `node <web dir>/server.mjs`, run in the web directory.
+  - The web directory is `--dir`, else the :Config:'s; none fails with exit 1 `web app not found — set it with: fleet config set web.dir <path/to/web> (or run from a repo checkout)`; one without `server.mjs` fails with exit 1 `no server.mjs in <dir>`.
+  - The environment gets `FLEET_CONFIG` (this :Config:'s path), `FLEET_WEB_PORT` and `FLEET_WEB_BIND` from the flags, and `FLEET_BIN` (this binary) unless `FLEET_BIN` or `fleetBin` is set.
+  - `node` is `$FLEET_NODE`, else `web.node`, else `/opt/homebrew/bin/node` or `/usr/local/bin/node`, else `node` on `PATH`; none fails with exit 127 `node not found (the web UI needs Node ≥ 22) — install it or set: fleet config set web.node <path>`.
+  - `-n` prints the environment and the command instead.
+
+> spec: §api.web-build
+- `fleet web build [--dir PATH] [--install]` builds the :WebUi: into `<web dir>/ui/dist` with `npm ci` (when `ui/node_modules` is missing, or with `--install`), then `npm run build`, in `<web dir>/ui`.
+  - A web directory without `ui/package.json` fails with exit 1 `no UI sources in <dir>/ui — an installed web dir only has the built UI; build in a repo checkout (then \`fleet install --host <name>\`)`.
+  - No `npm` fails with exit 127 `npm not found (building the web UI needs Node ≥ 22 with npm)`.
+  - A failing step fails with its exit code and `<command> failed (<status>)`.
+  - `-n` prints the commands instead.
+
+> spec: §api.install-service
+- `fleet web install-service [--uninstall] [--no-load] [--print]` sets up the :WebService:.
+  - macOS: it writes `~/Library/LaunchAgents/fleet.web.plist`, which runs `<this binary> web serve` at load and keeps it alive, with `ProcessType` `Interactive` and both logs in `~/Library/Logs/fleet.web.log`.
+  - The agent's environment: `FLEET_CONFIG`, `FLEET_NODE` (the `node` chosen as in §api.web-serve) and a `PATH` of that node's directory, the directories of `tmux`, `claude` and `fleet` that are not version-managed, then `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`.
+  - It then reloads the agent (`launchctl bootout`, then `bootstrap gui/<uid>`) and prints `wrote <plist>` and `loaded fleet.web — logs: <log>`.
+  - A `node` under nvm, volta, fnm, asdf or mise is used with a warning to install a stable one or set `web.node`.
+  - `--print` prints the plist only; `--no-load` writes it and prints the `launchctl bootstrap` command; `--uninstall` unloads it and removes the plist (`removed <plist>`).
+  - Elsewhere it prints a systemd user unit for `~/.config/systemd/user/fleet-web.service` (`ExecStart=<this binary> web serve`, `Environment=FLEET_CONFIG=<path>`, `Restart=always`) with the commands to enable it, and changes nothing.
+
+  ***acceptance tests***
+  - On a Mac with Homebrew node, `fleet web install-service` writes `~/Library/LaunchAgents/fleet.web.plist` with `FLEET_NODE` `/opt/homebrew/bin/node`, loads it, and `curl http://127.0.0.1:7777/api/health` then answers `name` `fleet-web`.
