@@ -1,0 +1,198 @@
+---
+description: "What the iOS app sends: the chat composer with attachments, voice takes and their transcription, voice mode with replies read aloud, and the New session form with Hand off and Sibling."
+key: iosin
+import:
+  - internal/fleet
+requires:
+  - internal/clients/ios
+  - internal/clients/ios-ui
+---
+
+***definitions***
+
+- :IosComposer: is the input bar under an :IosChat:: an attach menu, a text field and a send or mic button.
+
+- :IosTake: is one voice recording of the :IosApp:: AAC in an `.m4a` file (24 kHz, mono, 48 kbit/s), sent to `POST /api/transcribe` as `audio/mp4`.
+
+- :IosVoiceMode: is a per-:Session: switch of an :IosChat: under which the :User: talks and new replies are read aloud.
+
+- :IosVoiceTag: is the prefix `[voice mode] ` that marks a message sent under :IosVoiceMode:.
+
+- :IosNewSession: is the New session sheet of the :IosApp:.
+
+- :IosPrefill: is what New session from here hands :IosNewSession:: the source :Session:'s host and cwd, a first prompt and, when stacks are on, a sibling target.
+
+***functional specs***
+
+> spec: §iosin.composer
+- The :IosComposer: shows a text field of up to 8 lines, a send button while the text is not blank and no take runs, else a mic button.
+  - The placeholder is `Message <display title>`, or `Queue a message` while the :Session: is busy.
+  - A send error shows above it in red with an `x` that clears it.
+  - The attach menu and the mic are disabled while the :Session: is not in the list.
+
+> spec: §iosin.send
+- Sending posts the trimmed text to `…/queue` (§queue.add) when the :IosChat: or the list says the :Session: is busy, else to `…/send` (§ctl.send-web).
+  - The text field empties at once and the prompt shows as being sent (§iosui.queued-pending).
+  - The :IosChat: asks for the messages again 0.8 and 2 seconds later.
+  - A failure puts the text back in the field and shows the error text.
+
+> spec: §iosin.attach
+- The attach menu offers `Photos` (up to 10 images, videos or screenshots), `Files`, and `Paste image` while the clipboard holds an image.
+  - Each file is posted as raw bytes to `POST /api/hosts/<session host>/uploads?name=<name>` (§chat.uploads) with its type.
+  - Names: `photo-<yyyyMMdd-HHmmss>.<ext>` for a photo, `pasted-<yyyyMMdd-HHmmss>.png` for a pasted image, a file's own name otherwise.
+  - The answered `path` is added to the text with a space after it, in double quotes (with `\` and `"` escaped) when it holds whitespace or a quote.
+  - `Uploading…` shows while any upload runs.
+
+> spec: §iosin.attach-errors
+- An attachment that cannot be sent shows an error and adds nothing to the text.
+  - Over the :IosSettings: `uploads.maxMB`: `<name> is over <n> MB`, checked before anything is sent.
+  - An unreadable photo: `Could not read the photo`; an unreadable file: `Could not read <file name>`.
+  - A failed upload: `<name>: <error text>`.
+
+> spec: §iosin.mic-gestures
+- The mic button records by tap or by hold.
+  - A tap starts a take, and the next tap stops it.
+  - A press held over 0.6 seconds stops the take when released.
+  - Starting a take stops any reading aloud.
+  - It is disabled while a take is being transcribed.
+
+> spec: §iosin.take
+- An :IosTake: starts at once: opening an :IosChat: readies the audio session and a recorder before the first tap.
+  - Without microphone access it asks once; a refusal shows `Microphone access is off: Settings → Fleet → Microphone`.
+  - A recorder that fails to start shows `The microphone did not start`.
+  - A take lasts at most 10 minutes; Stop keeps recording 450 ms more so the last word is kept.
+  - A take under 400 ms is dropped with no message.
+  - While it records, the text field gives way to a strip with a cancel `x`, a level meter and the elapsed time.
+
+> spec: §iosin.transcribe
+- A finished :IosTake: is posted to `POST /api/transcribe?hint=<hint>&ms=<length>` (§dict.transcribe-route) while `Transcribing…` shows.
+  - In an :IosChat:, the hint is the display title and the cwd's last folder, joined by `, `, cut to 400 characters.
+  - Blank text shows `Nothing heard: nothing sent`; a failure shows its error text.
+  - Outside :IosVoiceMode:, the text is added to the text field after a space and the field gets focus.
+
+> spec: §iosin.voice-log
+- The :IosComposer: reports each take to `POST /api/voice-log` (§dict.voice-log-route) with `label: ios`, and ignores the answer.
+  - Events: `stop` (`ms`, `bytes`, `peak`), `transcribed` or `empty` (`chars`), `transcribe-failed` (`error`).
+  - Under :IosVoiceMode: also `delivered` (`chars`) and `deliver-failed` (`reason`).
+
+> spec: §iosin.voice-mode
+- The waveform button of an :IosChat: switches :IosVoiceMode: for that :Session:, kept on the device as `voiceMode.<host>/<session id>`.
+  - Turning it on sends the voice brief (§op.voice-brief) as a message, and marks the replies already there as read.
+  - Turning it off stops any reading aloud and sends nothing.
+  - While it is on, the screen stays awake; leaving the :IosChat: lets it sleep again.
+
+> spec: §iosin.voice-mode-composer
+- Under :IosVoiceMode: with an empty text field, the :IosComposer: is one large mic button with a hint under it.
+  - The hint reads `Tap to talk, or hold`, `Listening · <minutes and seconds>` or `Transcribing…`.
+  - On its left: the attach menu, or a cancel button while a take records.
+  - On its right: the reading speed and, while reading, a stop button.
+  - Typed text brings back the normal :IosComposer:.
+
+> spec: §iosin.voice-send
+- Under :IosVoiceMode: every message goes out with the :IosVoiceTag: in front, unless it already starts with `[voice mode]`.
+  - A transcript shows in a bar above the :IosComposer: with `Edit` and `Send now`, and is sent after 3 seconds.
+  - `Edit` cancels the send and puts the transcript in the text field.
+  - A failed send puts the transcript in the text field and shows the error text.
+
+  ***acceptance tests***
+  - Under voice mode, saying "check the build" shows the bar; 3 seconds later `[voice mode] check the build` is posted and `delivered` is logged with `chars: 15`.
+
+> spec: §iosin.read-aloud
+- Under :IosVoiceMode:, a new final assistant reply that is the latest turn is read aloud, unless a take is recording.
+  - Replies already there when the :IosChat: opened or the mode turned on are never read.
+  - The speaker button of any final reply reads it aloud in any mode.
+  - Each reading stops the one before; leaving the :IosChat: stops it.
+
+> spec: §iosin.speech
+- A reading drops fenced code and table lines, then splits the text into sentence chunks: the first at most 200 characters, the rest 500.
+  - A chunk is split only once it has 60 characters or more.
+  - All chunks are requested at once from `POST /api/speak` (§op.speak-route) and played in order.
+  - A chunk the server fails is read with the device's own voice: Croatian when the text has Croatian letters or common Croatian words, else US English.
+
+> spec: §iosin.speech-rate
+- The reading speed cycles `1×`, `1.25×`, `1.5×`, `2×` on each tap, is kept on the device (`speech.rate`), and applies to the reading under way.
+
+> spec: §iosin.new-session-form
+- :IosNewSession: is a full-height sheet with `Cancel`, and the fields Host, Directory, Agent, Model and First prompt, then the start button.
+  - Its title is `New session`, `New session from here` with a sibling target, else `Continue in new session`.
+  - Hosts are the `/api/fleet` hosts that are reachable and not `spawn: false`, the user's own first and shared ones after.
+  - The Host field shows only with more than one host; each chip has the host's colour and `shared` for a shared host.
+  - No host shows `No reachable host to start a session on.` and no fields.
+
+> spec: §iosin.new-session-dirs
+- The Directory field offers the host's `spawnDirs` as chips (§spawn.offered-dirs).
+  - An :IosPrefill: directory on the same host that is not among them comes first as `Same as the session`.
+  - `hiddenSpawnDirs` show as dashed chips after `+<n> hidden`, hidden again by `Less`; a hidden directory once picked keeps them shown.
+  - A host with none says `<host> advertises no directories.`
+
+> spec: §iosin.new-session-agents
+- The Agent field offers the host's installed harnesses from `GET …/harnesses` (§spawn.harnesses-route), asked once per host per app run; Claude Code always comes first.
+  - Claude's models are the :IosSettings: `models`, else one `Default`; another harness offers its own models, else `Default`.
+  - The `Default` model reads `Default · <default model label> · <default effort>` when the harness names them.
+  - More than 8 models show as a menu instead of chips.
+  - Both fields show placeholder chips while the harnesses load.
+
+> spec: §iosin.new-session-memory
+- :IosNewSession: keeps its last choices on the device and starts from them when they are still offered.
+  - Host: `fleet.spawnHost` (not changed by a sibling); directory label per host: `fleet.spawnDirLabel.<host>`.
+  - Harness: `fleet.spawnHarness`; model: `fleet.spawnModel` for Claude, `fleet.spawnModel.<harness>` for another.
+  - Otherwise it takes the first host, directory, harness and model.
+
+> spec: §iosin.new-session-usage
+- After every change of host, harness or model, :IosNewSession: asks `GET …/usage/check?harness=&model=` (§usage.check) and warns in amber when the harness is at its limit.
+  - With a fallback: `<who> is at its usage limit (<reasons>) — starts on <fallback> instead`, with `Keep <who>`.
+  - `Keep <who>` switches to `— starts on <who> anyway` with `Use <fallback>`, and the spawn sends `noFallback: true`.
+  - Without one: `<who> is at its usage limit (<reasons>) — no usable fallback (<why not>), starts on <who> anyway`.
+  - An answer with `enabled: false` or a failure shows nothing; a sibling spawn shows no warning.
+
+> spec: §iosin.new-session-prompt
+- First prompt is optional, with the placeholder `What should <who> work on?` and, under it, `Attach files`, `Voice` and a status text.
+  - `Attach files` uploads to the chosen host as §iosin.attach does.
+  - `Voice` records an :IosTake: with the directory's folder name as the hint, and adds the text after a space; it is hidden when :IosSettings: `transcribe.enabled` is `false`.
+  - The status text reads `Recording…`, `Transcribing…`, the take's error, `Uploading…`, else `stored on <host>`.
+  - Blank speech shows `Nothing heard`.
+
+> spec: §iosin.new-session-draft
+- A plain New session (no :IosPrefill:) keeps its prompt on the device as a draft (`fleet.spawnDraft`) on every change, and opens with it.
+  - A draft older than 7 days is ignored; a blank prompt removes it.
+  - A new session that shows up clears the draft when it still holds the sent prompt.
+
+> spec: §iosin.spawn
+- `Start on <host>` posts `{ dir, prompt?, model?, harness?, noFallback? }` to `POST /api/hosts/<host>/spawn` (§spawn.web-request).
+  - `prompt` is sent when not blank, with the continue task added as §brief.continue-default-task says; `model` when not empty; `harness` when not `claude`.
+  - The button reads `Starting…` while it runs and is disabled while harnesses load, an upload or a take runs, or no directory is chosen.
+  - Success closes the sheet; when the answer's `usage.fellBack` is true it first shows `<primary> is at its usage limit — started on <harness>` with the note, for 2 seconds.
+  - A 409 shows `<message> — try again.`; any other failure its error text, in the sheet.
+
+> spec: §iosin.spawn-watch
+- After a spawn, the :IosApp: watches the list for the new :Session: and opens its :IosChat:.
+  - A sticky loading toast says `Starting <name> on <host>…` with `Waiting for <who> to register`.
+  - It asks `GET /api/fleet` every 1.5 seconds for up to 45 seconds, for a :Session: on that host whose tmux session is the answered one, else whose `name` is the answered name.
+  - Found: `<name> is up`, and its :IosChat: replaces whatever is open.
+  - Not found: an error toast `<name> has not shown up yet` with `Check the list in a moment. Your prompt is kept in New session.`, or `Check the list in a moment` without a prompt.
+  - A prompt not found this way becomes the draft when there is none.
+
+  ***acceptance tests***
+  - A spawn on `workstation` answers `{ name: "fleet-fix", tmuxSession: "fleet-fix" }`; the third poll lists a session there in tmux session `fleet-fix`: the toast says `fleet-fix is up` and its chat opens.
+
+> spec: §iosin.from-here
+- `New` in :IosDetails: opens :IosNewSession: with an :IosPrefill: of the :Session:'s host and cwd, and its brief's continue prompt with trailing space trimmed, followed by a blank line.
+  - The sibling target is left out when :IosSettings: `stacks.enabled` is `false`.
+  - The sibling target's host is the stack's home host, else the :Session:'s host.
+  - It names the :Session: (creating a stack) when it has no stack or its stack's home is its own host; else the stack id.
+
+> spec: §iosin.handoff-sibling
+- With a sibling target, :IosNewSession: shows a `Hand off` / `Sibling` switch, kept on the device as `fleet.spawnFromMode`, and a line that says what each does.
+  - `Hand off`: `A separate <who> session that picks up where this one is, on its own.`; it starts as §iosin.spawn says.
+  - `Sibling` sets the host to the source :Session:'s host and shows a `From` card (creating a stack) or a `Stack` card with the label, host and cwd.
+  - New stack: `This starts a new stack around this session (one Sonnet call), then a sibling session in the same directory that reads the shared StackBrief first.`, with `on <host>` in place of `in the same directory` for another host.
+  - Existing stack: `A new session in the stack “<label>”, in the same directory. It reads the shared StackBrief first.`, with ` on <host>` for another host.
+  - On the source's host the Directory field is hidden.
+
+> spec: §iosin.sibling-spawn
+- `Spawn sibling` posts `{ prompt?, model?, harness? }` to `…/sessions/<id>/stack/spawn`, or to `…/stacks/<id>/spawn`, on the sibling target's host (§stack.route-spawn).
+  - For another host than the source's, the body adds `host` and the chosen `dir`.
+  - The button reads `Creating stack…` (new stack) or `Starting…` while it runs.
+  - An answer with `created: true` shows `Stack created: <label>` with `StackBrief written from this session.`, or `StackBrief skeleton — the model call was skipped or failed.` when not `generated`, for 2 seconds.
+  - It then watches as §iosin.spawn-watch says, with `Starting <name> in <label>…`.
+  - A failure shows its error text in the sheet.

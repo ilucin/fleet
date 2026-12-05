@@ -17,14 +17,15 @@ plain/
     fleet.plain        import module: shared concepts, stack, test rules
     core/<module>.plain     the core: sessions, hosts, spawn, bridges, web server…
     features/<module>.plain the optional features of web/lib/features.mjs
+    clients/<module>.plain  the native clients of the web server (the iOS app)
   architecture/        the repo's architecture fragment (its own grammar, not PlainLang)
 ```
 
 Every module imports `internal/fleet`. A module that needs another module's concepts `requires`
 it and uses only what that module lists in `exported_concepts`.
 
-Not specified here: Veranda connections, the Fin/Brain desktop profiles, the iOS app and the embed
-view. Until they are, Veranda and the embed view are described in `docs/unspecified.md`.
+Not specified here: Veranda connections, the Fin/Brain desktop profiles and the embed view. Until
+they are, Veranda and the embed view are described in `docs/unspecified.md`.
 
 ## Conventions
 
@@ -47,7 +48,7 @@ view. Until they are, Veranda and the embed view are described in `docs/unspecif
 - Per-id static checks: `cargo clippy --all-targets -- -D warnings`; `cd web/ui && npm run lint`.
 - End-of-range checks: the unit tests above and the spec validation below.
 - Spec validation: from `plain/`, `plain-parser check <module>.plain --template-dir .` for each
-  module under `internal/core/` and `internal/features/` (plain-parser below 0.2).
+  module under `internal/core/`, `internal/features/` and `internal/clients/` (plain-parser below 0.2).
   `internal/fleet` is an import module, so its "does not have any functionality" message is
   expected.
 - Size bound: upstream's complexity limit.
@@ -64,6 +65,9 @@ view. Until they are, Veranda and the embed view are described in `docs/unspecif
 | Module | Key | Specs | What it covers |
 | --- | --- | --- | --- |
 | `internal/fleet` | – | – | shared concepts, stack and test rules |
+| `internal/clients/ios` | `ios` | 20 | The iOS app's shell: connecting and signing in to one web server, Settings and Appearance, list polling, toasts, its HTTP client with every route it calls, and the run, device and TestFlight scripts. |
+| `internal/clients/ios-input` | `iosin` | 26 | What the iOS app sends: the chat composer with attachments, voice takes and transcription, voice mode with replies read aloud, and the New session form with Hand off and Sibling. |
+| `internal/clients/ios-ui` | `iosui` | 33 | The iOS app's reading screens: the session list (scope, host and kind filters, stack groups, rows), a session's chat (messages, questions, file links and previews) and the details sheet with snooze, close and deactivate. |
 | `internal/core/architecture-maps` | `arch` | 26 | Architecture maps: the `architectures` a host configures, building a map or a PRs' diff with their commands, the viewer page, Settings → Architectures, the Architecture screen and the review's Architecture view, asking Claude about a box, and talking to a local agent that moves the map. |
 | `internal/core/bots` | `bots` | 34 | Bots (old name jobs): agent sessions a host starts from a recipe on a cron schedule, per new GitHub branch, or as one resident Slack session; their config, runs, the `fleet bots` commands, the launchd tick, and the web's jobs routes and Bots screen. |
 | `internal/core/briefs` | `brief` | 51 | Session briefs: the brief file and its merge rules, model-free extraction from the transcript, background generation (`web.briefs.*`) and the titles it writes, the continue prompt, `fleet brief`, the brief routes and the brief in the web UI. |
