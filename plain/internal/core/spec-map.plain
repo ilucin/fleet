@@ -1,0 +1,262 @@
+---
+description: "The spec map: the PlainLang modules and concepts of a reviewed session's checkouts and PRs as one graph, base against head, with an agent layer over it; `fleet spec-map` to read and annotate it, the Map view of the diff reviewer, Enrich and talking through the map."
+key: specmap
+import:
+  - internal/fleet
+requires:
+  - internal/core/diff-review
+---
+
+***definitions***
+
+- :SpecMap: is the graph of every `.plain` module of a :ReviewScope:, built from the files alone at each :ReviewEntry:'s base and head, the two sides compared; the :WebUi:'s Map view and `fleet spec-map` read it.
+  - `version`: the contract version, `1`.
+  - `repos`, `nodes`, `edges`, `stats`, and, with the agent layer merged, `groups` and `annotations`.
+
+- :MapRepo: is one :ReviewEntry: in a :SpecMap:: `{ id, label, remote, branch, base, pr, root, key, source, modules, concepts, truncated, skipped? }`.
+  - `id`: the GitHub `owner/name`, else the entry's label; a second entry with the same id gets `#2`, a third `#3`.
+  - A failed entry has `error` and no counts; a PR whose refs are still being fetched has `pending: true`.
+  - `skipped`: `[{ path, bytes, reason, side }]`, at most 50, with `reason` `size` or `count` and `side` `base` or `head`.
+
+- :ModuleNode: is a node of `kind: "module"`: one `.plain` file, id `m:<repo>:<path without .plain>`.
+  - `name`: that path; `text`: its frontmatter description; `stats: { concepts, specs }`; `exported`: its `exported_concepts`, sorted.
+
+- :ConceptNode: is a node of `kind: "concept"`: a concept defined in a module's `***definitions***`, one per repo and name, id `c:<repo>:<Name>`.
+  - `text`: its definition with sub-bullets and `>` notes joined and the leading concept name dropped; `module`: the defining :ModuleNode:'s id; `exported`.
+
+- :ProviderNode: is a :ModuleNode: of another repo's external spec that is not in the review, id `p:<owner/name>:<path>/<module>`.
+  - `repo: null`, `at: null`, `status: "same"`, and `provider: { name, repo, fetched }`.
+
+- :MapEdge: is a relation in a :SpecMap:: `{ id, kind, from, to, status, source, crossRepo, at, via? }` with `id` `<kind>:<from>><to>`.
+  - `defines`: module to the concept it defines; `refers`: concept to a concept its definition mentions.
+  - `uses`: module to a concept its other sections mention; `via` lists where, sorted: spec ids and section names.
+  - `imports` and `requires`: module to module, from the frontmatter lists.
+
+- :PlainProviders: is the plain-tools providers convention of one repo: a `plain.config.json` (its directory is the plain root, `self`, `selfPath`) and `<root>/providers/providers.json` mapping a name to `{ repo: "owner/name", path }`.
+
+- :AgentLayer: is what agents add over a :SpecMap: of one reviewed :Session:: groups, nodes, edges and notes, each with its author.
+  - Stored as `{ version: 1, session, rev, updatedAt, enrich, groups, nodes, edges, notes }`; `rev` counts its writes.
+  - `enrich`: `{ host, session, tmuxSession, startedAt }` of the enrich :Session:, or `null`.
+
+- :LayerFile: is the file `<state>/fleet/spec-maps/<session id>.json` on the reviewed :Session:'s :Host: that holds its :AgentLayer:, `<state>` being `${XDG_STATE_HOME:-~/.local/state}`.
+
+- :LayerPatch: is a write to an :AgentLayer:: `{ author, upsert?, remove?, replace?, force? }`.
+  - `upsert` and `remove` each hold lists under `groups`, `nodes`, `edges` and `notes`; `remove` lists ids.
+
+- :MapFocus: is the line a message from the Map view starts with, naming the selected node, edge or group so an agent can look it up.
+
+- :EnrichSession: is a :Session: the Map's Enrich button starts to add to the :AgentLayer: what the specs do not say.
+
+***functional specs***
+
+> spec: §specmap.route
+- `GET /api/hosts/:host/sessions/:id/spec-map[?since=&root=&pr=]` answers the :SpecMap: of the :Session:'s :ReviewScope:, scoped and refused like `…/diffs`.
+  - The body is `{ host, id, version: 1, fingerprint, unchanged, repos, nodes, edges, stats, groups, annotations }`.
+  - `fingerprint` folds in the diffs' fingerprint, the map's version, the cwd and the :AgentLayer:'s `rev`.
+  - `since` equal to it answers `{ host, id, version, fingerprint, unchanged: true }`.
+  - The same inputs give byte-identical JSON: ids sorted, keys in a fixed order.
+  - A :WebServer: without the differ answers 501 `the spec map is not available on this server`.
+
+> spec: §specmap.files
+- Each :ReviewEntry: contributes every `.plain` file of its base commit and of its head (its working tree, or a PR's head commit).
+  - A file over 512 KB is skipped with `reason: size`; past 2000 files per side, the rest are skipped with `reason: count`; either sets `truncated`.
+  - A file skipped on both sides is listed once, with its head size.
+  - A :Checkout:'s snapshot from a diff poll younger than 4 seconds is reused, so polling the map beside the diff writes no second tree.
+  - Built maps are kept by their source fingerprint, the last 16, so an unchanged poll and a layer write rebuild nothing.
+
+> spec: §specmap.parse
+- A module's frontmatter gives `description`, `import`, `requires` and `exported_concepts`, as inline `[a, b]` lists or `- ` items.
+  - Each top-level bullet of `***definitions***` that starts with a concept name defines that concept.
+  - Each top-level bullet of `***functional specs***` is spec `#n` by position, unless the module marks its specs with `> spec: §x` lines.
+  - An `***acceptance tests***` block belongs to the spec above it.
+  - Mentions inside backticks are ignored; `UnitTests`, `ConformanceTests`, `AcceptanceTest`, `AcceptanceTests` and `Implementation` make no edge.
+  - Concept names start with a letter of any script, then letters, digits, `+`, `.`, `-`, `_`.
+
+> spec: §specmap.concept-owner
+- A concept name defined in two modules of one repo is one :ConceptNode:, owned by the first module by path; both modules get a `defines` edge.
+
+> spec: §specmap.resolve-mention
+- A mention resolves to the concept of the mentioning repo; a name it does not define resolves to every other repo that defines it, with `crossRepo: true`.
+  - A name defined nowhere makes no edge.
+
+> spec: §specmap.resolve-module
+- An `import` or `requires` entry resolves to the module with that path, else to the one whose path ends with it nearest to the importer, in its repo first, then in another (`crossRepo: true`).
+  - A `.plain` suffix and a leading `./` are ignored.
+
+> spec: §specmap.providers
+- A repo with :PlainProviders: names modules by their path under the plain root, and another repo's external spec as `providers/<name>/<module>`.
+  - `providers/<self>/<module>` is this repo's own `<selfPath>/<module>`; `selfPath` defaults to `<root>/external`.
+  - A provider whose `repo` is in the review, by its remote in any case, resolves to that repo's `<path>/<module>`, across repos.
+  - A provider outside the review becomes a :ProviderNode:, whose `text` is the description of the copy in the working tree's git-ignored `<root>/providers/<name>/`, read from disk when present (`fetched`).
+  - Files under `<root>/providers/` are never the repo's own modules; a provider's `path` defaults to `plain/external`.
+  - An unknown provider, or a module the reviewed provider lacks, is broken.
+
+> spec: §specmap.status
+- Every node and edge has a `status` from comparing base and head: `added` (head only), `removed` (base only), `changed` or `same`.
+  - A module is `changed` when its text differs, a concept when its definition differs; a changed node whose `text` differs also has `oldText`.
+  - A `uses` edge is `changed` when its `via` differs; a :ProviderNode: is always `same`.
+  - `at: { path, line, side }` points into the head, or into the base for a removed item; `source` is `spec`.
+  - Texts are cut at 600 characters with `…`.
+
+  ***acceptance tests***
+  - A change that defines a new concept Discount in `plain/orders.plain` and mentions it in spec `#2` gives `c:acme/api:Discount` `added`, an added `defines` edge from `m:acme/api:plain/orders`, an added `uses` edge with `via: ["#2"]`, and the module `changed`.
+
+> spec: §specmap.broken
+- A module whose head `import` or `requires` names a module no repo has carries `broken: [{ kind, name, line, target }]`.
+  - `target` is the module the base resolved it to, when the change removed it, else `null`.
+  - The edge to such a removed target has `broken: true`.
+
+> spec: §specmap.stats
+- `stats` is `{ modules, concepts, edges, changed, crossRepo, providers, broken }`.
+  - `modules` and `concepts` count the reviewed repos' own; `providers` counts the :ProviderNode: items.
+  - `changed` counts nodes and edges not `same`; `broken` counts the broken references.
+  - The :AgentLayer: does not change `stats`.
+
+> spec: §specmap.layer-read
+- `GET /api/hosts/:host/sessions/:id/spec-map/annotations` answers `{ host, id, version, session, rev, updatedAt, enrich, groups, nodes, edges, notes }`.
+  - A :Session: without a session id answers 409 `this session has no session id yet`; a :WebServer: without the store answers 501.
+
+> spec: §specmap.layer-write
+- `POST …/spec-map/annotations` applies a :LayerPatch: and answers `{ host, id, rev, changed, counts, dangling }`.
+  - `changed` counts the items added, updated or removed; `rev` grows by one only when something changed.
+  - `counts`: `{ groups, nodes, edges, notes }` of the whole layer; `dangling`: what the layer points at that the map lacks, or `null` when the map could not be built.
+  - The body may be up to 4 MB.
+
+> spec: §specmap.patch-rules
+- A :LayerPatch: is refused with 400 and the reason when it breaks a rule.
+  - Unknown top-level fields, kinds or item fields are refused; `author` is 1–128 letters, digits, `.`, `_`, `:`, `-`.
+  - Each item's `id` is a slug of 1–64 letters, digits, `.`, `_`, `-`, starting with a letter or digit, unique per kind in the patch.
+  - `why` is at most 400 characters; `status` is `added`, `changed`, `removed` or `same`.
+  - A group has `label` (≤ 60), optional `kind` (≤ 40) and 1–200 `members`, node ids `m:…`, `c:…` or `a:…`.
+  - A node has `kind` (`service`, `table`, `external`, `queue`, `actor`, `ui`, `job`, `concept`, `other`), `name` (≤ 80), optional `repo` and `text` (≤ 600).
+  - An edge has `from` and `to` (node ids, not the same) and `label` (≤ 60); a note has `on` (a node or edge id) and `text` (≤ 600).
+  - A `remove` id may carry its merged prefix (`a:x`); a patch with nothing to do answers `nothing to do: give upsert and/or remove (or replace: true to clear your items)`.
+
+> spec: §specmap.patch-apply
+- A :LayerPatch: upserts items by `id` and removes ids, and the store stamps `author`, `source: "agent"`, `createdAt` and `updatedAt`.
+  - An upsert of an existing id keeps its `createdAt`; `replace: true` first drops every item of that author.
+  - Changing or removing another author's item answers 409 `<kind> "<id>" belongs to <author>: …` unless `force: true`.
+  - A layer holds at most 100 groups, 300 nodes, 600 edges and 600 notes; more answers 413.
+
+  ***acceptance tests***
+  - Session `bbbb…` upserts node `orders-table` while session `aaaa…` owns it: 409; the same patch with `force: true` takes it over, and `author` becomes `bbbb…`.
+
+> spec: §specmap.layer-file
+- The :LayerFile: is written atomically, the directory with mode 0700 and the file 0600; writes for one :Session: run one at a time.
+  - A :LayerFile: that is not valid JSON reads as an empty layer with `corrupt: { error, mtime }`.
+  - The next write that changes something moves it to `<id>.json.corrupt-<ms>` and starts anew.
+
+> spec: §specmap.enrich-route
+- `PUT /api/hosts/:host/sessions/:id/spec-map/enrich` with `{ host, session?, tmuxSession? }` records the :EnrichSession: and bumps `rev`.
+  - It answers `{ host, id, rev, enrich: { host, session, tmuxSession, startedAt } }`.
+  - Without `session` and `tmuxSession` it answers 400 `give session and/or tmuxSession`.
+
+> spec: §specmap.merge
+- The :SpecMap: answer merges the :AgentLayer: in, adding fields only.
+  - Agent nodes join `nodes` as `{ id: a:<id>, kind, repo, name, status, source: "agent", at: null, text, why?, author, updatedAt }`; a `repo` not in the map is `null`, with `repoGiven`.
+  - Agent edges join `edges` as `{ id: ae:<id>, kind: "agent", from, to, label, status, crossRepo, … }`; `crossRepo` when the ends' repos differ.
+  - A note attaches to its node or edge as `notes: [{ id: n:<id>, text, why?, author, updatedAt }]`.
+  - `groups`: `[{ id: g:<id>, label, kind, members, missing, status, … }]`; a group with no member in the map is left out.
+  - `annotations`: `{ version, rev, updatedAt, enrich, counts, authors, dangling, corrupt? }`.
+
+> spec: §specmap.dangling
+- An agent edge or note whose ends are not in the map, and a group's missing members, are kept in the :LayerFile: and listed in `annotations.dangling` instead of drawn.
+  - A dangling item is `{ type, id, missing, author, label? or text? }`, with `type` `edge`, `note` or `group`.
+  - It is drawn again once its ends are back.
+
+> spec: §specmap.cli
+- `fleet spec-map <session>` prints the reviewed :Session:'s :SpecMap: as text, read from this machine's :WebServer:.
+  - `<session>` is the full session id or a unique prefix of 8–128 letters, digits, `-`, `.`, `_`; else it fails with `<session> is not a session id (the full id, or a unique prefix of at least 8 characters)`.
+  - The server's address is the one `fleet brief` uses, with its `web.auth` token; `-H <host>` runs the command on that :Host:.
+  - `--root <checkout>` or `--pr <owner/repo#n>` scope it like the reviewer; `--json` prints the route's body.
+  - An unreachable server fails with `cannot reach the web server at <base> — the spec map is built by it (start it: fleet web serve; or set hosts.<self>.web)`.
+  - A refused request fails with `spec map (<status>): <error>`; output into a closed pipe ends quietly.
+
+> spec: §specmap.cli-text
+- The text form lists the repos, every node as `<id> · <kind> · <status> — <text>`, every edge but `defines`, the agent's groups and the dangling items.
+  - The first line is `spec map of <id> — <n> modules, <n> concepts, <n> changed items, <n> across repos`, then the :AgentLayer:'s `rev` and counts.
+  - Texts are cut at 200 characters; an agent item shows `[agent <first 8 chars of its author>]`, its `why` and its notes.
+  - A broken reference shows `BROKEN <kind> <name> (line <n>)`; a broken edge `BROKEN (target removed, still named)`; a corrupt :LayerFile: a warning line.
+
+> spec: §specmap.cli-filter
+- `--changed` and `--node <id> [--depth n]` keep part of the map and add `filtered: { changed, node, depth, nodes, of }`.
+  - `--changed`: nodes not `same`, both ends of changed edges other than `defines`, agent items on those, and the modules of the concepts kept.
+  - `--node`: that node and its neighbours `n` steps out over every edge (default 1); with `--changed`, of those only what changed, the node always.
+  - `--node` takes an id, else a name, an id ending in `:<name>`, or a module path ending in `/<name>` that names one node.
+  - No match fails with `no node <name> in the map …`; several fail with `<name> names several nodes — use an id: <up to 10 ids>`.
+  - Edges are kept when both ends are, groups with the members kept.
+
+> spec: §specmap.cli-annotate
+- `fleet spec-map <session> --annotate <file|->` posts the :LayerPatch: in the file (`-`: stdin) and prints `saved (rev <n>, <n> changed): the layer holds <n> groups, <n> nodes, <n> edges, <n> notes`.
+  - Each dangling item follows as `not drawn: <type> <id> points at <ids> — not in the map`.
+  - `author` defaults to the session id of the tmux pane the command runs in; `--author <id>` or an `author` key in the patch overrides it.
+  - Outside a fleet pane and without an author it fails with `cannot tell which session this is (not in a fleet tmux pane): pass --author <your session id>, or put "author" in the patch`.
+  - A patch that is not a JSON object fails before anything is sent; a refused patch exits 1 with the server's reason.
+  - `--annotate` cannot be combined with `--changed` or `--node`.
+
+  ***acceptance tests***
+  - An enrich session pipes `{"upsert": {"nodes": [{"id": "orders-table", "kind": "table", "name": "orders"}]}}` to `fleet spec-map 1a2b3c4d --annotate -`: it prints `saved (rev 1, 1 changed): the layer holds 0 groups, 1 nodes, 0 edges, 0 notes`, and the map gains `a:orders-table`.
+
+> spec: §specmap.ui-view
+- The Map view of the :DiffReviewer: draws the :SpecMap: of a reviewed :Session:, polled every 3 seconds with `since`.
+  - One band per repo; module cards in columns by import depth (what a module imports sits to its left), each listing the concepts it defines, coloured by status.
+  - `imports` and `requires` edges join cards, `refers` edges join concept rows; a `uses` edge shows only across repos, when changed, or on the selection.
+  - A band deeper than 6 columns wraps into a further row; with more than 150 concepts shown, cards list only the concepts something points at, with `+N more`.
+  - :ProviderNode: items sit in a dimmed band, "Other repos’ specs".
+  - Pan, zoom down to 0.04 and Fit; when the whole map would be too small to read, the first view frames what changed.
+
+> spec: §specmap.ui-filter
+- The Map's filter shows what changed, or everything; it shows what changed by default when anything changed.
+  - What changed: nodes not `same`, both ends of changed edges, and the neighbours of changed concepts and of added or removed modules.
+  - The modules of the concepts shown always show.
+
+> spec: §specmap.ui-selection
+- A click on a card, row, edge or group selects it and opens a side panel with its text, status, source and neighbours.
+  - A module's panel lists every concept it defines; an agent item's shows its `why`, its author (a link when that :Session: is live) and its notes.
+  - "Open in diff" switches to Files at that file when it is in the diff.
+
+> spec: §specmap.ui-agent-layer
+- The :AgentLayer: is drawn in its own tint, dashed: agent nodes in a column on the right of their repo's band, or a band "Outside the specs".
+  - Agent edges carry their label; groups are labelled regions around their members, a node laid out with the first group that lists it.
+  - The Agent toggle hides the layer; "N not drawn" lists the dangling items.
+  - Items new or updated since the previous poll glow for about 5 seconds and the toolbar says "N items just changed"; nothing glows on the first load.
+
+> spec: §specmap.ui-notices
+- Notices under the Map's toolbar name an entry that failed or is pending, files left out, broken references, and a corrupt :LayerFile:.
+  - A card with broken references says `⚠ N broken`, and its broken edge is drawn red.
+
+> spec: §specmap.enrich-button
+- The Map's Enrich button starts an :EnrichSession: in the reviewed :Session:'s cwd, named `enrich-map-<5 base-36 chars>`, and records it with `…/spec-map/enrich`.
+  - It starts as a sibling in the reviewed :Session:'s stack when it has one, on the stack's home; else beside it on its :Host:.
+  - While the recorded :EnrichSession: is live the button reads `Enriching · open` and opens it.
+  - Without a cwd, or on a :Host: that cannot spawn, it is disabled.
+
+  ***acceptance tests***
+  - The :User: clicks Enrich on the map of a :Session: with no stack: a new tmux session `enrich-map-…` starts in the same cwd, the map's `annotations.enrich` names it, and the button reads `Enriching · open`.
+
+> spec: §specmap.enrich-brief
+- An :EnrichSession:'s first prompt starts with `[spec map enrich] Enrich the spec map of session <id>`.
+  - It states the goal: fill in what the specs imply but do not name, so a reviewer understands the whole solution.
+  - It lists the change (each repo, branch, PR and checkout), the read and the write commands with the review's scope, and an example patch.
+  - Its rules: write only through `fleet spec-map … --annotate`; never edit specs, code or any other file, commit, push or comment on a PR; ask nothing; run `fleet done` when finished.
+  - It ends with the map talk brief of §specmap.talk-brief.
+
+> spec: §specmap.talk-target
+- On the Map view the review's chat talks to the live :EnrichSession:, else to the reviewed :Session:; a switch above the composer picks.
+  - On a phone the chat opens with Talk under the map.
+
+> spec: §specmap.talk-focus
+- While a node, edge or group is selected, every message sent from the Map view starts with its :MapFocus: line; slash commands do not.
+  - A node: `[map focus: <kind> "<name>" · id <id> · repo <repo> · defined in <module id> · status <status> · <path>:<line>]`, parts that do not apply left out.
+  - An edge: `edge "<from> <kind> <to>"` (`agent edge` with its label), `id`, `from … to …`, `across repos`, `via …`, `status`.
+  - A group: `agent group "<label>" (<kind>) · id <id> · members …`.
+  - The chat shows the focus line and the brief as small chips on the message.
+
+  ***acceptance tests***
+  - With concept Discount of `acme/api` selected (added, line 14 of `plain/orders.plain`), typing `what uses this?` sends `[map focus: concept "Discount" · id c:acme/api:Discount · repo acme/api · defined in m:acme/api:plain/orders · status added · plain/orders.plain` and line 14, then the question on the next line.
+
+> spec: §specmap.talk-brief
+- Ahead of the first message from the Map view to a :Session:, once per :Session: on that device, the message carries the map talk brief, starting `[spec map talk]`.
+  - It says how to read the focus line, the read commands with the review's scope (`--node <id>`, `--changed`), to answer briefly, and to write asked-for changes at once with `--annotate` (`force` for another session's item).
+  - It says never to edit specs or code for a map request.
+  - Sent is remembered in localStorage `fleet.mapTalk.<host>/<id>`; an :EnrichSession: is marked as sent when it shows up.
