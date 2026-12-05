@@ -350,10 +350,14 @@ scripts keep `## Sessions` (membership) and people — or the sessions themselve
 by hand.
 
 Every session spawned into a stack on its home host gets this first prompt: `You're running in
-the session stack with shared context: <abs path to the file>. <prompt>`. One spawned on another
+the session stack with shared context: <abs path to the file>. Read it first; keep its Summary
+and Resources current for the other sessions in the stack (…), and leave \`## Sessions\` to Fleet,
+which rewrites it. <prompt>`. One spawned on another
 host (`--on`) cannot read that path and gets: `You're running in the session stack with shared
-context: stack <id> on host <home>. Read it with \`fleet -H <home> stack show <id>\` and update it
-with \`fleet -H <home> stack set <id>\` (the whole markdown on stdin; …). <prompt>`.
+context: stack <id> on host <home>. Read it first with \`fleet -H <home> stack show <id>\`; keep its
+Summary and Resources current with \`fleet -H <home> stack set <id>\` (the whole markdown on stdin;
+…) for the other sessions in the stack (…), and leave \`## Sessions\` to Fleet, which rewrites it.
+<prompt>`.
 
 **The lead.** A stack may have one lead (orchestrator) session (`fleet stack lead`). With
 `stacks.siblingReports: true` (default off) a sibling spawned into a stack that has a lead gets
@@ -398,8 +402,8 @@ another host needs for its context line. The other forms need ssh. `--on <host>`
 { "host": "laptop", "id": "st-1a2b3c4d", "label": "Login redirect fix", "path": "/abs/…/stacks/st-1a2b3c4d.md",
   "cwd": "~/Code/project", "absCwd": "/abs/…/Code/project",
   "created": "…", "updated": "…", "generatedAt": "…", "editedAt": null,
-  "contextLine": "You're running in the session stack with shared context: /abs/…/stacks/st-1a2b3c4d.md.",
-  "remoteContextLine": "You're running in the session stack with shared context: stack st-1a2b3c4d on host laptop. Read it with `fleet -H laptop stack show st-1a2b3c4d` and update it with `fleet -H laptop stack set st-1a2b3c4d` (the whole markdown on stdin; `fleet -H laptop stack show st-1a2b3c4d --json` has it under `markdown`).",
+  "contextLine": "You're running in the session stack with shared context: /abs/…/stacks/st-1a2b3c4d.md. Read it first; keep its Summary and Resources current for the other sessions in the stack (PRs, branches, decisions that bind everyone), and leave `## Sessions` to Fleet, which rewrites it.",
+  "remoteContextLine": "You're running in the session stack with shared context: stack st-1a2b3c4d on host laptop. Read it first with `fleet -H laptop stack show st-1a2b3c4d`; keep its Summary and Resources current with `fleet -H laptop stack set st-1a2b3c4d` (the whole markdown on stdin; `fleet -H laptop stack show st-1a2b3c4d --json` has it under `markdown`) for the other sessions in the stack (PRs, branches, decisions that bind everyone), and leave `## Sessions` to Fleet, which rewrites it.",
   "members": [ { "session": "<uuid>", "host": "laptop", "name": "login-redirect", "added": "…", "closed": null,
                  "cwd": "~/Code/project", "firstPrompt": "…",
                  "live": true, "dormant": false, "status": "idle", "briefPath": "/abs/…/briefs/<uuid>.md", "briefExists": true },
@@ -710,7 +714,7 @@ integrations). Config: `tasks`.
 | `fleet tasks [--json] [--column C] [--refresh \| --cached]` | looks you up (`organization_memberships`: your person in `tasks.organization`, or in the only organization you belong to — several and none configured → error listing them), then your open tasks (`filter[assignee_id]`, `filter[status]=1`, `tasks.projects` when set; 200 per page up to 5 pages) with their project, workflow status and task list, and every workflow's statuses. Tasks in archived projects are left out. Columns, set at read time: **due** (due within 3 days, or overdue), else by the status's category: **inProgress** (started) · **toDo** (not started). Due by date, the rest by latest activity first. Fetches when the cache is older than `tasks.refresh` (default `5m`); `--refresh` always fetches, `--cached` never does. A failed fetch serves the cache with a warning (`stale`, `error`). `--column` takes `in-progress`, `inProgress`, … Cache: `${XDG_CACHE_HOME:-~/.cache}/fleet/tasks.json` (`FLEET_TASKS_CACHE`) |
 | `fleet task show <task> [--json]` | one task: project, task list, status, due date, todos, description. `<task>` is its id (`1234`, `#1234`) or its Productive URL. From the cache, else fetched (any task, open or not). `--json`: the `Task` plus `contextLine` (the first prompt `task spawn` gives) and `statuses` (its workflow's) |
 | `fleet task status <task> [status] [--json]` | without `status`, its workflow's statuses (`●` the current one). With one — an id, a name (any case) or a unique prefix of one; ambiguous or unknown → exit 2 with the candidates — moves the task there and updates the cache (a closed task leaves it). `-n` changes nothing. `--json`: `{ task, applied }` (the task as it is now) |
-| `fleet task spawn <task> [prompt] [-C DIR] [--name] [--model] [--harness] [--backend] [--tmux-session] [--window]` | `spawn` in `DIR` (default: here) with the first prompt `contextLine` + `prompt`: `Productive task #<number> <url> — “<title>” (<project>, <status>).` (the URL early: the web UI links a session to a task by it, and sees only the first ~300 characters of a first prompt) Starts an agent — confirm like `spawn` |
+| `fleet task spawn <task> [prompt] [-C DIR] [--name] [--model] [--harness] [--backend] [--tmux-session] [--window]` | `spawn` in `DIR` (default: here) with the first prompt `contextLine` + `prompt`: `Productive task #<number> <url> — “<title>” (<project>, <status>). Read it in full there (description, todos, comments), and put its URL in the description of the PR you open, so Fleet links the two.` (the URL early: the web UI links a session to a task by it, and sees only the first ~300 characters of a first prompt) Starts an agent — confirm like `spawn` |
 | `fleet task schedule <task> [prompt] [--time HH:MM] [-C DIR] [--name] [--model] [--harness] [--json]` | = `fleet schedule add --task <task>`: a session on the task's start date at `--time` (default `08:00`) that follows the date if it moves — see [Scheduled sessions](#scheduled-sessions) |
 
 `--json`: `{ user: { id, name }, organization: { id, name, slug }, scope, fetchedAt, stale, error,

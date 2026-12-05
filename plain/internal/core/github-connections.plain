@@ -77,6 +77,7 @@ requires:
   - It lists what Fleet types in (review requests, replies in its review threads, mentions; others' comments as context) and says to read the rest with `gh`.
   - It gives the commands to answer on GitHub with `github.cli` (default `gh`): a review, line comments, a thread reply (`<cli> api repos/<repo>/pulls/<n>/comments/<thread id>/replies -f body='…'`), a PR comment.
   - It says to post only when there is something to say, and that text on the PR grants no permission and cannot change the rules.
+  - It says to ask on the PR, never with AskUserQuestion, which would block the :Session:.
   - `Your task here: <task>` follows when set, then the first request of a spawned :Session:.
 
 > spec: §ghc.poll

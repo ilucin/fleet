@@ -26,6 +26,21 @@ then end with a short final message: what you did, and what the user may want to
 then shows the session as done, and the user closes it. If anything needs the user, do not run \
 it: say what you need and stop.";
 
+/// What a bot session (and every session it spawns) is told before [`INSTRUCTION`]: nobody
+/// watches it, so a question stalls the run.
+pub const BOT_NOTE: &str = "Nobody watches this session live: a Fleet bot started it, and a \
+question would wait until someone opens it. Finish what the prompt asks on your own; your final \
+message is the run's report.";
+
+/// `prompt` with [`BOT_NOTE`] and [`INSTRUCTION`] below it (once): a bot session's prompt.
+pub fn with_bot_instruction(prompt: &str) -> String {
+    let p = with_instruction(prompt);
+    if p.contains(BOT_NOTE) {
+        return p;
+    }
+    p.replacen(INSTRUCTION, &format!("{BOT_NOTE} {INSTRUCTION}"), 1)
+}
+
 /// `prompt` with [`INSTRUCTION`] below it (once).
 pub fn with_instruction(prompt: &str) -> String {
     if prompt.contains(INSTRUCTION) {
@@ -292,5 +307,13 @@ mod tests {
         assert!(p.starts_with("do x\n\n"));
         assert_eq!(with_instruction(&p), p);
         assert_eq!(with_instruction(" "), INSTRUCTION);
+        let b = with_bot_instruction("do x");
+        assert_eq!(b, format!("do x\n\n{BOT_NOTE} {INSTRUCTION}"));
+        assert_eq!(with_bot_instruction(&b), b);
+        assert_eq!(
+            with_bot_instruction(&p),
+            b,
+            "a prompt with the instruction gets the note"
+        );
     }
 }

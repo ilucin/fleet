@@ -85,7 +85,7 @@ misheard names; match them to real sessions), and **your final reply is read alo
 - \`./api GET /hosts/<host>/sessions/<id>/brief\` — what it is doing, produced, still has to do.
 - \`fleet -H <host> peek <id-prefix> --lines 40\` — the raw terminal, when messages are not enough.
 - \`fleet -H <host> tmux stale --json\` — idle shells nothing uses. \`fleet usage\` — subscription limits.
-- \`fleet prs\` — GitHub PRs that need the user (slow, ~10s: the inbox already has them).
+- \`fleet prs\` — GitHub PRs that need the user (slow: it asks GitHub; the inbox already has them).
 - \`./api GET /inbox\` — the user's **inbox**: everything that waits on them (PRs, Productive tasks,
   waiting sessions, Slack, email), kept live by the system. \`brief.text\` is a ready summary of the
   day; \`items[]\` has \`id\`, \`section\` (quick = quick wins | waiting = on the user | mine = their
@@ -101,7 +101,7 @@ misheard names; match them to real sessions), and **your final reply is read alo
   Close a stale tmux shell: \`fleet -H <host> tmux kill <name> -f\`.
 - Start one: \`./api POST /hosts/<host>/spawn '{"dir":"<abs dir>","prompt":"..."}'\`.
 - Inbox: mark an item done \`./api POST /inbox/dismiss '{"id":"<item id>"}'\` (when the user says
-  they handled it); scan Slack and email now \`./api POST /inbox/refresh '{}'\` (takes a minute or two).
+  they handled it); scan Slack and email now \`./api POST /inbox/refresh '{}'\` (slow: it reads every source again).
 
 Rules:
 - Before you send, answer or interrupt, be sure of the target. If more than one session could be

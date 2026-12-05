@@ -34,8 +34,8 @@ function stackView({ absCwd, host = 'laptop' } = {}) {
     updated: UPDATED,
     generatedAt: '2026-09-29T10:00:05.000Z',
     editedAt: null,
-    contextLine: `You're running in the session stack with shared context: ${file}.`,
-    remoteContextLine: `You're running in the session stack with shared context: stack ${STACK_ID} on host ${host}. Read it with \`fleet -H ${host} stack show ${STACK_ID}\` and update it with \`fleet -H ${host} stack set ${STACK_ID}\` (the whole markdown on stdin; \`fleet -H ${host} stack show ${STACK_ID} --json\` has it under \`markdown\`).`,
+    contextLine: `You're running in the session stack with shared context: ${file}. Read it first; keep its Summary and Resources current for the other sessions in the stack (PRs, branches, decisions that bind everyone), and leave \`## Sessions\` to Fleet, which rewrites it.`,
+    remoteContextLine: `You're running in the session stack with shared context: stack ${STACK_ID} on host ${host}. Read it first with \`fleet -H ${host} stack show ${STACK_ID}\`; keep its Summary and Resources current with \`fleet -H ${host} stack set ${STACK_ID}\` (the whole markdown on stdin; \`fleet -H ${host} stack show ${STACK_ID} --json\` has it under \`markdown\`) for the other sessions in the stack (PRs, branches, decisions that bind everyone), and leave \`## Sessions\` to Fleet, which rewrites it.`,
     members: [
       { session: SRC_ID, host, name: 'login-redirect', added: '2026-09-29T10:00:00.000Z', closed: null, live: true, status: 'idle', briefPath: `/home/tester/.local/state/fleet/briefs/${SRC_ID}.md`, briefExists: false },
     ],

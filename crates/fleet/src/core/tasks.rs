@@ -568,7 +568,8 @@ pub fn parse_ref(s: &str) -> Option<String> {
 /// the task by it, and session lists carry only the first ~300 chars of the first prompt.
 pub fn context_line(t: &Task) -> String {
     format!(
-        "Productive task #{} {} — “{}” ({}, {}).",
+        "Productive task #{} {} — “{}” ({}, {}). Read it in full there (description, todos, \
+comments), and put its URL in the description of the PR you open, so Fleet links the two.",
         t.number, t.url, t.title, t.project.name, t.status.name
     )
 }

@@ -501,7 +501,7 @@ fn start(j: &Job, trigger: &str, slot: Option<i64>, branch: Option<&Branch>) -> 
     let text = if text.trim().is_empty() || j.slack.is_some() {
         text
     } else {
-        crate::core::done::with_instruction(&text)
+        crate::core::done::with_bot_instruction(&text)
     };
     let prompt_file = jobs::prompt_path(&j.name, &id);
     if !text.trim().is_empty() {

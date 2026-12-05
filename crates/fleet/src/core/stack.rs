@@ -1069,10 +1069,15 @@ pub fn is_ambiguous_session(err: &str) -> bool {
 
 // ------------------------------------------------------------------ the context line
 
+/// What a stack member keeps current in the StackBrief, and why (the end of both context lines).
+const KEEP: &str = "the other sessions in the stack (PRs, branches, decisions that bind everyone), \
+and leave `## Sessions` to Fleet, which rewrites it.";
+
 /// The sentence every session spawned into a stack on its home host starts with.
 pub fn context_line(path: &Path) -> String {
     format!(
-        "You're running in the session stack with shared context: {}.",
+        "You're running in the session stack with shared context: {}. Read it first; keep its \
+Summary and Resources current for {KEEP}",
         path.display()
     )
 }
@@ -1082,9 +1087,9 @@ pub fn context_line(path: &Path) -> String {
 pub fn remote_context_line(id: &str, home: &str) -> String {
     format!(
         "You're running in the session stack with shared context: stack {id} on host {home}. \
-Read it with `fleet -H {home} stack show {id}` and update it with `fleet -H {home} stack set \
-{id}` (the whole markdown on stdin; `fleet -H {home} stack show {id} --json` has it under \
-`markdown`)."
+Read it first with `fleet -H {home} stack show {id}`; keep its Summary and Resources current \
+with `fleet -H {home} stack set {id}` (the whole markdown on stdin; `fleet -H {home} stack show \
+{id} --json` has it under `markdown`) for {KEEP}"
     )
 }
 
@@ -2043,11 +2048,13 @@ mod tests {
         let p = Path::new("/state/fleet/stacks/st-1a2b3c4d.md");
         assert_eq!(
             context_line(p),
-            "You're running in the session stack with shared context: /state/fleet/stacks/st-1a2b3c4d.md."
+            format!(
+                "You're running in the session stack with shared context: /state/fleet/stacks/st-1a2b3c4d.md. Read it first; keep its Summary and Resources current for the other sessions in the stack (PRs, branches, decisions that bind everyone), and leave `## Sessions` to Fleet, which rewrites it."
+            )
         );
         assert_eq!(
             stack_prompt(p, "  Write the tests. "),
-            "You're running in the session stack with shared context: /state/fleet/stacks/st-1a2b3c4d.md. Write the tests."
+            format!("{} Write the tests.", context_line(p))
         );
         assert_eq!(stack_prompt(p, "  "), context_line(p));
     }

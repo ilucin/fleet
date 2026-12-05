@@ -106,7 +106,9 @@ fn ensure_creates_once_with_the_skeleton() {
     assert!(path.ends_with(&format!("stacks/{id}.md")), "{path}");
     assert_eq!(
         v["contextLine"],
-        format!("You're running in the session stack with shared context: {path}.")
+        format!(
+            "You're running in the session stack with shared context: {path}. Read it first; keep its Summary and Resources current for the other sessions in the stack (PRs, branches, decisions that bind everyone), and leave `## Sessions` to Fleet, which rewrites it."
+        )
     );
     let m = &v["members"][0];
     assert_eq!(
@@ -468,7 +470,9 @@ fn spawn_under_dry_run_prints_the_launch_and_writes_nothing() {
     assert!(text.contains("-stack-"), "{text}");
     assert!(
         text.contains("You're running in the session stack with shared context: ")
-            && text.trim_end().ends_with(".md. Write the e2e test"),
+            && text
+                .trim_end()
+                .ends_with("which rewrites it. Write the e2e test"),
         "{text}"
     );
     assert!(t.stack_files().is_empty(), "dry-run writes no stack");
@@ -527,7 +531,7 @@ fn spawn_under_dry_run_prints_the_launch_and_writes_nothing() {
         v["prompt"]
             .as_str()
             .unwrap()
-            .ends_with(&format!("{id}.md. go"))
+            .ends_with("which rewrites it. go")
     );
 }
 
@@ -627,7 +631,7 @@ fn members_on_another_host_join_through_input_and_are_judged_only_with_it() {
     assert_eq!(
         v["remoteContextLine"],
         format!(
-            "You're running in the session stack with shared context: stack {id} on host laptop. Read it with `fleet -H laptop stack show {id}` and update it with `fleet -H laptop stack set {id}` (the whole markdown on stdin; `fleet -H laptop stack show {id} --json` has it under `markdown`)."
+            "You're running in the session stack with shared context: stack {id} on host laptop. Read it first with `fleet -H laptop stack show {id}`; keep its Summary and Resources current with `fleet -H laptop stack set {id}` (the whole markdown on stdin; `fleet -H laptop stack show {id} --json` has it under `markdown`) for the other sessions in the stack (PRs, branches, decisions that bind everyone), and leave `## Sessions` to Fleet, which rewrites it."
         )
     );
     // A host the input has no rows for is refused; this machine's name means a local target.
@@ -743,12 +747,12 @@ fn spawn_on_another_host_under_dry_run_shows_the_ssh_line_and_the_remote_context
     assert!(text.contains("--name login-e2e"), "{text}");
     assert!(
         text.contains("shared context: stack st-")
-            && text.contains("on host laptop. Read it with `fleet -H laptop stack show st-"),
+            && text.contains("on host laptop. Read it first with `fleet -H laptop stack show st-"),
         "{text}"
     );
     assert!(
         text.trim_end()
-            .ends_with("under `markdown`). Write the e2e test"),
+            .ends_with("which rewrites it. Write the e2e test"),
         "{text}"
     );
     assert_eq!(t.stack_files(), Vec::<String>::new(), "nothing written");

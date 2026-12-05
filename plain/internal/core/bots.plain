@@ -110,7 +110,7 @@ requires:
 > spec: §bots.start-prompt
 - A run's first prompt is `prompt`, or `promptFile` read at run time with a leading YAML frontmatter block (`---` … `---`) left out.
   - It is saved as the run's prompt file and passed to the :Harness: through that file; an empty prompt starts the :Harness: without one.
-  - Except for a resident, the ask-done instruction of the lifecycle module goes below a non-empty prompt.
+  - Except for a resident, the bot note and the ask-done instruction of the lifecycle module go below a non-empty prompt.
   - An unreadable file fails the run with `cannot read promptFile <f>: <error>`.
 
 > spec: §bots.start-fail
@@ -127,7 +127,7 @@ requires:
 
 > spec: §bots.run-tree
 - Every session a bot session spawns joins its run: `fleet spawn`, `fleet stack spawn` and handoffs, on this :Host: or another through `-H`.
-  - A spawn with `FLEET_JOB_RUN` set passes `FLEET_JOB_RUN` and `FLEET_CMD` on, starts in tmux even when iTerm was asked, and adds the ask-done instruction below a non-empty prompt.
+  - A spawn with `FLEET_JOB_RUN` set passes `FLEET_JOB_RUN` and `FLEET_CMD` on, starts in tmux even when iTerm was asked, and adds the bot note and the ask-done instruction below a non-empty prompt.
   - The new :TmuxSession: is added to the run's `sessions` with `parent` the spawner's tmux session; a window in an existing :TmuxSession: is tagged but not recorded.
   - A :Host: with no record of the run adds a run with `trigger: remote` and outcome `spawned`.
   - A closed bot session brought back by `fleet restore` is open in its run's record again, under its new tmux session name.

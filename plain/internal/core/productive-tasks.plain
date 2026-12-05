@@ -35,7 +35,7 @@ requires:
 
 - :TaskRef: is how a command names one task: its id (`1234`, `#1234`) or a text holding a task link `app.productive.io/<…>/tasks/<id>` (or `/task/<id>`).
 
-- :TaskContextLine: is the first prompt of a session on a task: `Productive task #<number> <url> — “<title>” (<project>, <status>).`
+- :TaskContextLine: is the first prompt of a session on a task: `Productive task #<number> <url> — “<title>” (<project>, <status>). Read it in full there (description, todos, comments), and put its URL in the description of the PR you open, so Fleet links the two.`
 
 ***functional specs***
 
@@ -140,7 +140,7 @@ requires:
   - A `spawn: false` :Host: refuses it before anything, as §config.spawn-off says.
 
   ***acceptance tests***
-  - `fleet task spawn 1001 "Plan it." -C ~/Code/app` for #12 `Fix login` in project `App`, status `Working`: the new session's first prompt is `Productive task #12 https://app.productive.io/1-acme/tasks/1001 — “Fix login” (App, Working). Plan it.`
+  - `fleet task spawn 1001 "Plan it." -C ~/Code/app` for #12 `Fix login` in project `App`, status `Working`: the new session's first prompt is `Productive task #12 https://app.productive.io/1-acme/tasks/1001 — “Fix login” (App, Working). Read it in full there (description, todos, comments), and put its URL in the description of the PR you open, so Fleet links the two. Plan it.`
 
 > spec: §tasks.schedule-cli
 - `fleet task schedule <task> [prompt] [--time <time>] [-C DIR] [--name] [--model] [--harness] [--json]` is `fleet schedule add --task <task>`, as the schedule module specifies: a session on the task's start date at `--time` (default 08.00).
@@ -170,7 +170,7 @@ requires:
   - `spawn` is the answer of §spawn.web-response.
 
   ***acceptance tests***
-  - `{ task: "1001", dir: "~/Code/app", prompt: "  Plan it. " }` on `workstation` starts a session in `~/Code/app` whose first prompt ends `(App, Working). Plan it.`; `dir: "/"` answers 400.
+  - `{ task: "1001", dir: "~/Code/app", prompt: "  Plan it. " }` on `workstation` starts a session in `~/Code/app` whose first prompt ends `(App, Working). Read it in full there (description, todos, comments), and put its URL in the description of the PR you open, so Fleet links the two. Plan it.`; `dir: "/"` answers 400.
 
 > spec: §tasks.web-source
 - The :WebUi: reads tasks from one :Host:: the one serving it when reachable, else the first reachable one; it polls every 60 s and asks `refresh=1` on Refresh.

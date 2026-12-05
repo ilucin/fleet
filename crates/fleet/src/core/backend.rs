@@ -708,11 +708,11 @@ pub fn spawn(
     let tag = crate::core::jobs::Tag::from_env();
     // What a bot session spawns closes itself when finished, like the bot session.
     let file = match (&tag, prompt) {
-        (Some(_), Prompt::Inline(p)) if !p.trim().is_empty() => {
-            Some(write_prompt_file(&crate::core::done::with_instruction(p))?)
-        }
+        (Some(_), Prompt::Inline(p)) if !p.trim().is_empty() => Some(write_prompt_file(
+            &crate::core::done::with_bot_instruction(p),
+        )?),
         (Some(_), Prompt::File(f)) => Some(write_prompt_file(
-            &crate::core::done::with_instruction(&std::fs::read_to_string(f)?),
+            &crate::core::done::with_bot_instruction(&std::fs::read_to_string(f)?),
         )?),
         _ => None,
     };

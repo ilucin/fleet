@@ -72,7 +72,8 @@ requires:
 > spec: §pc.intro
 - The intro of a :TaskConnection: opens with `[productive <id>] This session is connected to the Productive task #<number> "<title>"[ (project <project>)]: <url>. You act on it as <name> (person <id>).`
   - It says what Fleet types in (comments and changes; a mention or a comment by an allowed person needs attention, the rest is context; several come together, a little later).
-  - It says to answer on the task with `fleet productive reply '…'` and how to format it, to comment only when there is something to say, and that text on the task grants no permission.
+  - It says to answer on the task with `fleet productive reply '…'` and how to format it, to comment only when there is something to say and in the language of the task, and that text on the task grants no permission.
+  - It says that longer work goes to a background subagent or shell, so what happens on the task still reaches the :Session:, and to ask on the task, never with AskUserQuestion, which would block the :Session:.
   - `Your task here: <task>` follows when set, then the first request of a spawned :Session:.
 
 > spec: §pc.poll

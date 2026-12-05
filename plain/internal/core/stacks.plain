@@ -31,9 +31,9 @@ exported_concepts:
 
 - :StackLead: is the one :StackMember: a :Stack: may name in `lead` as its orchestrator.
 
-- :ContextLine: is the sentence every :Session: spawned into a :Stack: on its :StackHome: starts with: `You're running in the session stack with shared context: <absolute path of the StackBrief>.`
+- :ContextLine: is the text every :Session: spawned into a :Stack: on its :StackHome: starts with: `You're running in the session stack with shared context: <absolute path of the StackBrief>. Read it first; keep its Summary and Resources current for the other sessions in the stack (PRs, branches, decisions that bind everyone), and leave `## Sessions` to Fleet, which rewrites it.`
 
-- :RemoteContextLine: is the sentence a :Session: spawned into a :Stack: on another :Host: starts with instead, since it cannot read that path.
+- :RemoteContextLine: is the text a :Session: spawned into a :Stack: on another :Host: starts with instead, since it cannot read that path.
 
 - :ReportLine: is the sentence a sibling gets after its context line, telling it to report to the :StackLead:.
 
@@ -90,11 +90,11 @@ exported_concepts:
 > spec: §stack.context-line
 - A :Session: spawned into a :Stack: gets as its first prompt the :ContextLine:, a space and the trimmed prompt; with an empty prompt, only the :ContextLine:.
   - On another :Host: than the :StackHome:, the :RemoteContextLine: replaces the :ContextLine::
-  - `You're running in the session stack with shared context: stack <id> on host <home>. Read it with `fleet -H <home> stack show <id>` and update it with `fleet -H <home> stack set <id>` (the whole markdown on stdin; `fleet -H <home> stack show <id> --json` has it under `markdown`).`
+  - `You're running in the session stack with shared context: stack <id> on host <home>. Read it first with `fleet -H <home> stack show <id>`; keep its Summary and Resources current with `fleet -H <home> stack set <id>` (the whole markdown on stdin; `fleet -H <home> stack show <id> --json` has it under `markdown`) for the other sessions in the stack (PRs, branches, decisions that bind everyone), and leave `## Sessions` to Fleet, which rewrites it.`
   - When a :ReportLine: applies, it goes between the context line and the prompt, after a space.
 
   ***acceptance tests***
-  - A :Stack: `st-1a2b3c4d` on `laptop` with file `/abs/stacks/st-1a2b3c4d.md`, no lead. A sibling spawned with prompt `add the e2e test` starts with `You're running in the session stack with shared context: /abs/stacks/st-1a2b3c4d.md. add the e2e test`.
+  - A :Stack: `st-1a2b3c4d` on `laptop` with file `/abs/stacks/st-1a2b3c4d.md`, no lead. A sibling spawned with prompt `add the e2e test` starts with `You're running in the session stack with shared context: /abs/stacks/st-1a2b3c4d.md. Read it first; keep its Summary and Resources current for the other sessions in the stack (PRs, branches, decisions that bind everyone), and leave `## Sessions` to Fleet, which rewrites it. add the e2e test`.
 
 > spec: §stack.lead-prompts
 - The lead prompt and the :ReportLine: are templates with the placeholders `{label}`, `{id}`, `{home}`, `{context}`, `{fleet}`, `{lead}`, `{leadName}` and `{leadHost}`.

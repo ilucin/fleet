@@ -98,7 +98,7 @@ exported_concepts:
   - A read that fails before `at` counts as a read for the hourly check; one that fails after `at` is retried at most every 15 minutes (`task.failedAt`, cleared by a good read).
 
 > spec: §sched.task-prompt
-- A task-linked session's first prompt is `Productive task #<number> <url> — “<title>” (<project>, <status>).`, then a space and the entry's prompt when it has one.
+- A task-linked session's first prompt is `Productive task #<number> <url> — “<title>” (<project>, <status>). Read it in full there (description, todos, comments), and put its URL in the description of the PR you open, so Fleet links the two.`, then a space and the entry's prompt when it has one.
   - Its `name` defaults to `task-<number>`; the task's status is not changed.
 
 > spec: §sched.holds

@@ -15,6 +15,9 @@ import:
 - :DoneInstruction: is the text that tells an agent to report itself done. Word for word:
   - When your work here is finished and nothing waits on the user (no question, review or decision for them), run `fleet done --note "<one line: what you did>"`, then end with a short final message: what you did, and what the user may want to check. Fleet then shows the session as done, and the user closes it. If anything needs the user, do not run it: say what you need and stop.
 
+- :BotNote: is the text that tells a bot's :Session: nobody watches it. Word for word:
+  - Nobody watches this session live: a Fleet bot started it, and a question would wait until someone opens it. Finish what the prompt asks on your own; your final message is the run's report.
+
 - :Snooze: is a :Session: set aside until a time; the :Session: keeps running.
   - `sessionId`, `tmuxSession`, `at` (when it was set, ms since the epoch), `until` (when it comes back, ms since the epoch).
 
@@ -62,6 +65,7 @@ import:
 > spec: §life.done-instruction
 - The :DoneInstruction: goes once below a prompt, after a blank line; for an empty prompt it is the whole prompt; a prompt already holding it is left as is.
   - It goes below the prompt of `fleet spawn --ask-done`, whose :Session: runs in tmux.
+  - For a bot's :Session:, the :BotNote: and a space go right before it, once.
 
 > spec: §life.ask-done
 - `fleet ask-done <target>` types the :DoneInstruction: into a running :Session: as `fleet send` does, and prints `asked <title> to report itself done when finished`.

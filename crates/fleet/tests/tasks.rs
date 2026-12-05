@@ -245,7 +245,7 @@ fn task_show_has_the_context_line() {
     let v = json_of(&out.get_output().stdout);
     assert_eq!(
         v["contextLine"],
-        "Productive task #1001 https://app.productive.io/1-acme/tasks/1001 — “Fix login” (App, Working)."
+        "Productive task #1001 https://app.productive.io/1-acme/tasks/1001 — “Fix login” (App, Working). Read it in full there (description, todos, comments), and put its URL in the description of the PR you open, so Fleet links the two."
     );
     assert_eq!(v["description"], "Do it");
 }
