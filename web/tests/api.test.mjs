@@ -1034,3 +1034,38 @@ test('architecture talk: routes run on the map\'s host, proxied from a peer (lon
   assert.equal((await get(`${base}/nope/events`)).status, 404);
   assert.equal((await get(`${urls.laptop}/api/hosts/laptop/architectures/shop/talk`)).status, 501);
 });
+
+test('dormant messages: a closed or dormant session reads its transcript without resuming it', async () => {
+  const host = fakeHost('solo', []);
+  const config = normalizeConfig({ self: 'solo' }, { env: {}, home: '/home/tester' });
+  const seen = [];
+  const transcripts = {
+    messages: async (s, limit) => (seen.push({ s, limit }), s.session_id === 'no-file' ? null : { messages: [{ role: 'user', text: 'hi' }], total: 1, truncated: false, updatedAt: 5 }),
+  };
+  const dormant = {
+    list: async () => ({
+      dormant: [{ kind: 'tmux', target: 'old', name: 'old', since: '2026-01-01T00:00:00Z', sessions: [{ sessionId: 'aaa', name: 'n', title: 'Old work', cwd: '/w' }] }],
+      closed: [{ kind: 'claude', target: 'bbb', name: 'b', closedAt: '2026-01-02T00:00:00Z', sessions: [{ sessionId: 'bbb', name: 'b', title: 'Closed work', cwd: '/c' }, { sessionId: 'no-file', cwd: '/c' }] }],
+    }),
+    restore: async () => assert.fail('a peek never restores'),
+    forget: async () => assert.fail('a peek never forgets'),
+  };
+  const api = createApi({ config, ...host, dormant, transcripts, warmFleet: false });
+  const get = (q) => api({ method: 'GET', headers: {} }, new URL(`http://x/api/hosts/solo/dormant/messages?local=1&${q}`)).catch((e) => e);
+
+  const d = await get('session=aaa');
+  assert.equal(d.status, 200);
+  assert.equal(d.body.state, 'dormant');
+  assert.equal(d.body.title, 'Old work');
+  assert.deepEqual(d.body.messages, [{ role: 'user', text: 'hi' }]);
+  assert.deepEqual(seen[0], { s: { session_id: 'aaa', cwd: '/w', harness: 'claude', transcript: null }, limit: 60 });
+  const c = await get('session=bbb&limit=200');
+  assert.equal(c.body.state, 'closed');
+  assert.equal(c.body.since, '2026-01-02T00:00:00Z');
+  assert.equal(seen[1].limit, 200);
+  assert.equal((await get('session=zzz')).status, 404, 'only sessions the snapshot lists');
+  assert.equal((await get('session=no-file')).status, 404);
+  assert.equal((await get('')).status, 400);
+  const post = await api({ method: 'POST', headers: {} }, new URL('http://x/api/hosts/solo/dormant/messages?local=1&session=aaa')).catch((e) => e);
+  assert.equal(post.status, 405);
+});

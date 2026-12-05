@@ -1480,6 +1480,24 @@ export interface ClosedView extends DormantView {
   tmuxSession?: string
 }
 
+/** GET /api/hosts/:host/dormant/messages?session=…: a dormant or closed session's conversation (Peek). */
+export interface DormantMessagesResponse {
+  host: string
+  id: string
+  name: string | null
+  title: string | null
+  cwd: string | null
+  state: 'dormant' | 'closed' | string
+  target: string | null
+  since: string | null
+  limit: number
+  messages: Message[]
+  total: number
+  truncated: boolean
+  updatedAt?: number | null
+  capturedAt: number
+}
+
 /** GET /api/hosts/:host/dormant. */
 export interface DormantResponse {
   host: string

@@ -16,6 +16,7 @@ import type {
   DiffsResponse,
   SpecMapEnrich,
   SpecMapResponse,
+  DormantMessagesResponse,
   DormantResponse,
   FileOpenResponse,
   PlainModulesResponse,
@@ -602,6 +603,9 @@ export const api = {
   /** `closed: true`: a recently closed session (never with `all`). */
   restoreDormant: (host: string, body: { target: string; closed?: true } | { all: true }, o: Opts = {}) =>
     request<RestoreResponse>(`${hostPath(host)}/dormant/restore`, { ...o, method: 'POST', body }),
+  /** Peek: a dormant or recently closed session's conversation, read from its transcript (nothing is resumed). */
+  dormantMessages: (host: string, sessionId: string, limit = 60, o: Opts = {}) =>
+    request<DormantMessagesResponse>(`${hostPath(host)}/dormant/messages?session=${encodeURIComponent(sessionId)}&limit=${limit}`, o),
   forgetDormant: (host: string, body: { target: string; closed?: true } | { all: true; closed?: true }, o: Opts = {}) =>
     request<ForgetResponse>(`${hostPath(host)}/dormant/forget`, { ...o, method: 'POST', body }),
 

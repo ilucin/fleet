@@ -44,7 +44,7 @@ import {
   withStacksEditor,
 } from './stacks.mjs';
 import { DEFAULT_STACKS_MODEL } from './config.mjs';
-import { validateDormantRequest } from './dormant.mjs';
+import { dormantHttpError, MAX_DORMANT_TARGET, validateDormantRequest } from './dormant.mjs';
 import { validJobName } from './jobs.mjs';
 import { MAX_FIRST, MAX_TASK, MODES, SlackError, isPersonTarget, linkMinutes, parseSlackUrl, validLinkId } from './slack.mjs';
 import { GithubError, validLinkId as validGithubLinkId } from './github.mjs';
@@ -191,7 +191,7 @@ const PRODUCTIVE_UNLINK_ROUTE = /^\/api\/productive\/links\/([^/]+)\/(unlink|kee
 /** `fleet slack history | thread | file`: the linked session reads its conversation (read-only). */
 const SLACK_READS = new Set(['history', 'thread', 'file']);
 const SLACK_ACTIONS = new Set(['/api/slack/link', '/api/slack/reply', '/api/slack/react', ...[...SLACK_READS].map((a) => `/api/slack/${a}`)]);
-const DORMANT_ROUTE = /^\/api\/hosts\/([^/]+)\/dormant(?:\/(restore|forget))?$/;
+const DORMANT_ROUTE = /^\/api\/hosts\/([^/]+)\/dormant(?:\/(restore|forget|messages))?$/;
 /** A restore types launch lines into new tmux panes; `--all` may bring back many sessions. */
 const DORMANT_PROXY_MS = 6 * 60 * 1000;
 /** Restored sessions register in `fleet list` within seconds: refresh the list and stacks then. */
@@ -2415,9 +2415,10 @@ export function createApi({
     const dm = DORMANT_ROUTE.exec(url.pathname);
     if (dm) {
       const action = dm[2] ?? 'list';
-      if (req.method !== (action === 'list' ? 'GET' : 'POST')) throw new HttpError('method not allowed', 405);
+      if (req.method !== (action === 'list' || action === 'messages' ? 'GET' : 'POST')) throw new HttpError('method not allowed', 405);
       const host = decodeURIComponent(dm[1]);
-      return forHost({ req, url, host, timeoutMs: action === 'restore' ? DORMANT_PROXY_MS : peerProxyTimeoutMs, local: () => localDormant(action, req) });
+      const local = action === 'messages' ? () => localDormantMessages(url) : () => localDormant(action, req);
+      return forHost({ req, url, host, timeoutMs: action === 'restore' ? DORMANT_PROXY_MS : peerProxyTimeoutMs, local });
     }
 
     const n = NOTES_ROUTE.exec(url.pathname);
@@ -2536,6 +2537,56 @@ export function createApi({
       if (err instanceof HttpError && err.body) return { status: err.status, body: err.body };
       throw err;
     }
+  }
+
+  /**
+   * GET …/dormant/messages?session=<id>&limit=N: the conversation of a dormant or recently closed
+   * session, read from its transcript without resuming it (Peek in the app). Only a session the
+   * snapshot lists (its cwd finds the transcript); read-only, nothing is started.
+   */
+  async function localDormantMessages(url) {
+    if (!dormant) throw new HttpError('session recovery is not available on this server', 501);
+    const id = String(url.searchParams.get('session') ?? '').trim();
+    if (!id || id.length > MAX_DORMANT_TARGET) throw new HttpError('session must be a session id', 400);
+    const limit = clampLines(url.searchParams.get('limit'), 60, 1, 500);
+    let view;
+    try {
+      view = await dormant.list();
+    } catch (err) {
+      throw dormantHttpError(err);
+    }
+    const entries = [...(view?.dormant ?? []).map((v) => ({ v, closed: false })), ...(view?.closed ?? []).map((v) => ({ v, closed: true }))];
+    let found = null;
+    for (const { v, closed } of entries) {
+      const s = (Array.isArray(v?.sessions) ? v.sessions : []).find((x) => x?.sessionId === id);
+      if (s) {
+        found = { v, s, closed };
+        break;
+      }
+    }
+    if (!found) throw new HttpError(`unknown dormant or closed session: ${id}`, 404);
+    const { v, s, closed } = found;
+    const result = await transcripts.messages({ session_id: id, cwd: s.cwd ?? null, harness: s.harness ?? 'claude', transcript: s.transcript ?? null }, limit);
+    if (!result) throw new HttpError('transcript not found for this session', 404);
+    return {
+      status: 200,
+      body: {
+        host: config.self,
+        id,
+        name: s.name ?? null,
+        title: s.title ?? null,
+        cwd: s.cwd ?? null,
+        state: closed ? 'closed' : 'dormant',
+        target: v.target ?? null,
+        since: v.closedAt ?? v.since ?? null,
+        limit,
+        messages: result.messages,
+        total: result.total,
+        truncated: result.truncated,
+        updatedAt: result.updatedAt,
+        capturedAt: Date.now(),
+      },
+    };
   }
 
   /** After a restore: the list now (tmux sessions), again as the agents register, then a stack sync. */
