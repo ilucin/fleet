@@ -258,6 +258,8 @@ export interface Host {
   hiddenSpawnDirs?: SpawnDir[]
   /** That host's home directory (expands a `~/…` path); older servers omit it. */
   home?: string
+  /** That host's `web.uploads.maxMB` (null: none set); older servers omit it. */
+  uploads?: { maxMB: number | null }
   /** Set when that host's server has a notes explorer (`web.notes.root`). */
   notes?: { name: string | null }
   /** The architecture maps this host builds (config `architectures`); absent when none. */

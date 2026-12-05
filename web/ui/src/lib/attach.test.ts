@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 
-import { dragHasFiles, formatBytes, formatPath, insertPaths, overLimit, uploadName } from './attach'
+import { dragHasFiles, formatBytes, formatPath, hostUploadMaxMB, insertPaths, overLimit, uploadName } from './attach'
 
 describe('formatPath', () => {
   test('plain paths stay plain; whitespace / quotes get double quotes', () => {
@@ -44,6 +44,19 @@ describe('uploadName', () => {
 })
 
 describe('limits + display', () => {
+  test('hostUploadMaxMB: the session host\'s own limit, not the serving host\'s', () => {
+    const hosts = [
+      { name: 'laptop', uploads: { maxMB: 10 } },
+      { name: 'shed', uploads: { maxMB: 200 } },
+      { name: 'nolimit', uploads: { maxMB: null } },
+      { name: 'old' },
+    ]
+    expect(hostUploadMaxMB(hosts, 'shed', 'laptop', 10)).toBe(200)
+    expect(hostUploadMaxMB(hosts, 'nolimit', 'laptop', 10)).toBe(null)
+    expect(hostUploadMaxMB(hosts, 'old', 'laptop', 10)).toBe(null)
+    expect(hostUploadMaxMB([{ name: 'laptop' }], 'laptop', 'laptop', 10)).toBe(10)
+    expect(hostUploadMaxMB(undefined, 'laptop', 'laptop', 10)).toBe(10)
+  })
   test('overLimit', () => {
     expect(overLimit(5 * 1024 * 1024, 5)).toBe(false)
     expect(overLimit(5 * 1024 * 1024 + 1, 5)).toBe(true)

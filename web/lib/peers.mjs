@@ -153,6 +153,8 @@ export async function fetchPeerHost(name, baseUrl, { timeoutMs = 6000, now = Dat
       ...(Array.isArray(host.hiddenSpawnDirs) ? { hiddenSpawnDirs: host.hiddenSpawnDirs } : {}),
       ...(typeof host.home === 'string' && host.home ? { home: host.home } : {}),
       ...(host.notes && typeof host.notes === 'object' ? { notes: host.notes } : {}),
+      // Its upload limit, the one it enforces: the browser checks a file against it.
+      ...(host.uploads && typeof host.uploads === 'object' ? { uploads: { maxMB: typeof host.uploads.maxMB === 'number' ? host.uploads.maxMB : null } } : {}),
       ...(Array.isArray(host.stacks) ? { stacks: host.stacks } : {}),
       // Its architecture maps (lib/architectures.mjs), so the UI served from any host finds the one that builds them.
       ...(Array.isArray(host.architectures) ? { architectures: host.architectures } : {}),

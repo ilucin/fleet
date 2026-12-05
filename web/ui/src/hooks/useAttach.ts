@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type RefObject } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type RefObject } from 'react'
 import { toast } from 'sonner'
 
 import { ApiError, api } from '@/api/client'
+import { FleetContext } from '@/hooks/useFleet'
 import { useSettings } from '@/hooks/useSettings'
-import { dragHasFiles, formatBytes, insertPaths, overLimit, uploadName } from '@/lib/attach'
+import { dragHasFiles, formatBytes, hostUploadMaxMB, insertPaths, overLimit, uploadName } from '@/lib/attach'
 
 export interface AttachProgress {
   /** 1-based index of the file being uploaded. */
@@ -44,7 +45,10 @@ export function useAttach({
   setValue: (value: string) => void
   disabledReason?: string | null
 }) {
-  const { uploadMaxMB } = useSettings()
+  const { uploadMaxMB: servingMaxMB, self } = useSettings()
+  // The limit of the host the files go to: its server is the one that enforces it.
+  const hosts = useContext(FleetContext)?.fleet?.hosts
+  const uploadMaxMB = hostUploadMaxMB(hosts, host, self, servingMaxMB)
   const [progress, setProgress] = useState<AttachProgress | null>(null)
   const busy = useRef(false)
 

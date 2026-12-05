@@ -354,6 +354,9 @@ export function createApi({
     if (config.spawn !== false) return;
     throw Object.assign(new HttpError(noSpawnMessage(config.self), 403), { body: { error: noSpawnMessage(config.self), noSpawn: true } });
   }
+  // Each host advertises its upload limit (`web.uploads.maxMB`): the browser checks a file against
+  // the limit of the host it goes to, which is the one that enforces it.
+  const uploadsInfo = () => ({ uploads: { maxMB: config.uploads?.maxMB ?? null } });
   // Each host advertises whether it has a notes explorer (like its spawnDirs).
   // …and its load (lib/load.mjs), when it watches it: the UI marks a host under heavy load.
   const loadInfo = () => {
@@ -376,7 +379,7 @@ export function createApi({
   // `home`: a `~/…` path from the UI (the embed view's `dir`) is matched against the absolute
   // spawnDirs and session cwds.
   async function buildFleet({ force = false } = {}) {
-    const selfHost = stampOperator({ ...(await fleet.localHost({ force })), ...spawnDirsInfo(), ...loadInfo(), home: os.homedir(), ...notesInfo(), ...stacksInfo(), ...(await archInfo()) });
+    const selfHost = stampOperator({ ...(await fleet.localHost({ force })), ...spawnDirsInfo(), ...loadInfo(), home: os.homedir(), ...notesInfo(), ...uploadsInfo(), ...stacksInfo(), ...(await archInfo()) });
     const peerNames = Object.keys(config.peers);
     const peerHosts = await Promise.all(
       peerNames.map((n) => fetchPeerHost(n, config.peers[n], { timeoutMs: peerFleetTimeoutMs })),
@@ -418,7 +421,7 @@ export function createApi({
     const withEditors = (body) => ({ ...body, hosts: body.hosts.map((h) => withSessionEditors(h, ec)) });
     if (url.searchParams.get('local') === '1') {
       // Peers poll this: the local host (2s TTL cache), never the merged snapshot.
-      const selfHost = stampOperator({ ...(await fleet.localHost()), ...spawnDirsInfo(), ...loadInfo(), home: os.homedir(), ...notesInfo(), ...stacksInfo(), ...(await archInfo()) });
+      const selfHost = stampOperator({ ...(await fleet.localHost()), ...spawnDirsInfo(), ...loadInfo(), home: os.homedir(), ...notesInfo(), ...uploadsInfo(), ...stacksInfo(), ...(await archInfo()) });
       return { status: 200, body: withEditors({ self: config.self, hosts: [selfHost] }) };
     }
     if (snapshot) return { status: 200, body: withEditors(await snapshot.get()) };

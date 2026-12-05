@@ -201,6 +201,7 @@ test('/api/fleet merges self + peer; ?local=1 does not fetch peers', async (t) =
   assert.deepEqual(all.body.hosts.map((h) => h.name), ['laptop', 'workstation']);
   assert.equal(all.body.hosts[1].sessions[0].host, 'workstation');
   assert.equal(all.body.hosts[1].spawnDirs[0].label, 'Tmp', 'peer advertises its own spawnDirs');
+  assert.equal(typeof all.body.hosts[1].uploads.maxMB, 'number', 'and its own upload limit (the one it enforces)');
   const local = await get(`${urls.workstation}/api/fleet?local=1`);
   assert.deepEqual(local.body.hosts.map((h) => h.name), ['workstation']);
 });

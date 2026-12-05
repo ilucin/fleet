@@ -120,13 +120,13 @@ requires:
 - `web.uploads` is `{ dir, maxMB, retentionDays }`, default `~/.local/share/fleet/uploads`, 100 and 14.
   - Once at start and then daily, day directories older than `retentionDays` (by the date in their name) are removed; `0` keeps them.
   - `dir` must be absolute or start with `~`; `maxMB` a number above 0; `retentionDays` a number from 0; else the :WebServer: does not start.
-  - `GET /api/settings` carries `uploads: { maxMB }`.
+  - `GET /api/settings` carries `uploads: { maxMB }`, and each :Host:'s entry of `GET /api/fleet` carries that :Host:'s own `uploads: { maxMB }` (a :Peer:'s as it reported it).
 
 > spec: §chat.attach
 - A file dropped, pasted or picked in the :Composer: is uploaded to the :Session:'s :Host: and its absolute path is inserted into the text at the caret.
   - A path with whitespace or quotes is inserted double-quoted; paths are space-separated and followed by a space.
   - A pasted image without its own name is uploaded as `pasted-<yyyymmdd-hhmmss>.<ext>`.
-  - A file over `uploads.maxMB` is refused in the browser before it is sent.
+  - A file over the `uploads.maxMB` of the :Session:'s :Host: (its `GET /api/fleet` entry) is refused in the browser before it is sent; when that entry has no `uploads`, the serving :Host:'s limit counts for itself and no limit is checked for another :Host:.
 
 > spec: §chat.files-stat
 - `POST /api/hosts/:host/sessions/:id/files/stat` with `{ paths }` answers `{ host, id, cwd, home, files }`, one :FileStat: per distinct path.

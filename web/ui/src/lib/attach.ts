@@ -51,6 +51,17 @@ export function uploadName(file: { name?: string; type?: string }, now: Date = n
   return `pasted-${stamp}.${ext}`
 }
 
+/**
+ * The upload limit of `host`, the one its server enforces: its own advertised `uploads.maxMB`
+ * (from /api/fleet), else — an older server that does not say — the serving host's limit when it
+ * is that host, and unknown (null: let the server decide) for any other.
+ */
+export function hostUploadMaxMB(hosts: { name: string; uploads?: { maxMB: number | null } }[] | undefined, host: string, self: string | null, servingMaxMB: number | null): number | null {
+  const entry = hosts?.find((h) => h.name === host)
+  if (entry?.uploads) return typeof entry.uploads.maxMB === 'number' ? entry.uploads.maxMB : null
+  return host === self ? servingMaxMB : null
+}
+
 /** Is `size` over the host's limit (`web.uploads.maxMB`; null = unknown → let the server decide)? */
 export function overLimit(size: number, maxMB: number | null | undefined): boolean {
   return typeof maxMB === 'number' && maxMB > 0 && size > maxMB * 1024 * 1024
