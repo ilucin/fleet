@@ -62,6 +62,7 @@ import { createCodeProxy, findCodeCli } from './lib/code.mjs';
 import { featureOn } from './lib/features.mjs';
 import { createRequestGuard, listenAddresses, loopbackFor, machineNames } from './lib/guard.mjs';
 import { createAuth, createSecret, MIN_PASSWORD_LENGTH, MIN_TOKEN_LENGTH } from './lib/auth.mjs';
+import { createSetup } from './lib/setup.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const NAME = 'fleet-web';
@@ -619,8 +620,20 @@ const archTalks = createArchTalks({
   },
   log,
 });
+// What this machine lacks (no config, an unbuilt UI, an unreadable web.auth token): the "Fleet isn't
+// set up yet" page and the prompt in /api/settings (lib/setup.mjs).
+const setup = createSetup({
+  configFile: config.configFile,
+  configPath: configPath(process.env),
+  webDir: ROOT,
+  uiDir: config.uiDir,
+  self: config.self,
+  authKeychain: config.authKeychain,
+  authTokenFile: config.authTokenFile,
+});
 const handleApi = createApi({
   config,
+  setup,
   fleet,
   backend,
   transcripts,
@@ -743,7 +756,7 @@ async function loadPeerTokens() {
 if (peerTokenSources.length) loadPeerTokens().catch((err) => logError(err, 'peer tokens'));
 // VS Code's web UI at /code/<host>/ (lib/code.mjs): this host's serve-web, or a peer's through it.
 const code = createCodeProxy({ config, log, logError });
-const servers = addresses.map(() => createHttpServer({ handleApi, uiDir: config.uiDir, guard, auth, code, theme: config.theme, log, logError }));
+const servers = addresses.map(() => createHttpServer({ handleApi, uiDir: config.uiDir, guard, auth, code, theme: config.theme, setup, log, logError }));
 for (const s of servers) {
   s.on('error', (err) => {
     // A tailnet address that is not up yet (EADDRNOTAVAIL): exit, launchd starts us again.

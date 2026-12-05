@@ -1,5 +1,5 @@
 ---
-description: "The cross-cutting rules of the web server's HTTP API: error shape and status codes, `/api/health`, `/api/settings`, the local entry and warm snapshot of `/api/fleet`, static UI serving with its \"not built\" page and default palette, and `fleet web serve|build|install-service`."
+description: "The cross-cutting rules of the web server's HTTP API: error shape and status codes, `/api/health`, `/api/settings`, the local entry and warm snapshot of `/api/fleet`, static UI serving with its default palette, the \"Fleet isn't set up yet\" page and prompt, and `fleet web serve|build|install-service`."
 key: api
 import:
   - internal/fleet
@@ -18,6 +18,17 @@ import:
 - :UiDir: is the directory of static files a :WebServer: serves: `$FLEET_WEB_UI`, else `web.ui` (`~` expanded), else `<web dir>/ui/dist`; `web.ui` `"classic"` counts as unset.
 
 - :DefaultPalette: is `web.theme.palette`: the colour palette of the :WebUi: until a browser picks its own, or `null` for the :WebUi:'s own default, `suite`.
+
+- :SetupProblem: is one thing a :WebServer: lacks on its machine, as `{ kind, … }`:
+  - `{ kind: "no-config", path }`: there is no :Config:; `path` is where it was looked for.
+  - `{ kind: "ui-not-built", uiDir, webDir, sources, custom }`: the :UiDir: has no `index.html`; `webDir` is the web directory the :WebServer: runs from, `sources` whether it has `ui/package.json`, `custom` whether the :UiDir: is other than `<webDir>/ui/dist`.
+  - `{ kind: "auth-token", keychain, tokenFile, config }`: `web.auth` is on and its token is not readable, as the access module says; `config` is the :Config: path.
+
+- :SetupGuide: is Fleet's setup guide as the :WebServer: names it: `<checkout>/docs/setup.md` when its web directory sits in a checkout that has it, else `https://github.com/ilucin/fleet/blob/main/docs/setup.md`.
+
+- :SetupPrompt: is the text a person copies into their coding agent on the machine that runs Fleet, so the agent can fix the :SetupProblem: items without asking what is wrong.
+
+- :SetupPage: is the server-rendered "Fleet isn't set up yet" page with a :SetupPrompt:.
 
 - :WebService: is the background service that keeps `fleet web serve` running: the launchd agent `fleet.web` on macOS, the systemd user unit `fleet-web.service` elsewhere.
 
@@ -56,8 +67,9 @@ import:
   - It never needs the auth token, as the access module says.
 
 > spec: §api.settings
-- `GET /api/settings` answers what the :WebUi: needs from the server it loaded from: `{ apiVersion, self, hosts, quickReplies, models, uploads, transcribe, features, speak, memos, operator, notes, focus, theme, stacks }`.
+- `GET /api/settings` answers what the :WebUi: needs from the server it loaded from: `{ apiVersion, self, hosts, quickReplies, models, uploads, transcribe, features, speak, memos, operator, notes, focus, theme, stacks, setup }`.
   - `hosts`: the :Host: names of the :Config:; `theme`: `{ palette }`, the :DefaultPalette:.
+  - `setup`: `{ problems, prompt, docs }` (§api.setup-field).
   - Each other field belongs to its module.
   - Any other method answers 405.
 
@@ -103,10 +115,33 @@ import:
   - A file under `/assets/` whose name ends in `-<8 or more of A–Z a–z 0–9 _ ->.<ext>` gets `Cache-Control: public, max-age=31536000, immutable`; every other file `no-cache`.
 
 > spec: §api.not-built
-- While the :UiDir: has no `index.html`, `GET /` and `GET /index.html` answer 200 with an HTML page that says `fleet-web: the web UI is not built — run fleet web build (API is at /api/)`; the :HttpApi: works as usual.
+- While the :UiDir: has no `index.html`, `GET /` and `GET /index.html` answer 200 with the :SetupPage: for the `ui-not-built` :SetupProblem:, followed by the `no-config` one when there is no :Config:; the :HttpApi: works as usual.
+  - The page says `Fleet's server is running on this machine, but its web UI hasn't been built yet.` and ends with `The API still answers at /api/.`.
+  - It has `Cache-Control: no-store`.
 
   ***acceptance tests***
-  - A host installed without a built UI answers `GET /` with the "not built" page, `GET /api/health` with its JSON, and `GET /assets/app.js` with 404 `not found`.
+  - A host installed without a built UI answers `GET /` with the :SetupPage: whose :SetupPrompt: says to run `fleet web build --dir <web dir>`, `GET /api/health` with its JSON, and `GET /assets/app.js` with 404 `not found`.
+
+> spec: §api.setup-prompt
+- The :SetupPrompt: starts with `Please set up Fleet on this machine. Its web server runs, but:`, then one `- ` line per :SetupProblem:, then ``Fleet's setup guide: <SetupGuide>. Do only what these fixes need, and ask me before any choice that is mine to make, such as which other machines to add.``.
+  - `no-config`: ``There is no Fleet config at `<path>`. Run `fleet init` to create it, then restart the Fleet web server.``
+  - `ui-not-built` with `sources`: ``The web UI is not built. Run `fleet web build --dir <webDir>`, then reload the page.``
+  - `ui-not-built` without `sources`: it names `<webDir>` as an installed copy without the UI sources, to build in a Fleet checkout with `fleet web build` and copy here with `fleet install --host <name>` (:ThisHost:, or `<this machine>` without a :Config:).
+  - `ui-not-built` with `custom`: it names the :UiDir: as set by `web.ui` or `$FLEET_WEB_UI` and without `index.html`, to point at a built UI, or unset and build with `fleet web build --dir <webDir>`.
+  - `auth-token`: it names the :Config: path and the token file (missing, shorter than 32 characters, or readable by other users: a new token from `openssl rand -hex 32`, `chmod 600`) or else the Keychain item (missing, shorter than 32 characters, or a locked Keychain: unlock it, or create it as the :SetupGuide:'s Security section says); either way the token other machines already use for this server is kept, and the server retries every 30 seconds.
+
+> spec: §api.setup-page
+- The :SetupPage: is one HTML document with no external files, readable in light and dark mode (`color-scheme: light dark`, the system colours).
+  - Its headline is `Fleet isn't set up yet`; then one sentence of what is wrong, by the first :SetupProblem: (`ui-not-built`, `auth-token` and `no-config` each have their own).
+  - Then `Your coding agent can fix this. Copy the prompt below and paste it into Claude Code (or another coding agent) on the machine that runs Fleet.`, the :SetupPrompt: as selectable text, a `Copy prompt` button that reads `Copied` for 2 seconds after it copies, and `When your agent is done, reload this page.`.
+  - Text from the machine (paths, names) is HTML-escaped.
+
+> spec: §api.setup-field
+- `GET /api/settings` → `setup` is `{ problems, prompt, docs }`: the :SetupProblem: items the :WebUi: can meet, which is only `no-config`, their :SetupPrompt: (`null` when there are none) and the :SetupGuide:.
+  - With a :Config: it is `{ "problems": [], "prompt": null, "docs": "<SetupGuide>" }`.
+
+  ***acceptance tests***
+  - A :WebServer: started with no :Config: answers `setup.problems` `[{ "kind": "no-config", "path": "<config path>" }]` and a `setup.prompt` that says to run `fleet init`; with a :Config: `setup.problems` is `[]`.
 
 > spec: §api.theme
 - With a :DefaultPalette: set, the served `index.html` gets `data-default-palette="<palette>"` on its `<html>` element, and its ETag ends with `-<palette>`.

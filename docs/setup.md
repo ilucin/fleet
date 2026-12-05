@@ -219,6 +219,20 @@ tmux new -d -s fleet-web 'while true; do fleet web serve; sleep 2; done'
 Neither launchd nor tmux survives a FileVault reboot without the unlock — restart the service
 after one.
 
+**If something is missing**, opening the web app says so instead of failing: a "Fleet isn't set up
+yet" page with a prompt to copy into your coding agent on that machine. The prompt names what is
+wrong there and how to fix it, and points the agent at this guide:
+
+| what is missing | the fix the prompt names |
+| --- | --- |
+| no config (the server runs as the single host `local`, on loopback only) | `fleet init`, then restart the web server |
+| the web UI is not built | `fleet web build --dir <web dir>` (an installed copy: build in a checkout, then `fleet install --host <name>`) |
+| `web.auth` is on but its token is unreadable | the Keychain item or token file to create or unlock (see [Security](#security)) |
+
+Without a config the page offers **Continue without setup**: Fleet then works on that machine alone,
+and that browser does not ask again. The other two cases need the fix, since there is no UI to show
+or the server refuses every request.
+
 **Bots** (optional, on an always-on machine): add bots under `bots` in its config
 ([cli.md → Bots](cli.md#bots)), then install the ticker that starts them:
 
@@ -269,7 +283,7 @@ redeploys. Over ssh the key must sit in a keychain that is unlocked there.
   other machine that peers with this one the same token in its own Keychain, named in
   `hosts.<name>.webTokenKeychain`. Browsers sign in once at `/login`; for a phone add a password the
   same way and set `web.auth.passwordKeychain`. The Keychain must be readable by the web server's
-  login session (a locked one makes the server refuse everything with 503). Loopback is open to
+  login session (a locked one makes the server refuse everything with 503; a browser then gets a "Fleet isn't set up yet" page naming the Keychain item). Loopback is open to
   every local user, so without it any of them can drive your sessions.
 - **Without `web.auth` the web app has no authentication.** Anyone who reaches the port can read your sessions and
   type into them. Keep it on the tailnet: set `web.bind` to the machine's Tailscale IP (or keep

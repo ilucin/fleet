@@ -7,15 +7,7 @@ import path from 'node:path';
 
 import { HttpError, contentTypeFor, readBody, resolveStaticPath, sendJson } from './http.mjs';
 import { BackendError } from './backends.mjs';
-
-const PLACEHOLDER_HTML = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>fleet-web</title>
-<style>body{font:16px -apple-system,system-ui,sans-serif;background:#111;color:#eee;
-display:grid;place-items:center;height:100vh;margin:0}</style>
-</head><body><p>fleet-web: the web UI is not built — run <code>fleet web build</code> (API is at /api/)</p></body></html>
-`;
+import { createSetup } from './setup.mjs';
 
 /** Does an If-None-Match header (possibly a list, possibly `*`) match `etag`? Weak comparison. */
 export function etagMatches(header, etag) {
@@ -63,7 +55,18 @@ export function withDefaultPalette(html, palette) {
   return html.replace(/<html\b/i, `<html data-default-palette="${palette.replace(/[^a-z0-9-]/g, '')}"`);
 }
 
-export function createHttpServer({ handleApi, uiDir, guard = null, auth = null, code = null, theme = null, log = () => {}, logError = () => {} }) {
+/** A setup page (lib/setup.mjs): HTML, never cached. */
+function sendSetupPage(req, res, status, html) {
+  res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(html) });
+  res.end(req.method === 'HEAD' ? undefined : html);
+}
+
+/**
+ * `setup` (lib/setup.mjs#createSetup): what this machine lacks, for the "not set up yet" page. Without
+ * one, the UI dir's own web dir (`<web>/ui/dist`) stands in, and no config problem is known.
+ */
+export function createHttpServer({ handleApi, uiDir, guard = null, auth = null, code = null, theme = null, setup = null, log = () => {}, logError = () => {} }) {
+  setup ??= createSetup({ uiDir, webDir: uiDir ? path.dirname(path.dirname(path.resolve(uiDir))) : null });
   async function serveStatic(req, res, url) {
     if (!uiDir) {
       sendJson(res, 404, { error: 'not found' });
@@ -84,12 +87,8 @@ export function createHttpServer({ handleApi, uiDir, guard = null, auth = null, 
 
     if (!stat?.isFile()) {
       if (url.pathname === '/' || url.pathname === '/index.html') {
-        res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8',
-          'cache-control': 'no-cache',
-          'content-length': Buffer.byteLength(PLACEHOLDER_HTML),
-        });
-        res.end(PLACEHOLDER_HTML);
+        // Not built: the "Fleet isn't set up yet" page, with a missing config too when there is none.
+        sendSetupPage(req, res, 200, setup.page([setup.uiProblem(), ...setup.configProblems()]));
         return;
       }
       sendJson(res, 404, { error: 'not found' });
@@ -188,7 +187,10 @@ export function createHttpServer({ handleApi, uiDir, guard = null, auth = null, 
           return;
         }
         if (refused) {
-          if (refused.page) {
+          if (refused.page && refused.status === 503) {
+            // The token is not readable: a person opening the page gets the setup page, still 503.
+            sendSetupPage(req, res, 503, setup.page([setup.authProblem()]));
+          } else if (refused.page) {
             res.writeHead(302, { location: '/login', 'cache-control': 'no-store' });
             res.end();
           } else {

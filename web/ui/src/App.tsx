@@ -36,6 +36,7 @@ import { ReviewScreen } from '@/screens/ReviewScreen'
 import { CodeScreen } from '@/screens/CodeScreen'
 import { SessionScreen } from '@/screens/SessionScreen'
 import { SettingsScreen } from '@/screens/SettingsScreen'
+import { SetupGate } from '@/screens/SetupScreen'
 import { TasksScreen } from '@/screens/TasksScreen'
 import { UsageScreen } from '@/screens/UsageScreen'
 import { ConnectionsScreen } from '@/screens/ConnectionsScreen'
@@ -72,6 +73,8 @@ function FleetApp() {
         <PrsProvider>
         <TasksProvider>
           <TooltipProvider>
+            {/* No config on this host: the setup screen first, until this browser continues without it. */}
+            <SetupGate>
             <Router hook={useHashLocation} aroundNav={newWindowNav}>
               {desktop ? (
                 <DesktopShell />
@@ -147,6 +150,7 @@ function FleetApp() {
             </Router>
             {/* A spawn on a host under heavy load asks first (lib/loadConfirm). */}
             <LoadConfirmHost />
+            </SetupGate>
             <Toaster position={desktop ? 'bottom-right' : 'top-center'} offset={desktop ? { bottom: 112, right: 16 } : undefined} />
           </TooltipProvider>
         </TasksProvider>

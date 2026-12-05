@@ -12,7 +12,7 @@
 // The token and the password come from the macOS Keychain (`security find-generic-password -s
 // <service> -w`), or, where there is no Keychain (Linux), from a file only its owner can read
 // (web.auth.tokenFile / passwordFile; a file wins over a Keychain item when both are set). Until the token can be read (a locked Keychain), the server
-// fails closed: 503 for everything but /api/health. Wrong logins are throttled: after
+// fails closed: 503 for everything but /api/health (a page navigation gets lib/setup.mjs's page with it). Wrong logins are throttled: after
 // MAX_FAILURES in FAILURE_WINDOW_MS, /login answers 429 until the oldest failure ages out.
 //
 // `/api/health` stays open (the desktop app and scripts/deploy.sh probe it; it names the server and
@@ -187,13 +187,14 @@ export function createAuth({ enabled = false, getToken = async () => null, getPa
 
   return {
     enabled,
-    /** null when the request may go on; else what to answer (`page`: send a navigation to /login). */
+    /** null when the request may go on; else what to answer (`page`: a navigation, sent to /login on 401, the setup page on 503). */
     async check(req, url) {
       if (!enabled || url.pathname === '/api/health') return null;
-      const token = await getToken();
-      if (!token) return { status: 503, error: 'web.auth: the token is not readable from the Keychain (missing, or the Keychain is locked)', page: false };
-      if (OPEN_PATHS.has(url.pathname) || (await authorized(req, token))) return null;
+      // A page navigation: a GET or HEAD outside /api/ that accepts HTML.
       const page = !url.pathname.startsWith('/api/') && (req.method === 'GET' || req.method === 'HEAD') && /text\/html/.test(String(req.headers?.accept ?? ''));
+      const token = await getToken();
+      if (!token) return { status: 503, error: 'web.auth: the token is not readable from the Keychain (missing, or the Keychain is locked)', page };
+      if (OPEN_PATHS.has(url.pathname) || (await authorized(req, token))) return null;
       return { status: 401, error: 'unauthorized (web.auth): send the token as a Bearer header or sign in at /login', page };
     },
     async loginForm(req, res) {

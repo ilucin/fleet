@@ -1,5 +1,5 @@
 ---
-description: "The web UI's shell and navigation: hash routes, the phone and desktop layouts, the session list with its search, filters and rows, the desktop top bar, host rail, board flyout, command palette and keyboard shortcuts, the scratchpad, Settings with its General and Status sections, what each browser keeps, and the polling of `/api/fleet`."
+description: "The web UI's shell and navigation: hash routes, the phone and desktop layouts, the session list with its search, filters and rows, the desktop top bar, host rail, board flyout, command palette and keyboard shortcuts, the scratchpad, Settings with its General and Status sections, the setup screen, what each browser keeps, and the polling of `/api/fleet`."
 key: shell
 import:
   - internal/fleet
@@ -107,13 +107,25 @@ import:
   - The defaults: no features active, quick replies `Continue`, `Yes`, `No`, `1`, `2`.
   - Against a server that sends no `features`, the Inbox and VS Code links are offered, and the Operator and Memos follow that server's own `enabled`.
 
+> spec: §shell.setup-screen
+- While `GET /api/settings` → `setup` lists a problem and has a `prompt` (no :Config: on the :WebServer:), the :WebUi: is one full-page setup screen in both layouts instead of the shell, from the moment `/api/settings` answers.
+  - Its headline is `Fleet isn't set up yet`; then `Fleet is running, but it has no config on this machine yet, so it sees only this machine and doesn't know your other ones.` (another problem reads `Fleet is running, but something on this machine is not set up yet.`).
+  - Then `Your coding agent can fix this. Copy the prompt below and paste it into Claude Code (or another coding agent) on the machine that runs Fleet.` and the `prompt` as selectable monospace text.
+  - `Copy prompt` copies it and reads `Copied` for 2 seconds; when copying is refused a toast says `Select the prompt and copy it`.
+  - `Continue without setup` opens the shell and keeps `true` in :ViewerPrefs: as `fleet.setupSkipped`, so this browser never shows the screen again; another browser still does.
+  - It ends with `When your agent is done, reload this page. Without setup, Fleet works on this machine alone; this browser won't ask again.`.
+  - It uses the palette's colours, so it follows the theme and mode; the embed view never shows it.
+
+  ***acceptance tests***
+  - A :WebServer: started without a :Config: opens the setup screen with a prompt naming `fleet init`; after `Continue without setup` the :SessionList: shows this machine's sessions, and a reload opens the :SessionList: again, not the setup screen.
+
 > spec: §shell.freshness
 - The :SessionList:'s freshness reads `loading…` before the first answer, `offline — retrying` after a failed request, `refreshing…` while one runs, else `updated <age> ago`.
   - Ages read `<n>s`, `<n>m`, `<n>h` under 48 hours, else `<n>d`.
 
 > spec: §shell.prefs
 - :ViewerPrefs: written by the shell: `fleet.theme`, `fleet.palette`, `fleet.chatFont`, `fleet.chatHideNotes`, `fleet.sendDelay`, `fleet.view`, `fleet.filter`, `fleet.hostFilter`.
-  - Also `fleet.sidebarWidth`, `fleet.flyoutWidth`, `fleet.snapshot`, `fleet.scratchpad` and `fleet.scratchpad.rect`.
+  - Also `fleet.sidebarWidth`, `fleet.flyoutWidth`, `fleet.snapshot`, `fleet.scratchpad`, `fleet.scratchpad.rect` and `fleet.setupSkipped`.
   - A missing or unknown stored value counts as the default.
   - Blocked or full storage never breaks the :WebUi:: the choice holds until the page reloads.
 

@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react'
 
 import type { Feature, FeatureId, ModelOption, QuickReply, SessionKey } from '@/api/types'
 import { DEFAULT_MODELS } from '@/lib/models'
+import type { SetupInfo } from '@/lib/setup'
 
 export interface SettingsState {
   /** This host's name (null until /api/settings answered). */
@@ -31,6 +32,8 @@ export interface SettingsState {
   code: boolean
   /** Where the Focus toggle runs `focus` (config `web.focus.host`; null: no toggle). */
   focusHost: string | null
+  /** What this machine lacks, with the prompt for a coding agent (the setup screen). */
+  setup: SetupInfo
   loaded: boolean
 }
 
@@ -50,7 +53,7 @@ export const QUICK_KEYS: { label: string; key: SessionKey }[] = [
   { label: '↓', key: 'Down' },
 ]
 
-export const DEFAULT_SETTINGS: SettingsState = { self: null, hosts: [], quickReplies: DEFAULT_QUICK_REPLIES, uploadMaxMB: null, models: DEFAULT_MODELS, voice: false, dictation: false, features: [], speak: false, operator: false, memos: false, inbox: false, code: false, focusHost: null, loaded: false }
+export const DEFAULT_SETTINGS: SettingsState = { self: null, hosts: [], quickReplies: DEFAULT_QUICK_REPLIES, uploadMaxMB: null, models: DEFAULT_MODELS, voice: false, dictation: false, features: [], speak: false, operator: false, memos: false, inbox: false, code: false, focusHost: null, setup: { problems: [], prompt: null }, loaded: false }
 
 export const SettingsContext = createContext<SettingsState>(DEFAULT_SETTINGS)
 

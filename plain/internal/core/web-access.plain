@@ -102,7 +102,11 @@ exported_concepts:
 
 > spec: §access.fail-closed
 - With :WebAuth: on and the :AuthToken: not readable (no item, a locked Keychain, no file yet), every request but `/api/health` gets 503.
-  - The body is `{ "error": "web.auth: the token is not readable from the Keychain (missing, or the Keychain is locked)" }`.
+  - A page navigation (a `GET` or `HEAD` outside `/api/` that accepts `text/html`, `/login` included) gets the "Fleet isn't set up yet" page of the api module for the `auth-token` problem, with `Cache-Control: no-store`; it names the Keychain item or the token file.
+  - Any other request gets the body `{ "error": "web.auth: the token is not readable from the Keychain (missing, or the Keychain is locked)" }`.
+
+  ***acceptance tests***
+  - With `web.auth.keychain` `fleet-web-token` and no such item, a browser opening `/` gets 503 with a page that names `fleet-web-token`, while `GET /api/fleet` gets 503 with the JSON error and `GET /api/health` gets 200.
 
 > spec: §access.login
 - With :WebAuth: on, `/login` signs a browser in.

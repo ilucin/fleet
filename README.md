@@ -74,7 +74,9 @@ fleet -H workstation list             # ...on the workstation
 fleet web serve                       # web UI on :7777 (run it on each machine)
 ```
 
-Then open `http://<workstation-tailscale-ip>:7777` on your phone and add it to the home screen. On a
+Then open `http://<workstation-tailscale-ip>:7777` on your phone and add it to the home screen. A
+machine that is not set up yet (no config, UI not built) opens on a "Fleet isn't set up yet" page
+with a prompt to paste into your coding agent there. On a
 Mac, `crates/fleet-desktop/bundle.sh --install` builds **Fleet.app**, the same UI as a desktop app
 ([docs/desktop.md](docs/desktop.md)). Other apps can frame one directory's sessions as a chat
 panel: the embed view, `https://<fleet>/?host=…&dir=…#/embed`

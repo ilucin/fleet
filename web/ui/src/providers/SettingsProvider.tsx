@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { api } from '@/api/client'
 import { DEFAULT_SETTINGS, SettingsContext, featureActive, type SettingsState } from '@/hooks/useSettings'
 import { normalizeModels } from '@/lib/models'
+import { parseSetup } from '@/lib/setup'
 
 /** Loads /api/settings once; the app renders with defaults until (or if never) it answers. */
 export function SettingsProvider({ children }: { children: ReactNode }) {
@@ -34,6 +35,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           inbox: featureActive(features, 'inbox', true),
           code: featureActive(features, 'code', true),
           focusHost: typeof data?.focus?.host === 'string' ? data.focus.host : null,
+          setup: parseSetup(data?.setup),
           loaded: true,
         })
       })

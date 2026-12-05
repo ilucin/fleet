@@ -4,7 +4,7 @@ The mobile-first PWA (with a keyboard-first desktop layout from 1024px up) for t
 Tailwind CSS v4 + [shadcn/ui](https://ui.shadcn.com) (radix, "nova" style) + lucide-react.
 It talks only to the server's HTTP API, specified in [plain/](../../plain/internal/../README.md) (`core/web-api.plain` and each area's module).
 
-The server serves `dist/` (until it is built, `/` is a "not built" placeholder). `dist/` is gitignored and is
+The server serves `dist/` (until it is built, `/` is a "Fleet isn't set up yet" page with a prompt that tells a coding agent to build it). `dist/` is gitignored and is
 what `fleet install --host` copies — sources and `node_modules` never leave this machine.
 
 ## Build

@@ -11,6 +11,7 @@ import { createHttpServer } from '../lib/app.mjs';
 import { createFleet } from '../lib/fleet.mjs';
 import { createFleetCli } from '../lib/fleet-cli.mjs';
 import { normalizeConfig } from '../lib/config.mjs';
+import { SETUP_DOCS_URL, createSetup } from '../lib/setup.mjs';
 
 function listen(server) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
@@ -193,6 +194,21 @@ test('settings exposes web.models when configured', async () => {
     { id: 'claude-sonnet-5', label: 'Sonnet' },
     { id: 'claude-opus-5-5', label: 'claude-opus-5-5' },
   ]);
+});
+
+test('settings: setup carries what this machine lacks (no config: the prompt), additive', async () => {
+  const host = fakeHost('local', []);
+  const config = normalizeConfig({}, { env: {}, home: '/home/tester' });
+  const plain = createApi({ config, ...host, warmFleet: false });
+  assert.deepEqual((await plain({ method: 'GET', headers: {} }, new URL('http://x/api/settings'))).body.setup, { problems: [], prompt: null, docs: null });
+
+  const setup = createSetup({ configFile: null, configPath: '/home/tester/.config/fleet/config.json' });
+  const api = createApi({ config, ...host, warmFleet: false, setup });
+  const body = (await api({ method: 'GET', headers: {} }, new URL('http://x/api/settings'))).body;
+  assert.deepEqual(body.setup.problems, [{ kind: 'no-config', path: '/home/tester/.config/fleet/config.json' }]);
+  assert.match(body.setup.prompt, /Run `fleet init`/);
+  assert.equal(body.setup.docs, SETUP_DOCS_URL);
+  assert.equal(body.self, 'local', 'the other fields as before');
 });
 
 test('/api/fleet merges self + peer; ?local=1 does not fetch peers', async (t) => {

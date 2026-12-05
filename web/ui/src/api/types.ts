@@ -665,6 +665,14 @@ export interface Settings {
   operator?: { enabled: boolean; hosts?: string[] }
   /** The optional features (GET /api/features) on this server (older servers: absent). */
   features?: Feature[]
+  /** What this machine lacks (`no-config`) and the prompt for a coding agent to fix it (older servers: absent). */
+  setup?: { problems: SetupProblem[]; prompt: string | null; docs?: string | null }
+}
+
+/** One thing this machine lacks (lib/setup.mjs on the server); the UI can only meet `no-config`. */
+export interface SetupProblem {
+  kind: 'no-config' | 'ui-not-built' | 'auth-token' | (string & {})
+  path?: string
 }
 
 /** One optional feature (Settings → Features): its switch, what it needs, whether it runs here. */

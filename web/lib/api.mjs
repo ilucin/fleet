@@ -209,6 +209,7 @@ export const DEFAULT_QUICK_REPLIES = [
 /**
  * @param {object} deps
  *   config      normalized config (lib/config.mjs)
+ *   setup       lib/setup.mjs#createSetup (GET /api/settings → setup; absent → no problems)
  *   fleet       lib/fleet.mjs instance (local discovery)
  *   backend     lib/backends.mjs instance (peek/send/keys)
  *   transcripts lib/transcript.mjs reader
@@ -271,6 +272,8 @@ function notBuiltPage(id, kind) {
 
 export function createApi({
   config,
+  // lib/setup.mjs#createSetup: what this machine lacks (`GET /api/settings` → `setup`); absent → nothing.
+  setup = null,
   fleet,
   backend,
   transcripts,
@@ -1765,6 +1768,8 @@ export function createApi({
           theme: { palette: config.theme?.palette ?? null },
           // `generate`: whether creating a stack calls the model (the CLI's `stacks.enabled`).
           stacks: { enabled: Boolean(stacks), model: config.stacks?.model ?? DEFAULT_STACKS_MODEL, generate: config.stacks?.generate !== false },
+          // What this machine lacks (no config): the UI's "Fleet isn't set up yet" screen and its prompt.
+          setup: setup?.settings() ?? { problems: [], prompt: null, docs: null },
         },
       };
     }
