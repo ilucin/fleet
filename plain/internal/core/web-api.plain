@@ -67,6 +67,7 @@ import:
   - A row without a session id gets `session_id` `pid-<pid>`.
   - A `title` over 300 characters is cut to 300 and ends with `…`.
   - A failed `fleet list` gives `ok: false`, its message as `error`, and `sessions: []`.
+  - It fails after 8 seconds (`fleet list timed out after 8s`), with no `fleet` binary (`fleet binary not found (<bin>) — install it or set "fleetBin" in the fleet config`), or on output that is not a JSON array.
   - The entry is reused for 2 seconds; concurrent requests share one `fleet list`.
 
 > spec: §api.fleet-snapshot
@@ -75,11 +76,20 @@ import:
   - After that, a request answers the :FleetSnapshot: as it is and starts a rebuild when none is running or due.
   - It rebuilds every 3 seconds while a request came within the last 90 seconds, and stops rebuilding after that.
   - A failed rebuild keeps the previous :FleetSnapshot:.
-  - A change made through the :HttpApi: (a spawn, a rename, a settings save) rebuilds it at once.
+  - A change made through the :HttpApi: (a spawn, a kill, a rename, an autoname, a settings save) rebuilds it at once.
   - `GET /api/fleet?local=1` never uses the :FleetSnapshot:.
 
   ***acceptance tests***
-  - The UI asks `GET /api/fleet` every 2 seconds: the first answer waits for discovery and the peers; later answers come at once with a `snapshotAt` at most about 3 seconds old. After the UI has been closed for two minutes, the next request answers the old :FleetSnapshot: at once and starts a rebuild.
+  - The UI asks `GET /api/fleet` every 5 seconds: the first answer waits for discovery and the peers; later answers come at once with a `snapshotAt` at most about 3 seconds old. After the UI has been closed for two minutes, the next request answers the old :FleetSnapshot: at once and starts a rebuild.
+
+> spec: §api.proxied-autoname
+- A proxied `POST /api/hosts/:host/autoname` or `POST /api/hosts/:host/sessions/:id/autoname` waits 20 seconds for the :Peer:; a longer naming answers 504 and still finishes on the :Peer:.
+
+> spec: §api.child-path
+- At start the :WebServer: puts `/opt/homebrew/bin`, `~/.local/bin` and `/usr/local/bin` in front of its `PATH`, each only when missing, so the processes it starts find their tools under launchd.
+
+> spec: §api.no-config-hint
+- A :WebServer: started without a :Config: logs ``[config] no fleet config at <path> — running as a single local host. Run `fleet init` to set up hosts.`` and serves as the single :Host: `local`.
 
 > spec: §api.static
 - A request outside `/api/` (and outside routes other modules own, such as `/login` and `/code/`) is served from the :UiDir:.

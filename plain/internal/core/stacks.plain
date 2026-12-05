@@ -345,6 +345,14 @@ exported_concepts:
   - The new :Session: is added in the background once it shows in `fleet list`, retried after 3, 4, 5, 6, 7, 10, 10, 15 and 15 s.
   - A peer route waits up to 180 s.
 
+> spec: §stack.join-stops
+- A background join stops at the first of these.
+  - The new :Session:, found by its :TmuxSession: with a session id, is already a member, or `fleet stack add` adds it.
+  - `fleet stack add` refuses it (exit 1, 2 or 3, not a timeout): the refusal is logged.
+  - The :WebServer: stops.
+  - The last try passes without finding it: the log names the `fleet stack add <id> <session>` to run (`--on <host>` for a :Peer:).
+  - A list that fails, a :Session: not registered yet, and any other failure of `add` wait for the next try.
+
 > spec: §stack.route-spawn-dir
 - A sibling on this :Host: starts in the source's directory, or in a requested `dir` inside it or inside one of this :Host:'s spawn dirs.
   - A missing base answers 400 `not a directory on this host: <base>`.
@@ -367,6 +375,11 @@ exported_concepts:
   - One already in another :Stack: answers 409 `that session is already in the stack "<label>" — remove it there first`.
   - One already a member answers the :Stack: as it is.
   - It answers `{ host, stack, created, generated }`.
+
+> spec: §stack.settings-field
+- `GET /api/settings` carries `stacks: { enabled, model, generate }`.
+  - `enabled`: `true`, the stack routes are there.
+  - `model`: `stacks.model` when it is a model id, else `sonnet`; `generate`: `stacks.enabled` is not `false`.
 
 > spec: §stack.settings-route
 - `GET /api/hosts/:host/stacks/settings` answers `{ host, leadPrompt, leadPromptDefault, siblingReports, reportPrompt, reportPromptDefault }`; `PUT` writes any of `leadPrompt`, `siblingReports`, `reportPrompt` to that :Host:'s `stacks.*` and answers the same.

@@ -150,6 +150,10 @@ exported_concepts:
   - `harness`: `claude` (default), `codex` or `pi` (`harness must be one of claude, codex, pi`).
   - The GitHub-identity, Slack, subscription-fallback and host-load fields belong to their own modules.
 
+> spec: §spawn.web-embed
+- A web spawn also takes `embed`: the app whose embedded panel starts it, 1–40 letters, digits, `-` or `_` (`embed must be 1-40 chars of letters, digits, - or _`).
+  - It is set as the new pane's tmux option `@fleet_embed`, so `fleet list --json` shows it as `embed`; the answer carries it too.
+
 > spec: §spawn.web-allow-list
 - A web spawn starts only in a directory of the :SpawnAllowList:.
   - `dir` is resolved to its real path (symlinks followed, `..` collapsed) and must equal a resolved :SpawnAllowList: root or lie beneath one, path segment by path segment.

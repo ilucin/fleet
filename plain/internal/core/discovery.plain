@@ -367,9 +367,19 @@ exported_concepts:
   - `title` (the first prompt), `gen_title`, `display_title` (always a string).
   - `harness`: `claude`, `codex` or `pi`; `model`; `transcript` (Codex and pi only).
   - `origin`, `gh_identity`, `embed`, and `fallback` (present only when set).
-  - `stack`, `git`, `done`, `snooze` (their own modules).
+  - `git`: §disc.list-git; `stack`, `done`, `snooze`: their own modules.
   - `host`: the name of this :Host: in the caller's :Config: (`self`), `local` without a :Config:.
   - A field without a value is `null`.
+
+> spec: §disc.list-git
+- A :ListRow:'s `git` is the git checkout its cwd is in, `{ branch, root, linked, repo }`, or `null` outside one.
+  - The checkout is the nearest ancestor of the cwd holding a `.git`; it is read from the `.git` files, without running `git`.
+  - `branch`: the checked-out branch, `null` when `HEAD` is detached; `root`: the checkout's absolute path.
+  - `linked`: `true` for a linked worktree (`.git` is a `gitdir:` file), `false` for the main checkout.
+  - `repo`: `owner/name` of the `origin` remote when it is on `github.com`, else `null`.
+
+  ***acceptance tests***
+  - A :Session: in `~/Code/project/web` of a worktree on branch `fix-login` whose `origin` is `git@github.com:acme/app.git` lists `git: { branch: "fix-login", root: "<home>/Code/project", linked: true, repo: "acme/app" }`.
 
 > spec: §disc.list-reads-only
 - `fleet list` never generates a title and never writes the :NameCache:.

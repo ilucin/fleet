@@ -1,5 +1,5 @@
 ---
-description: "Session recovery: the per-machine snapshot of what runs, dormant sessions after a reboot, slept sessions (Deactivate), recently closed sessions, `fleet restore` and `fleet sleep`, `restore.onBoot`, and the web's dormant routes and their status codes."
+description: "Session recovery: the per-machine snapshot of what runs, dormant sessions after a reboot, slept sessions (Pause), recently closed sessions, why each ended, `fleet restore`, `fleet sleep` and `fleet close-reason`, `restore.onBoot`, and the web's dormant routes and their status codes."
 key: recov
 import:
   - internal/fleet
@@ -23,7 +23,7 @@ requires:
 - :ReplayFlags: are the parts of a `claude` command line a resume repeats: `--dangerously-skip-permissions`, `--chrome`, `--model <v>`, `--permission-mode <v>`, `--add-dir <v>` (repeatable), `--agent <v>`, `--fallback-model <v>`.
 
 - :RecoverySnapshot: is the file that records what a :Host: runs and ran, for recovery: `$FLEET_SNAPSHOT`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/snapshot.json`.
-  - `{ version: 1, host, bootId, updatedAt, tmux: [TmuxSnap], iterm: [ClaudeSnap], dormant: { tmux, iterm }, closed: { tmux, claude } }`.
+  - `{ version: 1, host, bootId, updatedAt, tmux: [TmuxSnap], iterm: [ClaudeSnap], dormant: { tmux, iterm }, closed: { tmux, claude }, reasons }`.
   - `tmux` and `iterm` are the live state of the current boot (`iterm`: agent sessions not in a tmux pane).
   - Keys it does not know are kept at every level on rewrite.
 
@@ -33,7 +33,12 @@ requires:
 
 - :ClosedEntry: is a :TmuxSnap: or a lone :ClaudeSnap: that ended within a boot, kept so it can be brought back by hand.
 
-- :DormantView: is how the :FleetCli: and the :HttpApi: show a :DormantEntry:: `{ kind: "tmux" | "claude", target, name, since, windows, panes, sessions: [{ sessionId, name, title, cwd }], slept }`.
+- :CloseReason: is why a :DormantEntry: or :ClosedEntry: ended, with an optional one-line note (`PR #12 merged`, `Slack: a mention wakes it`).
+  - Recorded: `paused` (Pause, `fleet sleep`), `asleep` (a connection's idle sleep), `relief` (load relief), `closed` (Close in the :WebUi:), `auto` (Fleet closed it).
+  - Derived, never recorded: `reboot` (dormant, not slept) and `exited` (gone with nothing on record: `/exit`, a crash, a kill outside Fleet).
+  - `unknown`: an entry from before reasons were kept.
+
+- :DormantView: is how the :FleetCli: and the :HttpApi: show a :DormantEntry:: `{ kind: "tmux" | "claude", target, name, since, windows, panes, sessions: [{ sessionId, name, title, cwd }], slept, reason, reasonNote }`.
   - `target`: what `fleet restore <target>` takes, the tmux name or the full session id.
   - `name`: the tmux name, or the :ClaudeSnap:'s title (else its name, else the first 8 characters of its id).
   - A lone :ClaudeSnap: counts as 1 window and 1 pane.
@@ -94,9 +99,27 @@ requires:
 > spec: §recov.dormant-ids
 - For other views (groups, stacks, the web Board), a :DormantEntry:'s agent :Session: counts as present, not gone; another :Host:'s dormant ids are the `sessionId`s under `dormant[].sessions` of `fleet -H <host> restore --json`.
 
+> spec: §recov.reason-store
+- The :RecoverySnapshot: keeps each recorded :CloseReason: under `reasons`, by session id, as `{ reason, note?, at }`.
+  - It stays while that session is dormant, closed or lingering, and goes with its entry.
+  - One recorded for a live :Session: is kept 120 s for it to end, then dropped.
+  - A record that finds an agent :Session: gone with no reason on record stores `exited` for it.
+  - A reboot that makes a lingering :Session: dormant drops its `exited`.
+
+> spec: §recov.reason-view
+- A :DormantView: or :ClosedView: carries `reason` and `reasonNote`: those of the first of its agent sessions with a reason on record.
+  - Without one, a dormant entry that was not slept is `reboot`; a slept or closed one is `unknown`; `reasonNote` is then `null`.
+  - The text lists of `fleet restore` show it as `paused`, `asleep`, `load relief`, `reboot`, `by you`, `auto` or `ended on its own`, any note after it in parentheses.
+
+> spec: §recov.close-reason
+- `fleet close-reason <session id> --reason <r> [--note <text>]` (hidden) records why a live :Session: is about to close, before the closer ends it.
+  - `<r>` is a recorded :CloseReason:; another fails with `reason must be one of paused, asleep, relief, closed, auto`.
+  - A blank note is no note.
+  - A bot's cleanup records `auto` with the note `bot <name>: <why>` for each agent :Session: before it kills a run's :TmuxSession:.
+
 > spec: §recov.list
 - `fleet restore [--list]` lists this machine's :DormantEntry: items: tmux entries first, then lone ones, each most recent first.
-  - Each line shows the name, `<w>w <p>p` (or `claude`), how many agent sessions, and `since <ago>` (`asleep <ago>` for a :SleptEntry:), with the agent :Session: titles and cwds below.
+  - Each line shows the name, `<w>w <p>p` (or `claude`), how many agent sessions, and `<reason> · <ago>` (§recov.reason-view), with the agent :Session: titles and cwds below.
   - With none it prints `nothing dormant on <host>`.
   - It ends with `<n> recently closed (fleet restore --closed)` when there are any.
   - `fleet list` (text) ends with `<n> dormant (fleet restore)` and the `watch` header shows `· <n> dormant` while there are any.
@@ -105,7 +128,7 @@ requires:
 - `fleet restore [--list] [--closed] --json` prints `{ host, bootId, dormant: [DormantView], closed: [ClosedView] }`, the same with or without `--closed`; `closed` is newest first.
 
 > spec: §recov.list-closed
-- `fleet restore --closed` lists the :ClosedEntry: items newest first: name, cwd, the shape (`tmux <w>w <p>p`, `in tmux <s>` or `claude`) and `closed <ago>`; with none, `nothing recently closed on <host>`.
+- `fleet restore --closed` lists the :ClosedEntry: items newest first: name, cwd, the shape (`tmux <w>w <p>p`, `in tmux <s>` or `claude`) and `closed <ago> · <reason>`; with none, `nothing recently closed on <host>`.
 
 > spec: §recov.target
 - `fleet restore <target>` resolves `<target>` to one :DormantEntry: (with `--closed`, one :ClosedEntry:); the first step with any hit decides.
@@ -175,7 +198,28 @@ requires:
   - A :Session: with no session id (or a `pid-` one) fails with `<title> has no session id yet — nothing to resume it from`; one still running afterwards fails with `<title> is still running`.
 
   ***acceptance tests***
-  - The :User: runs `fleet sleep fix-login` on a :Session: alone in :TmuxSession: `fix-login`. The :TmuxSession: is killed, and `fleet restore` lists `fix-login` as `asleep 0s`. `fleet restore --all` leaves it. `fleet restore fix-login` brings it back with `--resume`, under the same session id.
+  - The :User: runs `fleet sleep fix-login` on a :Session: alone in :TmuxSession: `fix-login`. The :TmuxSession: is killed, and `fleet restore` lists `fix-login` as `paused · just now`. `fleet restore --all` leaves it. `fleet restore fix-login` brings it back with `--resume`, under the same session id.
+
+> spec: §recov.sleep-reason
+- `fleet sleep <target> [--reason <r>] [--note <text>]` keeps the :CloseReason: `<r>` with the :SleptEntry:; `--reason` defaults to `paused`.
+  - `<r>` is a recorded :CloseReason:; another fails with `--reason must be one of paused, asleep, relief, closed, auto`.
+  - A blank note is no note.
+
+> spec: §recov.sleep-if-idle
+- `fleet sleep <target> --if-idle` ends the :Session: only when nothing waits on it; otherwise the :Session: keeps running and the command exits 0.
+  - Something waits on it while it is not `idle`, runs background agents or shells, or a wake-up of its own is pending.
+  - It then prints `<title> stays awake: <why>`, and with `--json` `{ host, sessionId, title, held: <why> }`.
+  - `<why>`: `it is <status>`, else `it runs <n> background agent(s) and <n> background shell(s)`, else `it waits on <n> scheduled task(s) and a wake-up in <m> min`, naming only what is there.
+
+  ***acceptance tests***
+  - An `idle` :Session: whose :Transcript: holds a `ScheduleWakeup` of 20 minutes made 5 minutes ago: `fleet sleep fix-login --if-idle` prints `fix-login stays awake: it waits on a wake-up in 15 min` and the :Session: still runs.
+
+> spec: §recov.own-wakeups
+- A `claude` :Session:'s own wake-ups are read from its :Transcript:, counting only entries since its process started; side-chain lines never count.
+  - A `CronCreate` result adds a job; a `CronDelete` call removes it.
+  - A recurring job stays pending until its `maxAgeMs` (default 30 days) after it was made; a one-shot job until its `nextFireAt` has passed.
+  - The latest `ScheduleWakeup` call sets the wake-up at its time plus `delaySeconds`, clamped to 60–3600 s; `stop: true` clears it; a time passed is not pending.
+  - A `codex` or `pi` :Session: has none.
 
 > spec: §recov.sleep-json
 - `fleet sleep <target> --json` prints `{ host, sessionId, title, process, terminal, dormant: DormantView, dryRun }`.
@@ -187,6 +231,21 @@ requires:
 - `POST /api/hosts/:host/sessions/:id/sleep` runs `fleet --local sleep <session id> --json` on that :Host:, closes the :Session:'s iTerm tab when it had one, and answers 200 with the CLI's object plus `ok: true`, `id`, `name` and `terminal`.
   - 409 `this session has no session id yet — nothing to resume it from` for a :Session: whose id is missing or starts with `pid-`.
   - 501 when that :Host:'s :FleetCli: has no `sleep`; 502 when it fails; 504 when it times out.
+
+> spec: §recov.sleep-route-body
+- `POST …/sessions/:id/sleep` takes `{ ifIdle?, reason?, note? }`.
+  - `reason`: `paused` (default), `asleep` or `relief`; another answers 400 `reason must be one of paused, asleep, relief`.
+  - `note`: NUL, CR and LF become spaces; trimmed, cut to 200 characters; blank is none.
+  - `ifIdle: true` runs the sleep with `--if-idle`; a held sleep answers 409 `{ error: "stays awake: <why>", held, host, id, name }`.
+
+> spec: §recov.kill-reason
+- `POST /api/hosts/:host/sessions/:id/kill` takes `{ reason?, note? }`: `reason` `closed` (default) or `auto`, else 400 `reason must be one of closed, auto`; `note` as for sleep.
+  - Before the kill it runs `fleet --local close-reason`, for a :Session: with a session id not starting `pid-`.
+  - A failed `close-reason` never blocks the kill.
+  - Close in the :WebUi: sends `closed`; a GitHub session closed after its PR ended sends `auto` with `PR #<n> merged` or `PR #<n> closed`.
+
+  ***acceptance tests***
+  - The :User: closes `fix-login` from the :WebUi: and `fleet restore --closed` shows it `· by you`; a :Session: that ran `/exit` shows `· ended on its own`.
 
 > spec: §recov.dormant-get
 - `GET /api/hosts/:host/dormant` answers that :Host:'s `fleet --local restore --json`: `{ host, bootId, dormant: [DormantView], closed: [ClosedView] }`.
@@ -209,6 +268,14 @@ requires:
 > spec: §recov.dormant-forget-route
 - `POST …/dormant/forget` runs `fleet --local restore [--closed] (--forget=<target> | --forget-all) --json` and answers `{ host, forgotten }`.
 
+> spec: §recov.dormant-messages
+- `GET /api/hosts/:host/dormant/messages?session=<id>&limit=<n>` reads the conversation of a dormant or recently closed :Session: from its :Transcript:, without resuming it.
+  - `session` must be a session id of 1–200 characters, else 400 `session must be a session id`; `limit` defaults to 60, clamped to 1–500.
+  - It answers `{ host, id, name, title, cwd, state: "dormant" | "closed", target, since, limit, messages, total, truncated, updatedAt, capturedAt }`.
+  - `target`: the entry's restore target; `since`: its `closedAt`, else its `since`.
+  - A session id under no :DormantEntry: or :ClosedEntry: answers 404 `unknown dormant or closed session: <id>`; one without a :Transcript: 404 `transcript not found for this session`.
+  - Any other method answers 405; the request is proxied to a :Peer: like the other dormant routes.
+
 > spec: §recov.exit-to-http
 - The dormant routes map the :FleetCli:'s outcome to HTTP statuses.
   - Exit 2: 409 `{ error, candidates }`, the candidates parsed from the message's list.
@@ -227,7 +294,9 @@ requires:
   - :SleptEntry: and :ClosedEntry: items are never part of it; a failure is logged and never stops the :WebServer:.
 
 > spec: §recov.inactive-ui
-- The :WebUi: lists every :Host:'s :DormantEntry: items under Inactive and its :ClosedEntry: items under Closed, each collapsed until opened; a search opens them and shows only matches.
-  - An Inactive row offers Resume and Forget (two clicks); a :Host: with more than one non-slept entry also offers Resume all (two clicks).
-  - A Closed row offers Resume and Forget; Closed has no Resume all.
-  - Close in the session details arms for 5 s and offers Deactivate beside it, which calls the sleep route; the :Session: then shows under Inactive.
+- The :WebUi: lists every :Host:'s :DormantEntry: items under Paused and its :ClosedEntry: items under Closed, each collapsed until opened; a search opens them and shows only matches.
+  - A Paused row offers Peek, Resume and Forget (two clicks); a :Host: with more than one non-slept entry also offers Resume all (two clicks).
+  - A Closed row offers Peek, Resume and Forget; Closed has no Resume all.
+  - Every Paused and Closed row, and Peek, shows its :CloseReason: as a badge: `paused`, `asleep · <note>`, `load relief · <note>`, `reboot`, `by you`, `auto · <note>` or `ended on its own`.
+  - Peek opens the conversation from §recov.dormant-messages read-only, with Load older and Resume.
+  - Close in the session details arms for 5 s and offers Pause beside it, which calls the sleep route; the :Session: then shows under Paused.

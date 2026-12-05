@@ -40,6 +40,11 @@ exported_concepts:
 
 - :BriefView: is the JSON of one :Brief: that the brief routes and `fleet brief --json` answer with.
 
+***implementation reqs***
+
+- The :FleetCli:'s brief code (`core::brief`) is a port of the :WebServer:'s (`web/lib/brief-format.mjs` and the edit rules of `web/lib/briefs.mjs`, the reference): both parse and write a :Brief: byte for byte alike.
+- Both test suites pin the shared fixtures in `testdata/briefs/`, which `node testdata/briefs/gen.mjs` regenerates from the :WebServer:'s code; a change to the format lands in both.
+
 ***functional specs***
 
 > spec: §brief.storage
@@ -356,6 +361,8 @@ exported_concepts:
 - `prState` and `prBranch` come from one `gh pr view <url> --json state,isDraft,headRefName` per PR on the answering :Host:, cached.
   - An open or draft state is kept 3 minutes, a merged or closed one 6 hours, a failure 5 minutes.
   - A read waits up to 3 s for missing states; the rest come with a later read.
+  - A state past its time is answered at once and read again behind it.
+  - One read looks up at most 40 PRs, with at most 6 `gh` calls at a time.
 
 > spec: §brief.routes
 - `GET` and `PUT /api/hosts/:host/sessions/:id/brief`, and `POST /api/hosts/:host/sessions/:id/brief/regenerate`, act on that :Host:'s :Brief:, proxied to a :Peer:.

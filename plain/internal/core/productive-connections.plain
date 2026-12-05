@@ -169,7 +169,7 @@ requires:
 - `fleet productive reply [<text> | -] [--file <path>] [--link <pl-id>] [--session <target>] [--json]` posts a comment through §pc.comment.
   - The text comes from `--file`, else the argument, else stdin for `-` or no argument.
   - An empty comment fails with `nothing to post: the comment is empty`; an unreadable file with `cannot read <path>: <error>`.
-  - Without `--link` the connection is the :Session:'s of `--session`, else of `$TMUX_PANE`; outside tmux it fails with `not inside a tmux session — name the session: --session <target>`.
+  - Without `--link` the connection is the :Session:'s of `--session`, else of the caller's pane (§slack.cli-own-pane); with none it fails with `not inside a tmux session — name the session: --session <target>`.
   - It prints `commented on <url>`.
 
 > spec: §pc.state

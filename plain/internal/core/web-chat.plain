@@ -152,6 +152,12 @@ requires:
   ***acceptance tests***
   - A :Session: in `~/Code/project` edited `~/Code/other/docs/setup.md` and says `see docs/setup.md`: `files/stat` finds it with `resolvedVia: "touched"` and `rel` `~/Code/other/docs/setup.md`.
 
+> spec: §chat.touched-limits
+- :TouchedFiles: are read incrementally: each read takes only what the :Transcript: grew by since the last one.
+  - The first read of a :Transcript: scans only its last 16 MB, from the first whole line.
+  - At most 2000 paths are kept per :Session:, the least recently touched dropped first.
+  - A :Transcript: that shrank is read again from the start.
+
 > spec: §chat.files-raw
 - `GET /api/hosts/:host/sessions/:id/files/raw?path=<p>[&download=1]` streams one file.
   - A directory answers 400 `not a file: <path>`; a sandbox refusal answers as in §access.sandbox.
@@ -228,6 +234,19 @@ requires:
   - Settings → Chat → `Progress notes` off hides assistant messages with `final: false`.
   - `<pasted_content>` blocks in a user prompt show apart from the typed text.
   - An open :QuestionPrompt: shows as a card with its options (a `(Recommended)` tag shown as a badge) and an `Other` field, sent with `Answer`, or `Submit answers` for several questions.
+
+> spec: §chat.chat-gone
+- In the chat, a 404 from `messages` whose error starts with `unknown session` means the :Session: is gone.
+  - Its status then reads `gone`, the notice says `This session has ended.`, and the :Composer: is locked with `Session is gone — nothing to steer.`
+  - Any other 404 from `messages` means the :Session: has no :Transcript: yet; the chat keeps polling.
+
+> spec: §chat.markdown-safe
+- The :WebUi:'s markdown renderer turns a parsed tree into React elements, never through `innerHTML`; all text is escaped.
+  - Only an `http://` or `https://` URL becomes a link; any other target (`javascript:`, `data:`, `mailto:`, `#…`, `//…`) stays text.
+  - Where file links are on, a relative target becomes a file link (§chat.file-links), shown as a button, never as an href.
+
+  ***acceptance tests***
+  - An assistant message `[x](javascript:alert(1))` shows no link; `[docs](https://a.dev)` shows a link to `https://a.dev`.
 
 > spec: §chat.editor-config
 - `web.editor` is `"vscode"` (default), `"cursor"` or `null`; another value stops the :WebServer: at start.

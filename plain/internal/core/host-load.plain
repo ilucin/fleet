@@ -223,6 +223,6 @@ import:
 > spec: §load.ui-panel
 - Settings → Host load shows every :Host:'s verdict and numbers, read again every 15 seconds, and per :Host: its actions.
   - `Allow new sessions 30 min` and `2 h` set a :LoadOverride: of 30 or 120 minutes.
-  - The process list shows each :Session:'s :SessionWeight: with a Deactivate button (`POST …/sessions/:id/sleep`), and the heaviest other processes.
+  - The process list shows each :Session:'s :SessionWeight: with a Pause button (`POST …/sessions/:id/sleep`, two clicks), and the heaviest other processes.
   - A settings form saves through `PUT …/load`; `processes` and `reliefBrowserMinutes` are not in it.
   - A sample-now button and, where `restart` is true, `Restart web`.

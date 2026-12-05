@@ -91,7 +91,9 @@ exported_concepts:
 - A :Bridge: puts the :Session: of an active :Connection: to sleep once it has been `idle` for its :ConnectionKeep: with nothing waiting for it.
   - Idle time counts from the last activity: a delivery, a post through the :Connection:, or seeing the :Session: `busy` or `waiting`.
   - A :ConnectionKeep: of never, a :Connection: already asleep or waking, or one with something to deliver is never put to sleep.
-  - Sleep runs `fleet sleep <session id>` on the :Session:'s :Host:: the :FleetCli: on :ThisHost:, else `POST /api/hosts/:host/sessions/:id/sleep` on that :Peer:.
+  - Sleep runs `fleet sleep <session id> --if-idle --reason asleep` on the :Session:'s :Host:: the :FleetCli: on :ThisHost:, else `POST /api/hosts/:host/sessions/:id/sleep` with `{ ifIdle: true, reason: "asleep" }` on that :Peer:.
+  - The note says what wakes it: `Slack: a mention wakes it`, `GitHub: the next review event wakes it`, `Productive: the next comment wakes it`.
+  - A :Session: that waits on its own work (background agents or shells, a `CronCreate` job, a `ScheduleWakeup`) is held awake; a held sleep counts as activity, so it is tried again after another :ConnectionKeep:.
   - The :Connection: is then `asleep`; it stays active.
 
 > spec: §slack.asleep-mark
@@ -448,7 +450,12 @@ exported_concepts:
   - Unreachable: `cannot reach the web server at <base> — Slack and GitHub connections run in it (start it: fleet web serve)`.
   - A 404 `not found`: `this machine's web server has no Slack API — update it (fleet install / restart it)`.
   - Another error prints the server's `error`, else `web server answered <status>`; a 410 exits 3, others exit 1.
-  - `reply`, `react` and reads send `$TMUX_PANE` as `pane` when it is set.
+  - `reply`, `react` and reads send the caller's pane (§slack.cli-own-pane) as `pane` when there is one.
+
+> spec: §slack.cli-own-pane
+- The pane a `fleet slack`, `fleet github` or `fleet productive` command runs for: with `$CODEX_THREAD_ID` set, the pane of the `codex` :Session: in tmux whose session id it is.
+  - With `$CODEX_THREAD_ID` set and no such :Session:, there is none, even when `$TMUX_PANE` is set.
+  - Without it, the pane is `$TMUX_PANE`, when set.
 
 > spec: §slack.cli-list
 - `fleet slack [list] [--json]` prints the :Bridge: and the active :SlackConnection: items; `--json` prints `GET /api/slack` as is.
@@ -458,7 +465,7 @@ exported_concepts:
 
 > spec: §slack.cli-connect
 - `fleet slack connect <url | @person> --for <duration> [--session <target>] [--task <text>] [--keep <duration>] [--proactive] [--json]` (alias `link`) connects a :Session:.
-  - Without `--session` it is the :Session: of `$TMUX_PANE`; outside tmux it fails with `not inside a tmux session — name the session to connect: --session <target>`.
+  - Without `--session` it is the :Session: of the caller's pane (§slack.cli-own-pane); with none it fails with `not inside a tmux session — name the session to connect: --session <target>`.
   - `--session` resolves by :TargetResolution:; one without a session id fails with `<headline> has no session id yet`.
   - It prints `connected: <line>` or `renewed: <line>`; `--json` prints the view.
 

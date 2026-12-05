@@ -168,8 +168,10 @@ requires:
   - A failed sweep is the status's `sweepError` and is tried at the next one; `lastSweepAt` is the last good one.
 
 > spec: §ghc.retire
-- A :Session: the :Bridge: started (`startedBy`) whose PR was merged or closed is put to sleep once it is `idle` and 10 minutes have passed since the end; its ended :PrConnection: then shows `retired: true`.
-  - A :Session: already gone is marked `retired` without a sleep; a disconnected one and one connected by hand are left alone.
+- A :Session: the :Bridge: started (`startedBy`) whose PR was merged or closed is closed once it is `idle` and 10 minutes have passed since the end; its ended :PrConnection: then shows `retired: true`.
+  - The close is `POST /api/hosts/:host/sessions/:id/kill` on the :Session:'s :Host: with `{ reason: "auto", note: "PR #<n> merged" }` (or `closed`), so it shows under Closed, not Paused.
+  - A failed close is tried again at the next tick.
+  - A :Session: already gone is marked `retired` without a close; a disconnected one and one connected by hand are left alone.
 
 > spec: §ghc.state
 - The :GithubState: is read once and written whole after every change, to a temporary file renamed into place; a missing file counts as empty, and `since` is set at the first run.
