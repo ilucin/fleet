@@ -1,0 +1,135 @@
+---
+description: "Scheduled sessions: one-off sessions a host starts later, at a time or on a Productive task's start date; `fleet schedule`, its state file, how the bots tick fires them, and the web's Later option and schedule routes."
+key: sched
+import:
+  - internal/fleet
+requires:
+  - internal/core/spawn
+exported_concepts:
+  - :ScheduleTick:
+---
+
+***definitions***
+
+- :ScheduleEntry: is one session a :Host: starts later, shaped `{ id, at, time?, task?, dir, prompt, name, model, harness, ghIdentity, createdAt, state, reason, firedAt, tmuxSession }`.
+  - `id`: `s` and the creation time in ms written in base 36 (lowercase), raised by 1 until unique.
+  - `at`: when it starts, ms since the epoch; `null` while its task has no start date.
+  - `time` and `task`: present only on a task-linked entry; `task` is `{ id, number, title, url, startDate, checkedAt }`.
+  - `dir`: the start directory, written with `~` for the home directory.
+  - `ghIdentity`: the GitHub identity the adding process ran under, else `null`.
+  - `state`: `pending`, `started`, `skipped`, `missed`, `failed` or `cancelled`.
+  - `reason`: why it did not start; `firedAt`: when it left `pending`; `tmuxSession`: where it started.
+
+- :ScheduleFile: is the file holding a :Host:'s :ScheduleEntry: items: `$FLEET_SCHEDULE_FILE`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/schedule.json`, shaped `{ version: 1, entries: [ScheduleEntry…] }`.
+
+- :WhenText: is how `fleet schedule add --at` says when, in local time, case ignored.
+  - `YYYY-MM-DD HH:MM` or `YYYY-MM-DDTHH:MM`; `YYYY-MM-DD` alone means 08:00.
+  - `HH:MM`: the next one, today if still ahead, else tomorrow.
+  - `today HH:MM`, `tomorrow HH:MM`, `<weekday> HH:MM` (`mon`, `monday`, …): a weekday means the next one, a week ahead when it is today.
+  - `in <n><unit>` or `+<n><unit>`, unit `m`/`min`/`mins`/`minutes`, `h`/`hour`/`hours`, `d`/`day`/`days`.
+
+- :ScheduleTick: is the pass over the pending :ScheduleEntry: items that `fleet bots tick` runs last.
+
+***functional specs***
+
+> spec: §sched.state-file
+- The :ScheduleFile: keeps every `pending` :ScheduleEntry: and the latest 50 others; older finished entries are dropped on each write.
+  - A missing or unreadable file counts as empty.
+  - It is written whole to a temporary file renamed into place.
+
+> spec: §sched.add-timed
+- `fleet schedule add [prompt] --at <when> [-C|--dir <dir>] [--name <n>] [--model <id>] [--harness claude|codex|pi] [--json]` stores a `pending` :ScheduleEntry: starting at `<when>`.
+  - `<when>` is a :WhenText:; anything else fails with exit 2 and `can't read time '<when>' — use 'YYYY-MM-DD HH:MM', 'HH:MM', 'tomorrow HH:MM', 'mon HH:MM' or 'in 2h'`.
+  - `--dir` defaults to the current directory; one that does not exist fails with `dir does not exist: <dir>`.
+  - `--name` is checked as a `fleet rename` title; `--model` as in §spawn.cli-model-flag; the prompt is trimmed.
+  - With neither `--at` nor `--task` it fails with exit 2 and `say when: --at <time>, or --task <task>`; both together are refused.
+  - It prints `scheduled <id> — <when> on <host> in <dir>`; `--json` prints the new entry.
+  - Under the global `-n` it prints `dry-run: would schedule — …` and stores nothing.
+
+  ***acceptance tests***
+  - On Tuesday 10:00, `fleet schedule add "triage the inbox" --at "mon 09:00" -C ~/Code/project` stores a pending entry at next Monday 09:00 with `dir` `~/Code/project`.
+  - At 10:00, `--at 09:00` means 09:00 tomorrow; `--at 11:00` means 11:00 today.
+
+> spec: §sched.add-task
+- `fleet schedule add [prompt] --task <task> [--time HH:MM]` stores a task-linked `pending` :ScheduleEntry: starting at `time` on the Productive task's start date.
+  - `<task>` is a task id (a leading `#` allowed) or a URL holding one; anything else fails with exit 2 and `'<task>' is not a task: use its id (1234) or its Productive URL`.
+  - `--time` defaults to `08:00`; one that is not `HH:MM` fails with exit 2 and `--time '<time>' is not HH:MM`.
+  - The task is read at once; a closed task fails with `task #<number> is closed (<status>)`.
+  - A task without a start date gets `at: null`; a start date already past prints `note: #<number>'s start date has passed — it starts on the next tick`.
+
+> spec: §sched.add-gh-identity
+- An entry keeps the GitHub identity its `fleet schedule add` ran under (`--gh-identity` or the inherited one) as `ghIdentity`, and its session starts under it.
+  - A GitHub identity with a :Harness: other than `claude` fails with `a GitHub identity goes only with Claude sessions, not <label>`.
+
+> spec: §sched.refuse-no-spawn
+- On a :Host: with `spawn: false`, `fleet schedule add` and `POST /api/hosts/:host/schedule` refuse first, as §config.spawn-off says for the :FleetCli: and the :HttpApi:.
+
+> spec: §sched.list
+- `fleet schedule [list] [--json] [--all]` lists the `pending` entries soonest first, then under `recent` the latest 5 others, newest first (`--all`: every one kept).
+  - Each line shows id, when, directory, what (`#<number> <title>`, the prompt, or `(no prompt)`) and a finished entry's state with `→ <tmux session>` or `— <reason>`.
+  - When reads `<time> (task start)` for a task entry, `<HH:MM> on start date (none yet)` without a date, and `never` with neither.
+  - With nothing pending it prints `nothing scheduled — add with: fleet schedule add --at <time> [prompt]`.
+  - `--json` prints `{ host, entries }`, every entry, pending first.
+
+> spec: §sched.cancel
+- `fleet schedule cancel <id>` (alias `rm`) sets a `pending` entry to `cancelled`, sets `firedAt`, and prints `cancelled <id> (<when>)`.
+  - `<id>` is an exact id, or a prefix of exactly one `pending` entry's id.
+  - No match fails with `no scheduled session '<id>'`; several fail with `'<id>' matches several scheduled sessions: <ids, comma-separated>`.
+  - An entry no longer `pending` fails with `<id> already <state>`.
+  - Under `-n` it prints `dry-run: would cancel <id>` and changes nothing.
+
+> spec: §sched.fire
+- A :ScheduleTick: starts each `pending` timed entry whose `at` has passed by at most 6 hours, then sets it `started` with `firedAt` and `tmuxSession`.
+  - The session starts in a new :TmuxSession: as `fleet spawn --backend tmux` does, with the entry's prompt, `name`, model, :Harness: and :HarnessLauncher: plus its :HarnessDefault:.
+  - A `dir` that no longer exists, or any spawn error, sets the entry `failed` with the error as `reason`.
+  - Under `-n` it prints `dry-run: would start <id>: <launch line>` and changes nothing.
+
+> spec: §sched.missed
+- A :ScheduleTick: sets a timed entry more than 6 hours past its `at` to `missed`, with `reason` `too long past its time when a tick saw it`, and starts nothing.
+
+  ***acceptance tests***
+  - The machine sleeps from 08:00 to 16:00; an entry at 09:00 is `missed` at the 16:00 tick, and one at 11:00 starts then.
+
+> spec: §sched.task-follow
+- A :ScheduleTick: re-reads a task-linked entry's task when it was last read over an hour ago, and again right before it starts.
+  - A changed start date moves `at` to `time` on the new date; a removed one sets `at` to `null` and the entry waits.
+  - A closed task sets the entry `skipped` with `reason` `task closed (<status>)`.
+  - A task-linked entry is never `missed`: one past its time starts late.
+  - A read that fails before `at` counts as a read for the hourly check; one that fails after `at` is retried on the next tick.
+
+> spec: §sched.task-prompt
+- A task-linked session's first prompt is `Productive task #<number> <url> — “<title>” (<project>, <status>).`, then a space and the entry's prompt when it has one.
+  - Its `name` defaults to `task-<number>`; the task's status is not changed.
+
+> spec: §sched.holds
+- A :ScheduleTick: starts nothing while the :Host:'s load holds bots, and leaves an entry pending while the usage fallback holds its :Harness: and model; both are decided by their own modules.
+
+> spec: §sched.web-routes
+- The :HttpApi: serves scheduled sessions through `fleet --local schedule …` on the :Host:, forwarding a :Peer:'s request to that :Peer:.
+  - `GET /api/hosts/:host/schedule` answers `{ host, entries }` from `fleet schedule --json`.
+  - `POST /api/hosts/:host/schedule/:id/cancel` answers `{ host, id, output }`, `output` the command's line; `:id` is 1–24 characters of `a–z 0–9`.
+  - Any other method answers 405 `method not allowed`.
+  - A :FleetCli: without `schedule` answers 501 ``this host’s fleet CLI has no `schedule` command — update it``; a timeout answers 504; another failure 502 with the CLI's reason.
+
+> spec: §sched.web-add
+- `POST /api/hosts/:host/schedule` with `{ at | task, time?, dir, prompt?, name?, model?, harness?, ghIdentity? }` runs `fleet schedule add --json` and answers `{ host, entry }`.
+  - Exactly one of `at` and `task` is required: `say when: at (a time) or task (its start date), not both`.
+  - `at` must be 1–40 characters of letters, digits, space, `:`, `+`, `-`: `at must be like 2026-10-29T07:30, tomorrow 09:00 or in 2h`.
+  - `task` is a task id or a Productive task URL (`task must be a Productive task id or link`); `time` needs a `task` and `H:MM` or `HH:MM` (`time (HH:MM) goes with a task`).
+  - `dir`, `prompt`, `name`, `model`, `harness` and `ghIdentity` are checked as for `POST /api/hosts/:host/spawn`, and `dir` must lie in the :SpawnAllowList:.
+  - A `name` is passed only when one was given.
+
+> spec: §sched.web-later
+- The :NewSessionForm: has a When choice, Now or Later; Later shows a local date-time field, first set to tomorrow 08:00.
+  - With Later, its hint reads `starts on <host> then, from its own clock`, the start button reads `Schedule on <host>`, and the Slack option is hidden.
+  - Schedule sends `POST /api/hosts/<host>/schedule` with `at` (`YYYY-MM-DDTHH:MM`), `dir`, the prompt, model and :Harness:, then closes the form and shows `Scheduled on <host>`.
+  - An error stays in the form.
+
+  ***acceptance tests***
+  - The :User: picks Later, keeps tomorrow 08:00, types `review open PRs` and schedules on `workstation`: `fleet schedule` on `workstation` lists a pending entry for tomorrow 08:00 with that prompt.
+
+> spec: §sched.web-lists
+- The :WebUi: Bots screen lists every reachable :Host:'s `pending` entries, soonest first and those without a date last, each with its :Host:, when, what and a Cancel button.
+  - When reads `next tick (was <when>)` for a pending entry whose `at` has passed.
+  - The list is polled every 60 s while shown; a :Host: that fails is left out.
+  - A task's dialog offers Now or On start date with a time (default `08:00`, the last one used is remembered) and lists that task's pending entries.
