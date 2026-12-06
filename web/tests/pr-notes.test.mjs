@@ -89,12 +89,15 @@ test('notesPrompt: every note with its file, lines and code, in order', () => {
 
 test('HTTP: …/prs/:owner/:repo/:n — diff from the clone, notes, ask, handoff spawns with the notes', async (t) => {
   const fx = fixture(t);
-  const config = normalizeConfig({ self: 'laptop' }, { env: {}, home: '/home/tester' });
+  // The handoff spawns on the PR's worktree, which must exist and sit in the spawn dirs (§prs.web-spawn).
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-prnotes-wt-'));
+  t.after(() => fs.rmSync(wt, { recursive: true, force: true }));
+  const config = normalizeConfig({ self: 'laptop', spawnDirs: [{ label: 'fix', paths: { laptop: wt } }] }, { env: {}, home: '/home/tester' });
   const fleet = { localHost: async () => ({ name: 'laptop', ok: true, sessions: [] }) };
   const pr = { owner: 'acme', repo: 'api', number: 12, title: 'Fix it', url: 'https://github.com/acme/api/pull/12', author: 'petra', headBranch: 'fix', baseBranch: 'main', headOid: HEAD, draft: false, local: { repoPath: '/w/api', worktree: null } };
   const cli = {
     prs: async () => ({ prs: [pr, { ...pr, number: 13, local: null }] }),
-    prCheckout: async (ref) => ({ path: '/w/worktrees/fix', contextLine: `PR ${ref}.` }),
+    prCheckout: async (ref) => ({ path: wt, contextLine: `PR ${ref}.` }),
   };
   const diffCalls = [];
   const differ = {
@@ -150,7 +153,7 @@ test('HTTP: …/prs/:owner/:repo/:n — diff from the clone, notes, ask, handoff
   await call(`${base}/notes`, 'POST', { ...anchor, start: 8, end: 8, body: 'Second note' });
   const h = await call(`${base}/notes/handoff`, 'POST', { summary: 'Mostly good.' });
   assert.equal(h.status, 200);
-  assert.equal(spawned[0].dir, '/w/worktrees/fix');
+  assert.equal(spawned[0].dir, fs.realpathSync(wt));
   assert.match(spawned[0].prompt, /^PR acme\/api#12\. My review notes/);
   assert.match(spawned[0].prompt, /Mostly good\./);
   assert.match(spawned[0].prompt, /Second note/);

@@ -1155,7 +1155,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     }
     const covered = links.some((l) => isActive(l) && l.channel === ev.channel && (!l.threadTs || l.threadTs === threadTs));
     // Not awaited: a spawn waits for the session to register (≤ ~1 min); events keep flowing.
-    if (!covered) startFromMention(ev, threadTs).catch((err) => log(`[slack] mention: ${err?.message ?? err}`));
+    if (!covered) track(startFromMention(ev, threadTs).catch((err) => log(`[slack] mention: ${err?.message ?? err}`)));
   }
 
   /** Who may open a session with a mention (`slack.spawn.from`): anyone, a list, else an owner. */
@@ -1306,7 +1306,30 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     if (changed) await save();
   }
 
-  async function tick() {
+  // Ticks never overlap (a scheduled one, the interval's, a caller's): one runs, at most one waits
+  // behind it, and every caller gets the tick that starts after its call. Background work (scheduled
+  // ticks, a spawn from a mention) is tracked so `settled()` can wait it out.
+  let ticking = null;
+  let queued = null;
+  const background = new Set();
+  function track(p) {
+    const q = p.catch((err) => log(`[slack] ${err?.message ?? err}`)).finally(() => background.delete(q));
+    background.add(q);
+    return q;
+  }
+  function tick() {
+    if (!ticking) {
+      ticking = runTick().finally(() => (ticking = null));
+      return ticking;
+    }
+    queued ??= ticking.catch(() => {}).then(() => ((queued = null), tick()));
+    return queued;
+  }
+  async function settled() {
+    while (background.size || ticking || queued) await Promise.allSettled([...background, ticking, queued]);
+  }
+
+  async function runTick() {
     await load();
     await rematch();
     for (const l of [...links]) if (!isActive(l)) await end(l, 'expired');
@@ -1705,7 +1728,9 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
   }
 
   function schedule(ms) {
-    const t = setTimeout(() => tick().catch((err) => log(`[slack] tick: ${err?.message ?? err}`)), ms);
+    let fire;
+    track(new Promise((r) => (fire = r)).then(() => tick().catch((err) => log(`[slack] tick: ${err?.message ?? err}`))));
+    const t = setTimeout(fire, ms);
     t.unref?.();
   }
 
@@ -1730,6 +1755,8 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     file: getFile,
     handleEvent,
     tick,
+    /** Resolves once no tick runs or waits and no background work (scheduled tick, spawn) is left. */
+    settled,
     async list() {
       await load();
       await refreshNames();

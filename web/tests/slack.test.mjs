@@ -59,6 +59,8 @@ function fakeSlack() {
   return { call, calls, handlers };
 }
 
+const bridges = new Set(); // every fixture's bridge, for settle()
+
 function fixture(t, { status = 'idle', download = null, settings = { owner: 'UOWNER' }, spawn = null, restore = null, sleepSession = null, defaultKeep = undefined, self = null, sessionUrl = null, dir: reuse = null } = {}) {
   const dir = reuse ?? fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-slack-'));
   if (!reuse) t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -85,6 +87,8 @@ function fixture(t, { status = 'idle', download = null, settings = { owner: 'UOW
     now: () => clock,
     sleep: async () => {},
   });
+  bridges.add(bridge);
+  t.after(() => bridges.delete(bridge));
   return { bridge, slack, sessions, sent, dir, advance: (ms) => (clock += ms) };
 }
 
@@ -1036,7 +1040,11 @@ test('relink: an ended link comes back on the same thread, with its instructions
   assert.equal((await fx.bridge.list()).links.length, 1);
 });
 
-const settle = () => new Promise((r) => setTimeout(r, 10));
+// Lets a scheduled tick's timer fire, then waits until every bridge has no tick or background work left.
+const settle = async () => {
+  await new Promise((r) => setTimeout(r, 10));
+  for (const b of bridges) await b.settled();
+};
 
 test('slack.spawn: a mention in a thread no session follows opens a session there, linked, the message its request', async (t) => {
   const spawns = [];
