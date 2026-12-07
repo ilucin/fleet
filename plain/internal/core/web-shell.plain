@@ -293,8 +293,8 @@ import:
 - In the :DesktopLayout:, the page title is `(<waiting>) <title> · Fleet`, without the count when nothing waits and without the title when nothing is open.
 
 > spec: §shell.module-nav
-- The :ModuleNav: lists, in order: Inbox, Operator, Pull requests, Tasks, Voice memos, Scratchpad, Architecture, Brain, Connections, Bots, then Usage limits and Settings.
-  - Inbox and Operator are marked `Beta`; Inbox, Operator and Voice memos show only while their features are active.
+- The :ModuleNav: lists, in order: Inbox, Operator, Pull requests, Tasks, Meetings, Scratchpad, Architecture, Brain, Connections, Bots, then Usage limits and Settings.
+  - Inbox and Operator are marked `Beta`; Inbox, Operator and Meetings show only while their features are active.
   - Architecture shows only when a :Host: has architectures; Brain only when a :Host: has a brain.
   - A module's button is highlighted while its route, or a route under it, is open.
   - Its tooltip names its shortcut, as `Pull requests (⌘⇧P)`; the top bar has no Scratchpad button.
@@ -303,7 +303,7 @@ import:
 - In the :DesktopLayout:, :ModKey: shortcuts run these actions; on macOS Ctrl combos run none.
   - :ModKey:+K command palette; :ModKey:+/ or :ModKey:+? shortcuts help; :ModKey:+Shift+O new session; :ModKey:+F search.
   - :ModKey:+B List / Board; :ModKey:+E rename; :ModKey:+Shift+E Brain; :ModKey:+Shift+S :Scratchpad:; :ModKey:+Backspace close.
-  - With :ModKey:+Shift: I Inbox, K Operator, M Voice memos, P Pull requests, Y Tasks, L Bots, U Usage limits.
+  - With :ModKey:+Shift: I Inbox, K Operator, M Meetings, P Pull requests, Y Tasks, L Bots, U Usage limits.
   - :ModKey:+, Settings.
   - :ModKey:+N is new session only in the :DesktopApp:, whose menu sends it.
   - A key is matched by its physical key when the layout does not print the Latin letter or `/`.
@@ -321,7 +321,7 @@ import:
 
 > spec: §shell.module-shortcuts
 - A module shortcut opens its module, and again goes back to `#/`.
-  - Inbox, Operator and Voice memos open only while their features are active.
+  - Inbox, Operator and Meetings open only while their features are active.
   - Esc goes back to `#/` from an open :Session: or module; from the diff reviewer or code view it returns to their :Session:, from a PR review to the PR.
 
 > spec: §shell.close-shortcut

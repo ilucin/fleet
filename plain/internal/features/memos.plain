@@ -5,6 +5,10 @@ import:
   - internal/fleet
 requires:
   - internal/features/dictation
+exported_concepts:
+  - ":MemoRecording:"
+  - ":Memo:"
+  - ":MemoRecorder:"
 ---
 
 ***definitions***
@@ -56,7 +60,7 @@ requires:
 - `PUT …/segments/:n` refuses a segment it cannot store, and stores nothing.
   - Transcription off (§dict.enabled): 501 `voice memos are off: no transcription key on this server`.
   - `<rec>` not matching `^[a-z0-9][a-z0-9-]{7,63}$`: 400 `invalid recording id`.
-  - `<n>` above 499: 400 `invalid segment number`.
+  - `<n>` above 999: 400 `invalid segment number`.
   - An unknown audio type, a body over 25 MB, or a body that breaks off: answered as `POST /api/transcribe` answers them (§dict.transcribe-refusals).
   - An empty body: 400 `empty segment`.
 
@@ -82,7 +86,7 @@ requires:
 > spec: §memos.finish-refusals
 - `POST …/finish` refuses a recording it cannot save.
   - An invalid `<rec>`: 400 `invalid recording id`.
-  - `segments` not a whole number from 1 to 500: 400 `segments must be a positive integer`.
+  - `segments` not a whole number from 1 to 1000: 400 `segments must be a positive integer`.
   - A segment from 0 to `segments − 1` that was never stored: 409 `segment <n> was never uploaded`.
 
 > spec: §memos.title
@@ -156,7 +160,8 @@ requires:
   - `GET /api/memos`; `PUT …/segments/:n`; `POST …/finish`; `GET`, `PUT` and `DELETE /api/memos/:id`; `POST /api/memos/:id/retry`.
 
 > spec: §memos.recorder
-- The :MemoRecorder: records the microphone in segments of 5 minutes, each a complete audio file, with no limit on the length.
+- The :MemoRecorder: records the microphone in segments of about 30 seconds, each a complete audio file, with no limit on the length.
+  - A segment ends at the first pause of 300 ms after 25 seconds, and at 35 seconds when there is none.
   - A recording's id is `<yyyymmdd>-<hhmmss>-<4 letters or digits>`, from the local start time.
   - The microphone runs with noise suppression and gain control on, and echo cancellation off, at 48 kbit/s.
   - Audio is stored in the browser's IndexedDB `fleet-memos` in 5-second chunks as it is recorded.
@@ -171,7 +176,7 @@ requires:
   - A failed upload or `finish` is retried after 5, 15, 30, 60, then every 120 seconds, and at once when the network or the app comes back.
 
   ***acceptance tests***
-  - A 12-minute recording uploads segments 0 and 1 while it is recorded; stopping uploads segment 2 and calls `finish` with `segments: 3` and `durationMs` 720000.
+  - A 95-second recording uploads segments 0, 1 and 2 while it is recorded; stopping uploads segment 3 and calls `finish` with `segments: 4` and `durationMs` 95000.
 
 > spec: §memos.recover
 - At start the :WebUi: retries every recording left in the browser.

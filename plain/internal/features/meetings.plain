@@ -1,0 +1,137 @@
+---
+description: "Meetings: a voice memo recording linked to one agent session that listens to the conversation as it is transcribed, researches it in the background and answers when the user asks; starting one with a new or an existing session, the transcript, ask and end prompts, the meeting bar on the session screen and the Meetings screen that replaces Voice memos."
+key: meet
+import:
+  - internal/fleet
+requires:
+  - internal/features/dictation
+  - internal/features/memos
+---
+
+***definitions***
+
+- :Meeting: is a :MemoRecording: linked to one :Session:, so that the :Session: follows the conversation as it is recorded and answers the :User: during it.
+  - Its `meta.json` adds `session` (`{ host, id }` of the linked :Session:, or `null`) and `sent` (how many segments, counted from 0, the :Session: has been given).
+
+- :MeetingBrief: is the first prompt a :Session: gets when it is linked to a :Meeting:; it tells the :Session: what the meeting prompts mean and how to behave in each.
+
+- :TranscriptPrompt: is a prompt that gives the linked :Session: transcript lines it has not had yet, and asks for nothing.
+  - First line: `[Fleet meeting <rec> · transcript <from>–<to>]`, `<from>` and `<to>` the local `%H:%M:%S` start of its first and end of its last segment.
+  - Then one line per segment with text: `[<%H:%M:%S start>] <transcript, whitespace collapsed>`.
+
+- :AskPrompt: is a prompt that gives the linked :Session: the transcript lines it has not had yet and asks it to answer the :User: now.
+
+- :EndPrompt: is a prompt that gives the linked :Session: the last transcript lines and asks it for the meeting's summary and action items.
+
+- :MeetingBar: is the bar of the session screen of the :WebUi: that shows the :Meeting: this browser is recording for that :Session:, above the message box.
+
+***functional specs***
+
+> spec: §meet.link-route
+- `PUT /api/memos/recordings/:rec/session` with `{ host, id }` links the :MemoRecording: `<rec>` to that :Session: and answers `{ rec, session, sent }`.
+  - It is served by the :WebServer: the browser talks to, like every memo route (§memos.availability).
+  - Linking adds the :MeetingBrief: to the :Session:'s prompt queue, followed by one :TranscriptPrompt: with every segment transcribed so far.
+  - `sent` is set to the number of segments that :TranscriptPrompt: carried.
+  - A :Meeting: is active until it is finished (§memos.finish-route); a :Session: is in at most one active :Meeting:, and in any number of finished ones.
+  - Linking a :Session: that is in another active :Meeting: answers 409 `this session is already in meeting <rec>`.
+  - Linking a :Meeting: that already has a :Session: replaces it; nothing more is queued for the old one.
+  - A :Session: without a session id answers 409 `this session has no session id yet`, as the queue routes do (§queue.session-id).
+  - A `<rec>` with no stored segment and no running recording is still linked; its transcript starts with its first segment.
+
+  ***acceptance tests***
+  - A recording with segments 0–5 transcribed is linked to `workstation/abc123`; that session's queue gets the :MeetingBrief: and one :TranscriptPrompt: of six lines, and the answer has `sent: 6`.
+
+> spec: §meet.brief
+- The :MeetingBrief: says, in English, that the :Session: is in a meeting through Fleet, recording `<rec>`, and that:
+  - A message starting `[Fleet meeting <rec> · transcript` brings the latest transcript, about every 30 seconds.
+  - The transcript is machine speech-to-text with mistakes: it reads it from context, and uses the right names and terms in its answers and summary.
+  - While it gets only transcript it listens: it researches what is discussed in the background (subagents or background tasks), never in its own turn, so it stays free to answer.
+  - While listening it writes no files and changes nothing, and replies with one short line (`listening`, or `looking into <topic>`).
+  - A message starting `[Fleet meeting <rec> · ask]` means the :User: asks it something: it answers the last question addressed to it, in the meeting's language, briefly.
+  - A message starting `[Fleet meeting <rec> · end]` asks for the summary and the action items, each item with its owner when one was named.
+
+> spec: §meet.transcript-push
+- When a segment of a :Meeting: is transcribed, the segments from `sent` up to the first one not yet transcribed go to its :Session: as one :TranscriptPrompt:.
+  - A segment whose transcript is empty adds no line; when no segment adds a line, no prompt is queued, but `sent` still moves past them.
+  - A later segment transcribed before an earlier one waits for it; a segment whose transcription failed (§memos.segment-route) holds the ones after it until a retry or the end.
+  - The prompt is added to the :Session:'s prompt queue, so it goes in only when the :Session: is idle (§queue.deliver).
+  - At most one :TranscriptPrompt: of a :Meeting: waits in the prompt queue; new lines are added to the waiting one, and its `<to>` moves on.
+
+  ***acceptance tests***
+  - The session is busy for 90 s while segments 10, 11 and 12 are transcribed; its queue holds one :TranscriptPrompt: with three lines, from the start of segment 10 to the end of segment 12, typed in once the session is idle.
+
+> spec: §meet.segment-time
+- `PUT /api/memos/recordings/:rec/segments/:n` takes an optional `?at=<ms>`: the segment's start as Unix milliseconds, saved in `meta.json` per segment.
+  - A segment without `at` starts where the previous segment ended, or at `firstSegmentAt` for segment 0.
+
+> spec: §meet.ask-route
+- `POST /api/memos/recordings/:rec/ask` with `{ segment, text? }` queues an :AskPrompt: for the :Meeting:'s :Session: and answers `{ queued: true }`.
+  - `segment` is the last segment the question was spoken in; the :AskPrompt: waits until every segment up to it is transcribed or has failed, at most 60 seconds.
+  - It carries every line not yet sent, as a :TranscriptPrompt: does, after the first line `[Fleet meeting <rec> · ask]`.
+  - A failed segment adds the line `[<%H:%M:%S start>] (not transcribed)`.
+  - `text`, when given and not empty, adds the last line `Question: <text>`.
+  - It replaces the waiting :TranscriptPrompt: of the :Meeting:, and goes first in the prompt queue.
+  - A `<rec>` without a linked :Session: answers 409 `this recording has no session`.
+
+  ***acceptance tests***
+  - At `14:10` the :User: says "Fleete, koliko smo bugova zatvorili prošli tjedan?" and taps `Ask`; segment 20 is cut early and the session gets `[Fleet meeting … · ask]` with the lines of segments 19 and 20, the question among them.
+
+> spec: §meet.end
+- Finishing a :Meeting: (§memos.finish-route) queues an :EndPrompt: with every line not yet sent, after the first line `[Fleet meeting <rec> · end]`.
+  - When the :Session:'s run after the :EndPrompt: ends, its last reply is written into the :Memo: under `## Summary`, followed by `## Transcript` and the transcript.
+  - A run that has not ended after 10 minutes, or a :Session: that is gone, leaves the :Memo: without a summary.
+  - Finishing again (§memos.refinish, §memos.retry-route) keeps the `## Summary` already written.
+
+  ***acceptance tests***
+  - A 40-minute meeting is stopped; the session answers the :EndPrompt: with three paragraphs and four action items, and the :Memo: file holds them under `## Summary`, above `## Transcript`.
+
+> spec: §meet.session-gone
+- A :Meeting: whose :Session: is gone keeps recording and transcribing as a :MemoRecording:.
+  - Its `session` stays, so the :Memo: still names it; nothing more is queued for it.
+  - The :MeetingBar: and the Meetings screen show `Session ended — recording continues` with `Add session`.
+
+> spec: §meet.new
+- `New meeting` on the Meetings screen opens the New session form with `Start meeting` in place of its start button and no prompt field.
+  - `Start meeting` starts recording at once and spawns the :Session: with the :MeetingBrief: as its first prompt.
+  - The recording is linked to the new :Session: once it has a session id; the transcript recorded until then goes to it in one :TranscriptPrompt:.
+  - A spawn that fails stops nothing: the recording goes on without a :Session:, and the error shows as the New session form shows it.
+
+  ***acceptance tests***
+  - `New meeting` on `workstation`, folder `fleet`, model `opus`: recording starts, the session gets its session id 20 seconds later and is linked; its first :TranscriptPrompt: carries segment 0.
+
+> spec: §meet.from-session
+- `Start meeting` in the actions of the session's Details panel and in the command palette starts recording in this browser and links it to that :Session:.
+  - While this browser records a :MemoRecording: already, it links that recording instead, and starts none (§meet.link-route sends what was said so far).
+  - It is offered for a :Session: of any :Harness: that has a session id and is in no active :Meeting:, while memos are active (§memos.availability).
+
+> spec: §meet.add-session
+- A recording that runs shows `Add session` on the Meetings screen while it has no :Session:, or its :Session: is gone.
+  - `Add session` offers the live sessions of the fleet, newest first, and `New session`.
+  - Picking one links it (§meet.link-route); `New session` opens the New session form as `New meeting` does, for this recording.
+
+> spec: §meet.bar
+- The session screen of a :Session: linked to the :Meeting: this browser records shows the :MeetingBar:: a red dot, the elapsed time, a text field, `Ask` and `End`.
+  - `Ask` cuts the current segment at once (§meet.recorder-cut) and calls the ask route with that segment and the field's text, then clears the field.
+  - Enter in the text field does what `Ask` does.
+  - `End` stops the recording, as stopping on the Meetings screen does.
+  - The bar is not shown on other devices, or for a :Meeting: another browser records.
+
+> spec: §meet.recorder-cut
+- `Ask` makes the :MemoRecorder: end the current segment early and start the next at once.
+  - A segment cut by `Ask` is uploaded at once, with its `at`.
+
+> spec: §meet.chat
+- The session chat shows a :TranscriptPrompt: as one collapsed line `Transcript <from>–<to>` that opens to its lines.
+  - The :MeetingBrief: shows as `Meeting started · <rec>`, collapsed.
+  - An :AskPrompt: shows as `Ask`, with its `Question:` text when it has one, and its transcript lines collapsed.
+  - An :EndPrompt: shows as `Meeting ended`, its lines collapsed.
+
+> spec: §meet.screen
+- The Voice memos screen is the Meetings screen, `#/meetings[/<id>]`; `#/memos[/<id>]` opens the same screen.
+  - Next to the record button it offers `New meeting`.
+  - A :Memo: of a :Meeting: shows the :Session:'s title in its row, and `Open session` on its page while the :Session: lives.
+
+> spec: §meet.live-transcript
+- The Meetings screen shows the recording this browser records with its transcript so far, one line per segment with its start time, newest at the bottom, refreshed as each segment is transcribed.
+  - `GET /api/memos/recordings/:rec` answers `{ rec, session, sent, segments: [{ n, at, text, error }] }` for it.
+  - A segment not yet transcribed shows `…`; a failed one shows its error and `Retry`.

@@ -37,7 +37,7 @@ exported_concepts:
   - `operator`, `Voice operator`, beta: needs `OPENAI_TEXT_TO_SPEECH_API_KEY` and `OPENAI_SPEECH_TO_TEXT_API_KEY` or `ELEVENLABS_API_KEY`.
   - `code`, `VS Code in Fleet`, beta: needs VS Code's `code` CLI on each host that serves it.
   - `dictation`, `Dictation`: needs `OPENAI_SPEECH_TO_TEXT_API_KEY` or `ELEVENLABS_API_KEY`.
-  - `memos`, `Voice memos`: needs the same speech-to-text key; optional `web.memos.dir`.
+  - `memos`, `Meetings`: needs the same speech-to-text key; optional `web.memos.dir`.
   - `brain`, `Brain`: needs `web.brain.root`, else `brain_root` from `~/.brainrc`.
   - `focus`, `Focus mode`: needs `web.focus.host` and the `web.focus.start` and `web.focus.stop` commands; optional `web.focus.status`.
   - `beads`, `Beads`: needs `bd` on this host.
@@ -178,6 +178,6 @@ exported_concepts:
   - Otherwise it shows `Restart it to apply.`.
 
 > spec: §feat.ui-active
-- The :WebUi: offers an :OptionalFeature:'s entry points only while its :FeaturesView: entry is `active`: the Inbox screen and shortcut, the Voice operator, VS Code links, Voice memos, the dictation microphone and every lane surface (Group by Lane, the lane picker, lane drop targets, Settings → Lanes).
+- The :WebUi: offers an :OptionalFeature:'s entry points only while its :FeaturesView: entry is `active`: the Inbox screen and shortcut, the Voice operator, VS Code links, Meetings, the dictation microphone and every lane surface (Group by Lane, the lane picker, lane drop targets, Settings → Lanes).
   - The dictation microphone also needs the server's transcription on.
   - A server that sends no `features` (an older one) leaves the Inbox, VS Code and lanes offered, and the others as that server's own flags say.
