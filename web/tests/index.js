@@ -38,4 +38,5 @@ import './code.test.mjs';
 import './agent-talk.test.mjs';
 import './arch-talk.test.mjs';
 import './features.test.mjs';
+import './feature-switches.test.mjs';
 import './theme.test.mjs';

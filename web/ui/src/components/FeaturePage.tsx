@@ -114,6 +114,18 @@ function FeatureCard({ feature: f, saved, busy, host, onFlip }: { feature: Featu
           </ul>
         </div>
       ) : null}
+      {f.whenOff?.length ? (
+        <div className="mt-2 text-xs text-dimmer" data-feature-off>
+          <span className="font-medium">When it is off:</span>
+          <ul className="mt-0.5 list-disc pl-4">
+            {f.whenOff.map((line) => (
+              <li key={line} className="break-words">
+                {line}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <p className="mt-2 text-[0.6875rem] text-dimmer">
         On <span className="font-medium text-muted-foreground">{host}</span>; it runs when it is switched on and has what it needs.
       </p>
@@ -208,5 +220,18 @@ function FeatureSettingsForm({ feature: f, onSaved }: { feature: Feature; onSave
         {error ? <span className="text-xs text-destructive">{error}</span> : done && !changed.length ? <span className="text-xs text-dimmer">Saved</span> : null}
       </div>
     </form>
+  )
+}
+
+/** A screen of a feature switched off on this server: what to do instead of an empty or failing screen. */
+export function FeatureOffNotice({ id, label, className }: { id: FeatureId; label: string; className?: string }) {
+  return (
+    <p className={cn('rounded-xl border border-status-waiting/40 p-3 text-sm text-muted-foreground', className)} data-feature-off-notice={id}>
+      {label} is switched off on this server (<span className="font-mono">web.features.{id}</span>). Turn it on in{' '}
+      <a href={`#/settings/${id}`} className="text-primary hover:underline">
+        Settings → {label}
+      </a>
+      .
+    </p>
   )
 }

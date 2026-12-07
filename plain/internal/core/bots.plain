@@ -205,7 +205,7 @@ requires:
   - No live session: it starts one (`trigger: resident`) with no first prompt, and connects it as `fleet spawn --slack` does, the prompt going in with the connection's intro.
   - One live session connected to the channel as a whole channel: nothing.
   - One live session not connected: it connects it again and records a run with `trigger: relink`, outcome `relinked` (or `failed`).
-  - More than one live session, a live one not yet registered, or no Slack bridge to ask: nothing.
+  - More than one live session, a live one not yet registered, or no Slack bridge to ask (`GET /api/slack` failing or answering `enabled: false`, as with the `slack` feature switched off): nothing.
   - After any start or relink, the next one waits 5 minutes.
   - The connection's task is `on.slack.task`, else `You are the resident <bot> bot of this channel: follow the instructions that come with this message.`; `proactive` mode wakes it on every message.
   - The session name is `sessionName`, else the :Bot:'s name; the Slack side belongs to the slack-connections module.

@@ -5,10 +5,12 @@ import { useLocation } from 'wouter'
 import { ArchAsk } from '@/components/arch/ArchAsk'
 import { ArchTalk } from '@/components/arch/ArchTalk'
 import { ArchViewer, type ArchSelection } from '@/components/arch/ArchViewer'
+import { FeatureOffNotice } from '@/components/FeaturePage'
 import { Button } from '@/components/ui/button'
 import { useArchTalk } from '@/hooks/useArchTalk'
 import { useFleet } from '@/hooks/useFleet'
 import { useNow } from '@/hooks/useNow'
+import { useSettings } from '@/hooks/useSettings'
 import { archHref, fleetArchitectures, parseArchLocation } from '@/lib/architectures'
 import { cn } from '@/lib/utils'
 
@@ -22,6 +24,7 @@ export function ArchitectureScreen() {
   const [location, navigate] = useLocation()
   const loc = parseArchLocation(location) ?? { host: null, id: null }
   const { fleet } = useFleet()
+  const settings = useSettings()
   const archs = useMemo(() => fleetArchitectures(fleet?.hosts).filter((a) => a.map), [fleet])
   const current = archs.find((a) => a.host === loc.host && a.id === loc.id) ?? (loc.host ? null : (archs[0] ?? null))
   const [selection, setSelection] = useState<ArchSelection | null>(null)
@@ -57,7 +60,11 @@ export function ArchitectureScreen() {
           <span className="max-sm:hidden">Configure</span>
         </Button>
       </header>
-      {current ? (
+      {settings.loaded && !settings.architectures ? (
+        <div className="grid flex-1 place-items-center p-6">
+          <FeatureOffNotice id="architectures" label="Architectures" className="max-w-md" />
+        </div>
+      ) : current ? (
         <MapWithTalk key={`${current.host}/${current.id}`} host={current.host} id={current.id} name={current.name} selection={selection} onSelect={onSelect} onOpenSession={(href) => navigate(href)} />
       ) : (
         <div className="grid flex-1 place-items-center p-6 text-center text-sm text-muted-foreground">

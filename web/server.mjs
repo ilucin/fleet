@@ -88,6 +88,10 @@ setPeerProxies(config.peerProxies);
 setPeerConnects(config.peerConnects);
 
 const cli = createFleetCli({ run, bin: config.fleetBin });
+// Optional features that gate background work here (lib/features.mjs; absent = on). Slack and
+// GitHub connections, the stacks sync and the inbox's PRs are also normalized off in the config.
+const githubOn = featureOn(config.features, 'github');
+const archOn = featureOn(config.features, 'architectures');
 // Host load (opt-in `resources.enabled`): sampled here, written where the CLI reads it. Off: a
 // state file a previous run left is removed, so nothing holds spawns on a stale verdict.
 const loadFile = path.join(fleetStateDir(process.env), 'load.json');
@@ -137,7 +141,8 @@ const grouper = config.grouping.enabled
       getFleet: () => fleetAccess.buildFleet(),
       peekFleet: () => fleetAccess.peekFleet(),
       // Cached (`fleet prs` refreshes on its own schedule): never a GitHub round-trip per pass.
-      getPrs: () => cli.prs({ refresh: false, timeoutMs: 20 * 1000 }),
+      // GitHub switched off: no PR list at all (no PR hints, the `pr` lane rules never match).
+      getPrs: githubOn ? () => cli.prs({ refresh: false, timeoutMs: 20 * 1000 }) : null,
       self: config.self,
       // web.features.lanes: false → no lane work in the pass, no lanes served (the stored ones kept).
       lanes: featureOn(config.features, 'lanes'),
@@ -161,7 +166,8 @@ const briefs = createBriefs({
   },
   ask: createClaudeAsk({ bin: claudeBin, run }),
   git: (cwd) => gitInfo(cwd, { run }),
-  prStates: createPrStates({ gh: (args, opts) => run(ghBin, args, opts) }),
+  // GitHub switched off: no PR states (no gh call when a brief is read).
+  prStates: githubOn ? createPrStates({ gh: (args, opts) => run(ghBin, args, opts) }) : null,
   titles: createTitleStore(),
   log,
 });
@@ -195,9 +201,11 @@ const inboxTokenSources = config.inbox.enabled
       slackToken: inboxSlackToken,
       tasks: config.inbox.tasks,
       keychain: (name) => createKeySource({ name, run })(),
-      gh: (args) => run(ghBin, args, { timeout: 10_000 }),
+      // GitHub switched off: the inbox reads no PRs, so a gh login is no source for it.
+      gh: githubOn ? (args) => run(ghBin, args, { timeout: 10_000 }) : null,
     })
   : null;
+if (inboxTokenSources && !githubOn) inboxTokenSources.github = false;
 if (config.inbox.enabled && !hasInboxToken(inboxTokenSources)) log(`[fleet-web] inbox off: no token (needs ${INBOX_TOKEN_HINT})`);
 const inbox = config.inbox.enabled && hasInboxToken(inboxTokenSources)
   ? createInbox({
@@ -619,7 +627,8 @@ const touched = createTouchedIndex();
 
 const differ = createDiffer({ run });
 const architectures = createArchitectures({ config, configFile: config.configFile ?? configPath(process.env), cli, log: (m) => console.log(m) });
-const archTalks = createArchTalks({
+// Switched off (web.features.architectures): no agents to talk with about a map (nor their reaper).
+const archTalks = !archOn ? null : createArchTalks({
   load: async ({ archId, kind, prs }) => architectures.canvas(archId, { kind, prs }),
   bins: {
     claude: claudeBin,
@@ -678,7 +687,8 @@ const handleApi = createApi({
   completer: createCompleter({ home: os.homedir(), run, brainRoot: config.brain?.root ?? null, brainExclude: config.brain?.exclude ?? [] }),
   differ,
   // The diff reviewer's entries: each checkout's repo + PR, the brief's PRs without a worktree.
-  reviewPrs: createReviewPrs({ gh: (args, opts) => run(ghBin, args, opts), differ, clones: () => cli.repos({ all: false }) }),
+  // GitHub switched off: the reviewer diffs checkouts only (no PR looked up with gh).
+  reviewPrs: githubOn ? createReviewPrs({ gh: (args, opts) => run(ghBin, args, opts), differ, clones: () => cli.repos({ all: false }) }) : null,
   // Diff reviewer side questions: a read-only `claude -p` fork of the session, kept in memory only.
   asks: createAsks({ bin: claudeBin }),
   // PR review notes (the reviewer on a PR without a session); posting one runs this host's gh.
@@ -717,6 +727,8 @@ const handleApi = createApi({
   reloadSpawnSettings,
   // Settings → VS Code in Fleet: it lacks its CLI on this host.
   codeCli: () => findCodeCli({ explicit: config.code.cli }),
+  // Settings → GitHub: it lacks gh on this host.
+  ghCli: () => path.isAbsolute(ghBin),
   slack,
   veranda,
   github,
@@ -844,6 +856,8 @@ servers[0].listen(config.port, addresses[0], () => {
     github.start();
     const from = config.github.spawn?.from ?? [];
     log(`[fleet-web] github connections on (notifications of this host's gh; review requests start sessions: ${config.github.spawn ? (from.length ? from.join(', ') : 'nobody') : 'off'})`);
+  } else if (!githubOn) {
+    log('[fleet-web] github off (web.features.github = false): no connections, PR list, PR states or PR reviews here');
   } else if (config.github.host) {
     log(`[fleet-web] github connections: served by ${config.github.host}`);
   }
@@ -896,6 +910,8 @@ servers[0].listen(config.port, addresses[0], () => {
       setInterval(() => usageAlerts.tick().catch((err) => log(`[usage] alerts: ${err?.message ?? err}`)), 5 * 60 * 1000).unref();
     }
     log(`[fleet-web] slack connections on (Socket Mode; ${TOKEN_NAMES.bot} + ${TOKEN_NAMES.app} from env or Keychain)`);
+  } else if (!featureOn(config.features, 'slack')) {
+    log('[fleet-web] slack off (web.features.slack = false): no connections, no owner DMs');
   } else if (config.slack.host) {
     log(`[fleet-web] slack connections: served by ${config.slack.host}`);
   }
@@ -920,7 +936,7 @@ servers[0].listen(config.port, addresses[0], () => {
   stacks.start();
   log(config.stacks.sync
     ? `[fleet-web] stacks: sync every ${config.stacks.syncMinutes}m while a session is in a stack (fleet stack sync)`
-    : '[fleet-web] stacks: background sync off (FLEET_WEB_STACKS=0)');
+    : `[fleet-web] stacks: background sync off (${featureOn(config.features, 'stacks') ? 'FLEET_WEB_STACKS=0' : 'web.features.stacks = false'})`);
   if (config.restore.onBoot && config.spawn === false) {
     log('[fleet-web] restore.onBoot: skipped, this host runs no agent sessions (spawn: false)');
   } else if (config.restore.onBoot) {
@@ -948,7 +964,7 @@ function shutdown(signal) {
   productive?.stop();
   stacks.stop();
   operator?.stop();
-  archTalks.closeAll();
+  archTalks?.closeAll();
   uploader.stop();
   handleApi.stop();
   relay?.close();

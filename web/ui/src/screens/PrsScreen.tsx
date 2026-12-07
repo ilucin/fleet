@@ -21,7 +21,9 @@ import { PrTaskChips } from '@/components/TaskChip'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
+import { FeatureOffNotice } from '@/components/FeaturePage'
 import { useNow } from '@/hooks/useNow'
+import { useSettings } from '@/hooks/useSettings'
 import { usePrs } from '@/hooks/usePrs'
 import { useSwipeBack } from '@/hooks/useSwipeBack'
 import { relTime } from '@/lib/format'
@@ -39,6 +41,7 @@ export function PrsScreen({ layout = 'screen' }: { layout?: 'screen' | 'pane' })
   const pane = layout === 'pane'
   const [location, navigate] = useLocation()
   const { host, data, error, loading, refresh, refreshing, reload, links } = usePrs()
+  const settings = useSettings()
   // `#/prs/<owner>/<repo>/<n>`: that PR's dialog is open (session PR chips link here).
   const sel = parsePrLocation(location)
   // A ⌘-click in another window's PR dialog: run its action here, once.
@@ -107,7 +110,9 @@ export function PrsScreen({ layout = 'screen' }: { layout?: 'screen' | 'pane' })
   )
 
   const fetched = data ? relTime(data.fetchedAt, now) : ''
-  const status = (
+  const status = settings.loaded && !settings.github ? (
+    <FeatureOffNotice id="github" label="GitHub" />
+  ) : (
     <p className={cn('text-xs', data?.stale || error ? 'text-status-waiting' : 'text-dimmer')}>
       {error && !data ? (
         <span className="inline-flex items-start gap-1">
@@ -180,7 +185,9 @@ export function PrsScreen({ layout = 'screen' }: { layout?: 'screen' | 'pane' })
         </header>
         <div className="shrink-0 px-4 pt-2">{status}</div>
         <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto px-4 pt-2 pb-4">
-          {showSkeleton
+          {settings.loaded && !settings.github
+            ? null
+            : showSkeleton
             ? [0, 1, 2, 3].map((i) => (
                 <div key={i} className="w-80 shrink-0">
                   {skeleton}

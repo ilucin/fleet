@@ -5,6 +5,7 @@ import type { PrColumnId, PrsResponse, PullRequest } from '@/api/types'
 import { useFleet } from '@/hooks/useFleet'
 import { usePoller } from '@/hooks/usePoller'
 import { PrsContext, type PrsState } from '@/hooks/usePrs'
+import { useSettings } from '@/hooks/useSettings'
 import { linkSessions, prRef } from '@/lib/prs'
 import { allSessions } from '@/lib/sessions'
 
@@ -14,12 +15,14 @@ const POLL_MS = 60_000
 /**
  * The PRs that need you, as one host's `gh` sees them (its login, its checkouts for
  * `local`), polled app-wide so session rows can show the PR they work on. The host: the one
- * this UI is served from (every host is the same you on GitHub).
+ * this UI is served from (every host is the same you on GitHub). With GitHub switched off on that
+ * server (the `github` feature) there is no host: nothing is read, every session has no PR.
  */
 export function PrsProvider({ children }: { children: ReactNode }) {
   const { fleet } = useFleet()
   const hosts = useMemo(() => (fleet?.hosts ?? []).filter((h) => h.ok).map((h) => h.name), [fleet])
-  const host = fleet?.self && hosts.includes(fleet.self) ? fleet.self : (hosts[0] ?? null)
+  const { github } = useSettings()
+  const host = !github ? null : fleet?.self && hosts.includes(fleet.self) ? fleet.self : (hosts[0] ?? null)
 
   // Last answer and failure per host (switching back paints at once; null error = ok).
   const [answers, setAnswers] = useState<Record<string, PrsResponse>>({})

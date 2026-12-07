@@ -103,13 +103,24 @@ requires:
   - Before the first build it answers a short page `No map of <id> built yet.` (`No diff …` for a diff).
   - A :Peer: proxies it unbuffered.
 
+> spec: §arch.feature
+- Architecture maps are the optional feature `architectures` (its switch `web.features.architectures`, absent meaning on); a :WebServer: whose switch is off builds no map and starts no agent about one.
+  - `GET /api/hosts/:host/architectures` still answers the settings, with `enabled: false` added, so its page in Settings shows them dimmed.
+  - Every other architecture route, and a `PUT` of the settings, answers 409 `architectures are switched off (web.features.architectures)` without running or proxying it, whichever :Host: it names; `GET …/build?ensure=1` starts nothing.
+  - Its :Host: entry in `GET /api/fleet` has no `architectures`.
+  - The `architectures` config and the built maps on disk are kept; switched on again, they are served as before.
+  - The :WebUi: of such a server offers no Architecture module or Architecture view (§feat.ui-active, §feat.ui-off-screens).
+
+  ***acceptance tests***
+  - With `web.features.architectures` `false`, `POST /api/hosts/laptop/architectures/app/build` answers 409 and runs no command; `GET /api/hosts/laptop/architectures` answers the configured list with `enabled: false`.
+
 > spec: §arch.availability
 - A :WebServer: without architecture maps answers 501 `architecture maps are not available on this server`; without conversations, 501 `talking about a map is not available on this server`.
   - An architecture id that cannot be decoded answers 400 `bad architecture id`.
 
 > spec: §arch.screen
 - The :WebUi:'s Architecture screen, `#/arch[/<host>/<id>]`, shows each :Architecture:'s map, built on its :Host:, in a frame of the view route.
-  - The module nav shows Architecture when any :Host: has an :Architecture:; Configure opens Settings → Architectures.
+  - The module nav shows Architecture when any :Host: has an :Architecture: and the `architectures` feature is active; Configure opens Settings → Architectures, that feature's page.
   - A status line shows building with the elapsed time, built (when, how long, boxes and relations), or failed with the error and Output; Rebuild builds again.
   - The build status is polled with `ensure=1`, every 2 seconds while building, else every 30 seconds.
 

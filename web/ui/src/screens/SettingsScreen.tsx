@@ -16,6 +16,7 @@ import {
   GaugeIcon,
   HourglassIcon,
   GitBranchIcon,
+  GitPullRequestIcon,
   InboxIcon,
   KeyboardIcon,
   BoxesIcon,
@@ -75,9 +76,6 @@ const SECTIONS: { id: SectionId; label: string; hint: string; icon: ReactNode }[
   { id: 'models', label: 'Models', hint: 'Default model and effort per harness', icon: <BotIcon /> },
   { id: 'start-dirs', label: 'Start directories', hint: 'Where new sessions can start', icon: <FolderOpenIcon /> },
   { id: 'repos', label: 'Git repos', hint: 'Repos fleet keeps in sync', icon: <GitBranchIcon /> },
-  { id: 'architectures', label: 'Architectures', hint: 'Architecture maps: repos and build commands', icon: <BoxesIcon /> },
-  { id: 'stacks', label: 'Session stacks', hint: 'The lead prompt and sibling reports', icon: <LayersIcon /> },
-  { id: 'slack', label: 'Slack', hint: 'Sessions started from a mention', icon: <MessageSquareIcon /> },
   { id: 'load', label: 'Host load', hint: 'Busy hosts, what uses them, when new sessions wait', icon: <GaugeIcon /> },
   { id: 'usage', label: 'Usage limits', hint: 'Subscriptions at their limit, the fallback agent', icon: <HourglassIcon /> },
   { id: 'status', label: 'Status', hint: 'Hosts and diagnostics', icon: <ActivityIcon /> },
@@ -94,6 +92,10 @@ const FEATURE_ICONS: Partial<Record<FeatureId, ReactNode>> = {
   focus: <FocusIcon />,
   beads: <ListTodoIcon />,
   lanes: <Columns3Icon />,
+  architectures: <BoxesIcon />,
+  stacks: <LayersIcon />,
+  slack: <MessageSquareIcon />,
+  github: <GitPullRequestIcon />,
 }
 
 /** One row of Settings' nav: a section, or an optional feature with its on/off mark. */
@@ -298,6 +300,30 @@ function FeatureBody({ id }: { id: FeatureId }) {
           </Section>
         </FeaturePage>
       )
+    case 'architectures':
+      return (
+        <FeaturePage id={id}>
+          <Section title="Architectures">
+            <ArchitecturesEditor />
+          </Section>
+        </FeaturePage>
+      )
+    case 'stacks':
+      return (
+        <FeaturePage id={id}>
+          <Section title="Session stacks">
+            <StackSettingsEditor />
+          </Section>
+        </FeaturePage>
+      )
+    case 'slack':
+      return (
+        <FeaturePage id={id}>
+          <Section title="Sessions from Slack">
+            <SlackSpawnEditor />
+          </Section>
+        </FeaturePage>
+      )
     default:
       return <FeaturePage id={id} />
   }
@@ -323,24 +349,6 @@ function SectionBody({ id }: { id: SectionId }) {
       return (
         <Section title="Git repos">
           <ReposEditor />
-        </Section>
-      )
-    case 'architectures':
-      return (
-        <Section title="Architectures">
-          <ArchitecturesEditor />
-        </Section>
-      )
-    case 'stacks':
-      return (
-        <Section title="Session stacks">
-          <StackSettingsEditor />
-        </Section>
-      )
-    case 'slack':
-      return (
-        <Section title="Sessions from Slack">
-          <SlackSpawnEditor />
         </Section>
       )
     case 'load':

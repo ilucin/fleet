@@ -23,7 +23,9 @@ import { usePrDiff, usePrNotes, useSessionPrNotes } from '@/hooks/usePrReview'
 import { useAsks, type AskBody } from '@/hooks/useAsks'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
+import { FeatureOffNotice } from '@/components/FeaturePage'
 import { Button } from '@/components/ui/button'
+import { useSettings } from '@/hooks/useSettings'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { useFleet } from '@/hooks/useFleet'
 import { usePrs } from '@/hooks/usePrs'
@@ -145,6 +147,9 @@ interface ReviewSource {
 export function ReviewScreen({ layout = 'screen' }: { layout?: Layout }) {
   const [location] = useLocation()
   const prLoc = parsePrReviewLocation(location)
+  const settings = useSettings()
+  // GitHub switched off on this server: no PR review (its notes are kept for when it is back on).
+  if (prLoc && settings.loaded && !settings.github) return <FeatureOffNotice id="github" label="GitHub" className="m-4 max-w-lg" />
   if (prLoc) return <PrReview key={`${prLoc.host}/${prLoc.owner}/${prLoc.repo}/${prLoc.number}`} host={prLoc.host} pr={prLoc} from={prLoc.from ?? null} layout={layout} />
   const loc = parseReviewLocation(location)
   if (!loc) return null

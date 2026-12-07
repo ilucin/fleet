@@ -184,6 +184,12 @@ requires:
   - No GitHub :Bridge: at all: 409 `no server runs GitHub connections (github.host)`; turned off here: 409 `GitHub connections are off on this server (FLEET_WEB_GITHUB)`.
   - A forwarded request at a :WebServer: that is not that :Bridge:: 409 `this server is not the GitHub bridge <bridge>`; a :Bridge: :Host: without a web URL: 409 `GitHub bridge "<bridge>" is not a peer with a web URL`.
 
+> spec: §ghc.feature
+- GitHub connections belong to the optional feature `github` (§prs.feature); a :WebServer: whose switch is off runs no GitHub :Bridge:, even when it is `github.host`.
+  - `GET /api/github` there answers `{ enabled: false, host, error: "GitHub is switched off (web.features.github)", links: [], ended: [] }` without asking any :Bridge:.
+  - `POST /api/github/link`, `…/unlink` and `…/keep` there answer 409 `GitHub is switched off (web.features.github)`.
+  - The links file and the `github` config are kept.
+
 > spec: §ghc.status
 - `GET /api/github` answers `{ enabled, host, login, since, lastPollAt, lastSweepAt, sweepError, error, spawn, links, ended }`.
   - With several :Bridge: items, every :Bridge:'s `links` and `ended` are merged (ended newest first), each marked with its `bridge`; `bridges` lists `{ host, enabled, error?, login }`.

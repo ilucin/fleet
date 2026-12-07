@@ -38,8 +38,8 @@ test('featuresView: absent = on; active = on and nothing missing; beta marked', 
   assert.equal(by.operator.beta, true);
   assert.equal(by.code.beta, true);
   assert.equal(by.brain.beta, false);
-  // Lanes: last in the registry, on by default, nothing it lacks on a server of its own.
-  assert.equal(FEATURE_IDS.at(-1), 'lanes');
+  // Lanes: after Beads, on by default, nothing it lacks on a server of its own.
+  assert.equal(FEATURE_IDS[FEATURE_IDS.indexOf('beads') + 1], 'lanes');
   assert.deepEqual([by.lanes.enabled, by.lanes.ready, by.lanes.active, by.lanes.beta], [true, true, true, false]);
   assert.deepEqual(featureSwitches({ lanes: false }), { lanes: false });
   assert.equal(featuresView({ lanes: false }).find((f) => f.id === 'lanes').active, false);

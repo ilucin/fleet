@@ -693,6 +693,8 @@ export interface Feature {
   missing: string[]
   /** What Settings can set for it (config keys) and what the config file has (older servers: absent). */
   settings?: FeatureSetting[]
+  /** What switching it off does, here and to other features (older servers: absent). */
+  whenOff?: string[]
 }
 
 /** One config key a feature can be set up with from its Settings page. */
@@ -707,7 +709,7 @@ export interface FeatureSetting {
   value: string | number | null
 }
 
-export type FeatureId = 'inbox' | 'operator' | 'code' | 'dictation' | 'memos' | 'brain' | 'focus' | 'beads' | 'lanes'
+export type FeatureId = 'inbox' | 'operator' | 'code' | 'dictation' | 'memos' | 'brain' | 'focus' | 'beads' | 'lanes' | 'architectures' | 'stacks' | 'slack' | 'github'
 
 /** GET /api/features. `restart`: the server can restart itself to apply a switch. */
 export interface FeaturesResponse {

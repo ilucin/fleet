@@ -3,7 +3,7 @@
 // Endpoint contracts: plain/internal/core/web-api.plain and each area's module (docs/architecture.md
 // maps areas to modules).
 import { createHash } from 'node:crypto';
-import { FEATURES, FEATURE_IDS, checkFeatureSettings, featureOn, featuresView, withSettings } from './features.mjs';
+import { FEATURES, FEATURE_IDS, FEATURE_OFF, checkFeatureSettings, featureOn, featuresView, withSettings } from './features.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -239,6 +239,7 @@ export const DEFAULT_QUICK_REPLIES = [
  *   operator    lib/operator.mjs instance (GET/POST /api/operator; absent → 501)
  *   files       lib/files.mjs instance (files/stat|raw|open|plain; absent → 501)
  *   completer   lib/complete.mjs instance (…/complete: composer autocomplete; absent → 501)
+ *   ghCli       () => boolean: this host has `gh` (Settings → GitHub says when it lacks it; absent: not checked)
  *   reviewPrs   lib/review-prs.mjs (…/diffs: each checkout's repo + PR, the brief's PRs without a worktree)
  *   differ      lib/diff.mjs#createDiffer (…/diff, …/diffs: the diff reviewer; absent → 501)
  *   touched     lib/touched.mjs index — the files a session worked on (…/diffs finds their checkouts)
@@ -317,6 +318,7 @@ export function createApi({
   asks = null,
   prNotes = null,
   reviewPrs = null,
+  ghCli = null,
   queue = null,
   notes = null,
   spawnDirs = null,
@@ -386,7 +388,7 @@ export function createApi({
   // …and its architecture maps (lib/architectures.mjs): ids, names and the repos they span, so the UI
   // finds the host that builds a PR's architecture diff.
   const archInfo = async () => {
-    if (!architectures) return {};
+    if (!architectures || !archOn) return {};
     const list = await architectures.summary();
     return list.length ? { architectures: list } : {};
   };
@@ -513,7 +515,7 @@ export function createApi({
       const result = await killer.kill(session);
       refreshFleet();
       // The StackBrief marks it closed; best effort (logged by lib/stacks.mjs), never fails the kill.
-      stacks?.sync('kill').catch(() => {});
+      if (stacksOn) stacks?.sync('kill').catch(() => {});
       return {
         status: 200,
         body: { ok: true, host: config.self, id: session.session_id, name: session.name ?? null, ...result },
@@ -795,6 +797,8 @@ export function createApi({
     const body = await readJsonBody(req);
     // `~/…`: this host's home — a caller on another host (a Slack mention's bridge) does not know it.
     if (typeof body?.dir === 'string' && /^~(\/|$)/.test(body.dir.trim())) body.dir = path.join(os.homedir(), body.dir.trim().slice(1));
+    // A session linked to Slack from the start: refused while Slack is switched off here.
+    if (body?.slack != null && !slackOn) throw new HttpError(FEATURE_OFF.slack, 409);
     const roots = spawnRoots(config); // hidden spawn dirs are allowed too
     const check = validateSpawnRequest(body, { spawnDirs: config.spawnDirs.map((d) => d.path) });
     if (!check.ok) throw new HttpError(check.error, 400);
@@ -859,6 +863,13 @@ export function createApi({
   // lane edits through it, whatever the grouping host does; the grouping host's own switch decides
   // whether the pass places lanes at all (lib/grouping.mjs).
   const lanesOn = featureOn(config.features, 'lanes');
+  // Architectures, Session stacks, Slack and GitHub (web.features.<id>): switched off on this
+  // server, their write routes answer 409 (FEATURE_OFF) whichever host they name, their background
+  // work does not run here (server.mjs) and their stored data and config are kept.
+  const archOn = featureOn(config.features, 'architectures');
+  const stacksOn = featureOn(config.features, 'stacks');
+  const slackOn = featureOn(config.features, 'slack');
+  const githubOn = featureOn(config.features, 'github');
   const gateLanes = (body) => (lanesOn || !body || typeof body !== 'object' || Array.isArray(body) ? body : { ...body, lanes: [], lanesEnabled: false });
 
   async function handleGroups(req, url, action) {
@@ -1016,6 +1027,8 @@ export function createApi({
   async function slackStatus(local) {
     const host = config.slack?.host ?? null;
     const off = (error) => ({ enabled: false, host, ...(error ? { error } : {}), links: [], ended: [] });
+    // Switched off here: no bridge is asked, whichever host runs one.
+    if (!slackOn) return { status: 200, body: off(FEATURE_OFF.slack) };
     const one = async (b) => {
       if (b === config.self && !slack) return off('Slack connections are off on this server (FLEET_WEB_SLACK)');
       if (b !== config.self && local) return off(null); // never chain
@@ -1047,6 +1060,7 @@ export function createApi({
    * by the bridge (`bridge`, default `slack.host`); the others proxy there once.
    */
   async function handleSlackSpawn(req, url) {
+    if (!slackOn) throw new HttpError(FEATURE_OFF.slack, 409);
     const body = await readJsonBody(req);
     const bridge = typeof body?.bridge === 'string' && body.bridge ? body.bridge : config.slack?.host ?? null;
     if (!bridge) return { status: 409, body: { error: 'no server runs Slack connections (slack.host)' } };
@@ -1234,6 +1248,11 @@ export function createApi({
   }
 
   async function handleGithub(req, url, action, id = null) {
+    // Switched off here: no bridge is asked (status: off, with no links), nothing is written.
+    if (!githubOn) {
+      if (action === 'status') return { status: 200, body: { enabled: false, host: config.github?.host ?? null, error: FEATURE_OFF.github, links: [], ended: [] } };
+      throw new HttpError(FEATURE_OFF.github, 409);
+    }
     return handleFollow(req, url, action, id, {
       label: 'GitHub',
       cfg: config.github,
@@ -1360,6 +1379,7 @@ export function createApi({
   async function handleSlack(req, url, action, id = null) {
     const local = url.searchParams.get('local') === '1';
     if (action === 'status') return slackStatus(local);
+    if (!slackOn) throw new HttpError(FEATURE_OFF.slack, 409);
     const body = await readJsonBody(req);
     const none = { status: 409, body: { error: 'no server runs Slack connections (slack.host)' } };
     if (action === 'unlink' || action === 'relink' || action === 'keep') {
@@ -1688,6 +1708,8 @@ export function createApi({
           : [],
       beads: !beads ? ['bd on this host'] : beads.enabled ? [] : ['web.beads.enabled (it is false)'],
       code: featureOn(config.features, 'code') && !config.code?.enabled ? ['web.code (it is off)'] : codeCli && !codeCli() ? ['VS Code (its `code` CLI) on this host'] : [],
+      slack: config.slack?.host ? [] : ['slack.host'],
+      github: ghCli && !ghCli() ? ['gh on this host (the GitHub CLI)'] : [],
     }, rawConfig());
   }
 
@@ -1852,7 +1874,7 @@ export function createApi({
           // The default colour palette (web.theme.palette; null: the UI's own, Suite).
           theme: { palette: config.theme?.palette ?? null },
           // `generate`: whether creating a stack calls the model (the CLI's `stacks.enabled`).
-          stacks: { enabled: Boolean(stacks), model: config.stacks?.model ?? DEFAULT_STACKS_MODEL, generate: config.stacks?.generate !== false },
+          stacks: { enabled: Boolean(stacks) && stacksOn, model: config.stacks?.model ?? DEFAULT_STACKS_MODEL, generate: config.stacks?.generate !== false },
           // What this machine lacks (no config): the UI's "Fleet isn't set up yet" screen and its prompt.
           setup: setup?.settings() ?? { problems: [], prompt: null, docs: null },
         },
@@ -2098,6 +2120,7 @@ export function createApi({
       const action = at[4] ?? null;
       const allowed = !action ? ['GET', 'POST'] : action === 'events' ? ['GET'] : ['POST'];
       if (!allowed.includes(req.method)) throw new HttpError('method not allowed', 405);
+      if (!archOn) throw new HttpError(FEATURE_OFF.architectures, 409);
       let archId;
       try {
         archId = decodeURIComponent(at[2]);
@@ -2113,6 +2136,8 @@ export function createApi({
       const action = ar[3] ?? null;
       const allowed = !action ? ['GET', 'PUT'] : action === 'build' ? ['GET', 'POST'] : ['GET'];
       if (!allowed.includes(req.method)) throw new HttpError('method not allowed', 405);
+      // Switched off: the settings can still be read (Settings shows them dimmed); nothing else.
+      if (!archOn && (action || req.method !== 'GET')) throw new HttpError(FEATURE_OFF.architectures, 409);
       const host = decodeURIComponent(ar[1]);
       let archId = null;
       try {
@@ -2219,6 +2244,8 @@ export function createApi({
       const method = { diff: 'GET', files: 'GET', ask: 'POST', list: 'GET', create: 'POST', handoff: 'POST', post: 'POST', remove: 'DELETE', update: 'PUT' }[op];
       if (req.method !== method || ((what === 'diff' || what === 'files' || what === 'ask') && note != null)) throw new HttpError('method not allowed', 405);
       if (note != null && op !== 'handoff' && !validNoteId(note)) throw new HttpError('invalid note id', 400);
+      // GitHub switched off: no PR is read from GitHub or reviewed here (its notes are kept).
+      if (!githubOn) throw new HttpError(FEATURE_OFF.github, 409);
       return forHost({
         req,
         url,
@@ -2233,6 +2260,8 @@ export function createApi({
     if (pr) {
       const action = pr[2] ?? null;
       if (req.method !== (action ? 'POST' : 'GET')) throw new HttpError('method not allowed', 405);
+      // GitHub switched off: the list is not read either (`fleet prs` would fetch from GitHub).
+      if (!githubOn) throw new HttpError(FEATURE_OFF.github, 409);
       const host = decodeURIComponent(pr[1]);
       const r = action
         ? await forHost({ req, url, host, timeoutMs: PR_CHECKOUT_PROXY_MS, local: () => localPrAction(req, action) })
@@ -2552,9 +2581,11 @@ export function createApi({
       const host = decodeURIComponent(rawHost);
       if (sub === '/settings') {
         if (!['GET', 'PUT'].includes(req.method)) throw new HttpError('method not allowed', 405);
+        if (!stacksOn && req.method === 'PUT') throw new HttpError(FEATURE_OFF.stacks, 409);
         return forHost({ req, url, host, local: () => localStackSettings(req) });
       }
       if (req.method !== (sub ? 'POST' : 'GET')) throw new HttpError('method not allowed', 405);
+      if (!stacksOn && sub) throw new HttpError(FEATURE_OFF.stacks, 409);
       const r = await forHost({ req, url, host, local: () => localStacks({ action: sub ? 'sync' : 'list', req }) });
       return r.status === 200 ? { ...r, body: withStacksEditor(r.body, host, editorViewer(config, req)) } : r;
     }
@@ -2565,6 +2596,7 @@ export function createApi({
       const spawn = sub === '/spawn';
       const allowed = sub ? ['POST'] : ['GET', 'PUT', 'DELETE'];
       if (!allowed.includes(req.method)) throw new HttpError('method not allowed', 405);
+      if (!stacksOn && req.method !== 'GET') throw new HttpError(FEATURE_OFF.stacks, 409);
       const id = decodeURIComponent(rawId);
       if (!STACK_ID_RE.test(id)) throw new HttpError(`invalid stack id: ${id}`, 400);
       const host = decodeURIComponent(rawHost);
@@ -2585,6 +2617,7 @@ export function createApi({
     const ssp = SESSION_STACK_SPAWN_ROUTE.exec(url.pathname);
     if (ssp) {
       if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
+      if (!stacksOn) throw new HttpError(FEATURE_OFF.stacks, 409);
       const host = decodeURIComponent(ssp[1]);
       const id = decodeURIComponent(ssp[2]);
       const local = ssp[3] === 'link' ? () => localStackLink({ req, sessionId: id }) : () => localStackSpawn({ req, sessionId: id });
@@ -2656,7 +2689,7 @@ export function createApi({
     try {
       if (!action) {
         if (req.method === 'PUT') return { status: 200, body: await architectures.put(await readJsonBody(req)) };
-        return { status: 200, body: await architectures.get() };
+        return { status: 200, body: archOn ? await architectures.get() : { ...(await architectures.get()), enabled: false } };
       }
       const q = url.searchParams;
       const opts = { kind: q.get('kind') ?? 'map', prs: q.getAll('pr'), rev: q.get('rev') || null };
@@ -2775,7 +2808,7 @@ export function createApi({
     DORMANT_SETTLE_MS.forEach((ms, i) => {
       const timer = setTimeout(() => {
         refreshFleet();
-        if (i === DORMANT_SETTLE_MS.length - 1) stacks?.sync('restore').catch(() => {});
+        if (i === DORMANT_SETTLE_MS.length - 1 && stacksOn) stacks?.sync('restore').catch(() => {});
       }, ms);
       timer.unref?.();
     });

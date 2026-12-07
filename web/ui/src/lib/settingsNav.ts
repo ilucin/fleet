@@ -5,19 +5,20 @@
 import type { Feature, FeatureId } from '@/api/types'
 
 /** Settings' own sections (not an optional feature), in nav order. */
-export const SECTION_IDS = ['general', 'models', 'start-dirs', 'repos', 'architectures', 'stacks', 'slack', 'load', 'usage', 'status'] as const
+export const SECTION_IDS = ['general', 'models', 'start-dirs', 'repos', 'load', 'usage', 'status'] as const
 export type SectionId = (typeof SECTION_IDS)[number]
 
 /** The registry's features, in its order: the fallback list for a server that sends none. */
-export const FEATURE_IDS: FeatureId[] = ['inbox', 'operator', 'code', 'dictation', 'memos', 'brain', 'focus', 'beads', 'lanes']
+export const FEATURE_IDS: FeatureId[] = ['inbox', 'operator', 'code', 'dictation', 'memos', 'brain', 'focus', 'beads', 'lanes', 'architectures', 'stacks', 'slack', 'github']
 
 /** What `#/settings/<param>` shows. `redirect`: an old route, replaced by `to`. */
 export type SettingsRoute = { kind: 'section'; id: SectionId } | { kind: 'feature'; id: FeatureId } | { kind: 'redirect'; to: string } | null
 
 /**
  * The route for `param` with the server's `features` (ids, in registry order). The old Features
- * page goes to the first feature; old `inbox` and `lanes` sections are those features' ids, so they
- * land on their pages. Unknown or absent → null (the list on a phone, General on a desktop).
+ * page goes to the first feature; the old `inbox`, `lanes`, `architectures`, `stacks` and `slack`
+ * sections are those features' ids, so they land on their pages. Unknown or absent → null (the
+ * list on a phone, General on a desktop).
  */
 export function settingsRoute(param: string | undefined, features: readonly string[]): SettingsRoute {
   if (!param) return null

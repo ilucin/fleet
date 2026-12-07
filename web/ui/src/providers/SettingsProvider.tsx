@@ -36,6 +36,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           code: featureActive(features, 'code', true),
           // Lanes came before their switch: an older server has them on.
           lanes: featureActive(features, 'lanes', true),
+          // So did Architectures, Session stacks, Slack and GitHub.
+          architectures: featureActive(features, 'architectures', true),
+          stacks: featureActive(features, 'stacks', true),
+          slack: featureActive(features, 'slack', true),
+          github: featureActive(features, 'github', true),
           focusHost: typeof data?.focus?.host === 'string' ? data.focus.host : null,
           setup: parseSetup(data?.setup),
           loaded: true,

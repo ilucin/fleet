@@ -116,6 +116,7 @@ exported_concepts:
 - Each `worktree` :ReviewEntry: on a branch carries the pull request on that branch, looked up with this :Host:'s `gh`.
   - `gh pr list --repo <owner/name> --head <branch> --state all --limit 5`: the newest open or draft one, else the newest.
   - A :Checkout: on the default branch, `main` or `master`, or without a GitHub `origin` carries `pr: null`.
+  - With the `github` feature switched off on this :Host:, nothing is looked up: no entry carries `pr` and the brief's PRs add no `pr` entries.
   - `body` is the description in markdown, cut at 20000 characters with `…`.
 
 > spec: §diff.brief-prs

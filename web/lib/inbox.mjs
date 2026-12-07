@@ -801,7 +801,8 @@ export function createInbox({
     if (passing) return passing;
     passing = (async () => {
       await Promise.all([
-        readSource('github', async () => prItems(await cli.prs({ refresh }))),
+        // The GitHub feature switched off (settings.github false): no pull requests, no GitHub call.
+        settings.github === false ? null : readSource('github', async () => prItems(await cli.prs({ refresh }))),
         readSource('productive', async () => taskItems(await cli.tasks({ refresh }), now())),
         readSource('sessions', async () => sessionItems(await getFleet())),
       ]);

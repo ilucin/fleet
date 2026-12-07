@@ -226,7 +226,7 @@ function NewSessionForm({
   // A remembered hidden pick keeps the hidden ones shown.
   const hiddenShown = !fixed && hostHidden.length > 0 && (showHidden || !!pickedHidden)
 
-  const { models: claudeModels, dictation: voiceEnabled } = useSettings()
+  const { models: claudeModels, dictation: voiceEnabled, slack: slackOn } = useSettings()
   // Every host's harnesses are asked for when the form opens; until this host's answer is in, the
   // Agent and Model rows show placeholders of the same height (the form never changes height).
   const hostNames = hosts.map((h) => h.name).join(' ')
@@ -475,7 +475,7 @@ function NewSessionForm({
   }
 
   // Shown until the bridge says it is off (`null` = not asked yet), so the row does not pop in.
-  const slackOffered = slack?.enabled !== false && !laterAt && !prefill?.embed
+  const slackOffered = slackOn && slack?.enabled !== false && !laterAt && !prefill?.embed
   const slackField = slackOffered ? (
     <Field label="Slack" hint={slackUrl.trim() ? 'starts connected: the prompt goes in with the connection' : 'optional'}>
       <Input

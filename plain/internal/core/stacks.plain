@@ -393,7 +393,18 @@ exported_concepts:
   - Once 30 s after start, then every `web.stacks.syncMinutes` (default 2, a number above 0) while a row of this :Host: is in a :Stack: or it knows a :Stack:.
   - After a kill, after a restore has settled, and on `POST …/stacks/sync`.
   - One sync runs at a time; one more is queued behind it.
-  - `$FLEET_WEB_STACKS` `0`, `false`, `off` or `no` turns the background sync off.
+  - `$FLEET_WEB_STACKS` `0`, `false`, `off` or `no` turns the background sync off, as does the `stacks` switch off (§stack.feature).
+
+> spec: §stack.feature
+- Session stacks in the web are the optional feature `stacks` (its switch `web.features.stacks`, absent meaning on); a :WebServer: whose switch is off runs no :MembershipSync:, neither on its schedule nor after a kill or a restore.
+  - Its stack writes answer 409 `session stacks are switched off (web.features.stacks)` without running or proxying them, whichever :Host: they name: `POST …/stacks/sync`, `PUT …/stacks/settings`, `PUT` and `DELETE …/stacks/:id`, `POST …/stacks/:id/{rename,remove,lead,add,spawn}` and `POST …/sessions/:id/stack/{spawn,link}`.
+  - Its stack reads still answer: `GET …/stacks`, `GET …/stacks/:id` and `GET …/stacks/settings`.
+  - `GET /api/settings` has `stacks.enabled: false`.
+  - The stack files, their members and the `stacks.*` settings are kept; `fleet stack` on the command line is not switched.
+  - The :WebUi: of such a server shows every :Session: on its own (§feat.ui-active).
+
+  ***acceptance tests***
+  - With `web.features.stacks` `false`, `POST /api/hosts/laptop/sessions/a1/stack/spawn` answers 409 and spawns nothing, and closing a session runs no `fleet stack sync`.
   - `GET /api/health` carries `stacks: { sync, syncMinutes, lastSync, known }`.
 
 > spec: §stack.fleet-stamp

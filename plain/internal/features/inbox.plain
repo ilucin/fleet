@@ -92,6 +92,7 @@ requires:
 
 > spec: §inbox.pr-items
 - Each `fleet prs --json` row becomes at most one :InboxItem: with id `pr:<url>`, source `github`, `at` its `updatedAt` and `meta` `{ repo, number, size, additions, deletions, checks, draft }`.
+  - With the `github` feature switched off on the inbox host, no `fleet prs` runs, there are no PR items and a GitHub login is no token source.
   - In `unseenMentions` with a mention: kind `mention`, section `waiting`, from the mention's author, ask `@mention: <excerpt>`, the mention's url and time.
   - In `waitingOnMe`: kind `review`, from its author, ask `Review · +<additions> −<deletions> in <n> file(s)`.
   - A `waitingOnMe` review that is not a draft, with at most 150 changed lines in at most 6 files, is section `quick`, effort `quick`; any other is `waiting`, effort `deep` for size `L` or `XL`, else `medium`.

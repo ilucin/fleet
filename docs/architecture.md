@@ -41,8 +41,8 @@ wins. The command reference for users is [cli.md](cli.md).
   (auto-naming, briefs, grouping, stack sync, the Slack/GitHub/Productive bridges, the inbox, host
   load) and serves the static UI. `server.mjs` only wires config → dependencies → API → HTTP server;
   `lib/api.mjs` handles `/api/*` with no UI knowledge, `lib/app.mjs` serves everything else.
-  Optional features (operator, memos and meetings, dictation, brain, beads, focus, VS Code, inbox) register in
-  `lib/features.mjs`.
+  Optional features (operator, memos and meetings, dictation, brain, beads, focus, VS Code, inbox,
+  lanes, architectures, session stacks, Slack, GitHub) register in `lib/features.mjs`.
 - **React UI** (`web/ui/`) — the PWA: React + Tailwind + shadcn/ui, built with Vite to
   `web/ui/dist`, which is all that gets served and installed. It talks only to the HTTP API. See
   [web/ui/README.md](../web/ui/README.md).

@@ -4,6 +4,8 @@ import { api, isAbortError } from '@/api/client'
 import type { FleetResponse } from '@/api/types'
 import { FleetContext, loadSnapshot, saveSnapshot, type FleetState } from '@/hooks/useFleet'
 import { usePoller } from '@/hooks/usePoller'
+import { useSettings } from '@/hooks/useSettings'
+import { gateFleet } from '@/lib/featureGate'
 import { setKnownHosts } from '@/lib/format'
 import { closedKey, withoutClosed } from '@/lib/sessions'
 
@@ -11,7 +13,11 @@ export const FLEET_POLL_MS = 5000
 /** How long a closed session stays hidden from polls that still list it. */
 const CLOSED_HIDE_MS = 20_000
 
-/** Polls /api/fleet every 5s (paused while the page is hidden) for the whole app. */
+/**
+ * Polls /api/fleet every 5s (paused while the page is hidden) for the whole app. What it serves is
+ * gated by this server's optional features (lib/featureGate.ts): with Session stacks or
+ * Architectures switched off, no session carries a stack and no host offers maps.
+ */
 export function FleetProvider({ children, pollMs = FLEET_POLL_MS }: { children: ReactNode; pollMs?: number }) {
   const [snap, setSnap] = useState(() => {
     const s = loadSnapshot()
@@ -58,9 +64,10 @@ export function FleetProvider({ children, pollMs = FLEET_POLL_MS }: { children: 
 
   const refresh = usePoller(poll, pollMs)
 
+  const { stacks, architectures } = useSettings()
   const value = useMemo<FleetState>(
-    () => ({ fleet: snap.fleet, fleetAt: snap.at, error, refreshing, refresh, applyFleet, dropSession }),
-    [snap, error, refreshing, refresh, applyFleet, dropSession],
+    () => ({ fleet: gateFleet(snap.fleet, { stacks, architectures }), fleetAt: snap.at, error, refreshing, refresh, applyFleet, dropSession }),
+    [snap, stacks, architectures, error, refreshing, refresh, applyFleet, dropSession],
   )
   return <FleetContext.Provider value={value}>{children}</FleetContext.Provider>
 }

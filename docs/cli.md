@@ -490,6 +490,8 @@ Features) switches them off; absent means on. On the grouping host that runs eve
 `lanes are switched off (web.features.lanes)`, and `grouping.lanes` and the stored lane
 assignments and pins left as they are, so switching lanes back on brings them back. A web server
 with the switch off shows no lane UI and serves no lanes, whatever the grouping host does.
+With `web.features.github` false on the grouping host, the pass is given no pull requests: no PR
+hints, so `pr` lane rules match no session.
 
 `--json` (stable contract):
 
@@ -979,7 +981,9 @@ sessions and the bridge's connections:
 - more than one live → nothing; `fleet hosts` reports it, and a person closes the extra.
 
 After a start or a reconnect the next one waits 5 minutes (the session may still be registering; a
-failing bridge is not asked every minute). No bridge to ask → nothing is decided. `fleet bots run`
+failing bridge is not asked every minute). No bridge to ask, or Slack off on this machine's web
+server (`GET /api/slack` says `enabled: false`, as with `web.features.slack` false) → nothing is
+decided. `fleet bots run`
 starts it now when none is live, and refuses when one is. To stop it, pause the bot
 (`fleet bots disable`) and close its session; disconnecting alone gets it connected again.
 

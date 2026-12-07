@@ -444,6 +444,17 @@ exported_concepts:
   - `spawn`: `slack.spawn` with `host` filled in, or `null`.
   - With several :Bridge: items, `links` and `ended` merge them all (ended newest first), `enabled` is true when any is, and `bridges` lists `{ host, enabled, error?, socket, bot, spawn }` per :Bridge:.
   - No :Bridge: (or one that failed): `{ enabled: false, host, error?, links: [], ended: [] }`.
+  - On a :WebServer: whose `slack` switch is off: `{ enabled: false, host, error: "Slack is switched off (web.features.slack)", links: [], ended: [] }`, without asking any :Bridge:.
+
+> spec: §slack.feature
+- Slack connections are the optional feature `slack` (its switch `web.features.slack`, absent meaning on); a :WebServer: whose switch is off runs no Slack :Bridge:, even when it is `slack.host` or a bridge of `slack.bridges`.
+  - No Socket Mode, no tick, no session started from a mention, and none of the owner's DMs: blocked sessions, host load alerts and usage alerts.
+  - Every Slack write and read route other than `GET /api/slack` answers 409 `Slack is switched off (web.features.slack)` without running or proxying it, and so does a web spawn with a `slack` field, whoever asks for it.
+  - The links file and the `slack` config are kept; switched on again, the bridge picks its links up.
+  - The :WebUi: of such a server offers no Slack (§feat.ui-active).
+
+  ***acceptance tests***
+  - With `web.features.slack` `false` on `slack.host`, `GET /api/slack` answers `enabled: false` with no links and `PUT /api/slack/spawn` answers 409 and writes nothing.
 
 > spec: §slack.cli-transport
 - `fleet slack`, `fleet github` and `fleet productive` call this machine's :WebServer: with `curl`, 40 s limit (a file 120 s).

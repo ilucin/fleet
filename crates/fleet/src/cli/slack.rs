@@ -700,7 +700,14 @@ pub fn link_spawned(tmux: &str, link: &SpawnLink, first: &str) -> Result<()> {
 /// The bridge's active links (`GET /api/slack`); `None` when it can't be asked.
 pub fn active_links() -> Option<Vec<Value>> {
     let (status, v) = request("GET", "/api/slack", None).ok()?;
-    if !status.starts_with('2') {
+    links_of(&status, &v)
+}
+
+/// The links of a `GET /api/slack` answer; `None` when it failed or says Slack is off here
+/// (`enabled: false`: no bridge runs, or the web's `slack` feature is switched off), so a resident
+/// bot neither starts a session nor tries to connect one again.
+fn links_of(status: &str, v: &Value) -> Option<Vec<Value>> {
+    if !status.starts_with('2') || v["enabled"] == Value::Bool(false) {
         return None;
     }
     Some(v["links"].as_array().cloned().unwrap_or_default())
@@ -718,6 +725,17 @@ pub fn relink_session(session_id: &str, link: &SpawnLink, first: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_of_an_answer_that_says_slack_is_off_is_none() {
+        let on = json!({ "enabled": true, "links": [{ "id": "sl-aaaaaa" }] });
+        assert_eq!(links_of("200", &on).map(|l| l.len()), Some(1));
+        // An older server without `enabled`: its links.
+        assert_eq!(links_of("200", &json!({ "links": [] })), Some(vec![]));
+        let off = json!({ "enabled": false, "links": [], "error": "Slack is switched off (web.features.slack)" });
+        assert_eq!(links_of("200", &off), None);
+        assert_eq!(links_of("502", &on), None);
+    }
 
     #[test]
     fn the_guard_denies_ask_user_question_only_in_a_linked_session() {

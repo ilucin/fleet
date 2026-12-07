@@ -34,6 +34,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { useFleet } from '@/hooks/useFleet'
 import { refreshGithub, useGithub } from '@/hooks/useGithub'
 import { useNow } from '@/hooks/useNow'
+import { useSettings } from '@/hooks/useSettings'
 import { refreshProductive, useProductive } from '@/hooks/useProductive'
 import { refreshSlack, SLACK_DURATIONS, slackLeft, useSlack } from '@/hooks/useSlack'
 import { useSwipeBack } from '@/hooks/useSwipeBack'
@@ -519,7 +520,10 @@ function SettingsCard({
     }
   }
 
-  const bridges: { kind: ConnectionKind; on: boolean; host: string | null; who: ReactNode; error: string | null }[] = [
+  // Slack or GitHub switched off on this server (Settings, Features group): not listed at all.
+  const { slack: slackOn, github: githubOn } = useSettings()
+  type BridgeRow = { kind: ConnectionKind; on: boolean; host: string | null; who: ReactNode; error: string | null }
+  const allBridges: BridgeRow[] = [
     {
       kind: 'slack',
       on: Boolean(slack?.enabled),
@@ -531,6 +535,7 @@ function SettingsCard({
     { kind: 'productive', on: Boolean(productive?.enabled), host: productive?.host ?? null, who: productive?.me?.name ?? null, error: productive?.error ?? null },
     ...(veranda?.configured ? [{ kind: 'veranda' as const, on: Boolean(veranda.enabled), host: veranda.host, who: veranda.url ?? null, error: veranda.error ?? null }] : []),
   ]
+  const bridges = allBridges.filter((b) => (b.kind !== 'slack' || slackOn) && (b.kind !== 'github' || githubOn))
   const keep = settings?.keep
 
   return (

@@ -15,6 +15,18 @@ describe('settingsRoute', () => {
     expect(settingsRoute('lanes', ids)).toEqual({ kind: 'feature', id: 'lanes' })
   })
 
+  it('lands the old Architectures, Session stacks and Slack sections on their feature pages', () => {
+    const all = [...ids, 'architectures', 'stacks', 'slack', 'github']
+    for (const id of ['architectures', 'stacks', 'slack', 'github']) expect(settingsRoute(id, all)).toEqual({ kind: 'feature', id })
+    expect(SECTION_IDS).not.toContain('architectures')
+    expect(SECTION_IDS).not.toContain('stacks')
+    expect(SECTION_IDS).not.toContain('slack')
+    // Usage limits and Host load stay plain sections.
+    expect(SECTION_IDS).toContain('usage')
+    expect(SECTION_IDS).toContain('load')
+    expect(FEATURE_IDS.slice(-4)).toEqual(['architectures', 'stacks', 'slack', 'github'])
+  })
+
   it('sends the old Features page to the first feature', () => {
     expect(settingsRoute('features', ids)).toEqual({ kind: 'redirect', to: '/settings/inbox' })
     expect(settingsRoute('features', [])).toEqual({ kind: 'redirect', to: '/settings' })

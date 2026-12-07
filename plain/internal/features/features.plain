@@ -1,5 +1,5 @@
 ---
-description: "The optional-features mechanism: the feature registry, the `web.features.<id>` switches, what each feature still lacks on a host, the features routes and the feature pages of Settings in the web UI."
+description: "The optional-features mechanism: the feature registry, the `web.features.<id>` switches, what each feature still lacks on a host, what switching one off does to others, the features routes and the feature pages of Settings in the web UI."
 key: feat
 import:
   - internal/fleet
@@ -21,12 +21,13 @@ exported_concepts:
   - `requires`: what it needs, as the :User: would set it up, as lines of text.
   - `beta`: `true` for an experimental one.
   - `settings`: the :FeatureSetting: items its page in Settings edits (none for some).
+  - `whenOff`: lines on what switching it off does, on this :Host: and to other features (none for some).
 
 - :FeatureSwitch: is the :Config: key `web.features.<id>` of one :Host:: `true` or `false` for one :OptionalFeature:, absent meaning on. The :WebServer: reads it when it starts.
 
 - :FeatureMissing: is the list of requirement lines an :OptionalFeature: still lacks on the :WebServer: that answers; empty when every requirement is met.
 
-- :FeaturesView: is the JSON of the :OptionalFeature: items as Settings shows them, in registry order: `[{ id, label, summary, requires, beta, enabled, ready, active, missing, settings }]`.
+- :FeaturesView: is the JSON of the :OptionalFeature: items as Settings shows them, in registry order: `[{ id, label, summary, requires, beta, enabled, ready, active, missing, settings, whenOff }]`.
   - `settings`: each :FeatureSetting: with `value`, what the :Config: file holds for its key, `null` when unset.
 
 ***functional specs***
@@ -42,6 +43,10 @@ exported_concepts:
   - `focus`, `Focus mode`: needs `web.focus.host` and the `web.focus.start` and `web.focus.stop` commands; optional `web.focus.status`.
   - `beads`, `Beads`: needs `bd` on this host.
   - `lanes`, `Lanes`: smart grouping on the grouping host, whose switch decides for the whole fleet (the grouping module's §group.lanes-feature).
+  - `architectures`, `Architectures`: the `architectures` config of this host (§arch.feature).
+  - `stacks`, `Session stacks`: the fleet CLI on this host, optional `stacks.enabled` and `stacks.model` (§stack.feature).
+  - `slack`, `Slack`: `slack.host` and, on that host, `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` (§slack.feature).
+  - `github`, `GitHub`: `gh` on this host, logged in; optional `github.host` for GitHub connections (§prs.feature).
 
 > spec: §feat.registry-settings
 - The :FeatureSetting: items of each :OptionalFeature: are these, in this order (kind, then placeholder where one is set).
@@ -50,14 +55,18 @@ exported_concepts:
   - `memos`: `web.memos.dir` (`path`, `~/.local/share/fleet/memos`).
   - `brain`: `web.brain.root` (`path`, `brain_root from ~/.brainrc`), `web.brain.name` (`text`, `Brain`).
   - `focus`: `web.focus.host` (`host`), `web.focus.start` (`command`, `shortcuts run 'Focus On'`), `web.focus.stop` (`command`, `shortcuts run 'Focus Off'`), `web.focus.status` (`command`, `optional`), `web.focus.minutes` (`number`, `60`).
-  - `operator`, `dictation`, `beads` and `lanes` have none.
+  - `slack`: `slack.host` (`host`); `github`: `github.host` (`host`).
+  - `operator`, `dictation`, `beads`, `lanes`, `architectures` and `stacks` have none; their own editors sit on their pages (§feat.ui-config).
+
+> spec: §feat.when-off
+- The `whenOff` lines of `architectures`, `stacks`, `slack` and `github` state, for the :User:, what switching each off hides and stops, the cross-feature effects of §feat.cross-effects included, and that its data and config are kept; the other features have none.
 
 > spec: §feat.switches
 - `web.features` is an object of :FeatureSwitch: values, one per :OptionalFeature: id.
   - Absent `web.features`, or an absent id, means on.
   - The old id `notes` is read as `brain`; when both `notes` and `brain` are set, `brain` wins.
   - A value that is not an object fails the :Config: with `config.web.features must be an object { <feature>: true | false }`.
-  - An unknown id fails it with `config.web.features.<key>: unknown feature (known: inbox, operator, code, dictation, memos, brain, focus, beads, lanes)`.
+  - An unknown id fails it with `config.web.features.<key>: unknown feature (known: inbox, operator, code, dictation, memos, brain, focus, beads, lanes, architectures, stacks, slack, github)`.
   - A value that is not a boolean fails it with `config.web.features.<key> must be true or false`.
 
 > spec: §feat.off-normalized
@@ -67,6 +76,8 @@ exported_concepts:
   - `code`: VS Code is not served; `operator`, `memos`, `beads`: the server builds none of them.
   - `dictation`: the :WebUi: offers no microphone; the server keeps its transcription route.
   - `lanes`: the server serves no lanes and takes no lane edits; on the grouping host the pass does no lane work. The lanes config and the stored lane assignments are kept.
+  - `architectures`: no map is built and no agent talks about one here; `stacks`: no background sync; `slack` and `github`: this server runs no bridge, though `slack.host` and `github.host` still read as set (§arch.feature, §stack.feature, §slack.feature, §prs.feature).
+  - Their routes on such a server answer 409 with `<what> are switched off (web.features.<id>)`: `architectures are switched off (web.features.architectures)`, `session stacks are switched off (web.features.stacks)`, `Slack is switched off (web.features.slack)`, `GitHub is switched off (web.features.github)`.
 
   ***acceptance tests***
   - A :Config: with `inbox.host` `laptop` on `laptop`, `web.notes.root` `/notes` and `web.features` `{ "inbox": false, "notes": false }`: the server reads the switches as `{ inbox: false, brain: false }`, runs no inbox, reads `inbox.host` as unset and has no brain folder.
@@ -81,7 +92,9 @@ exported_concepts:
   - `brain`: `web.brain.root` without a brain folder.
   - `focus`: `web.focus.host` without a focus host; when the focus host is this :Host: and `web.focus.start` or `web.focus.stop` is unset, `web.focus.start and web.focus.stop (the commands, on this host)`.
   - `beads`: `bd on this host` when the server runs no beads reader; `web.beads.enabled (it is false)` when its reader reads nothing.
-  - `lanes`: none.
+  - `lanes`, `architectures` and `stacks`: none.
+  - `slack`: `slack.host` when no Slack bridge host is set.
+  - `github`: `gh on this host (the GitHub CLI)` when the server finds no `gh`.
   - `code`: `web.code (it is off)` when its switch is on but `web.code` is `false` or `{ "enabled": false }`; else `` VS Code (its `code` CLI) on this host `` when the server finds no VS Code CLI (`web.code.cli`, Remote-SSH's, the app's, or `code` on `PATH`).
 
 > spec: §feat.state
@@ -165,9 +178,10 @@ exported_concepts:
 - The card lists what its :OptionalFeature: needs, as monospace lines.
   - Switched on and `enabled`: `Still needs:` with its `missing` lines, hidden when empty.
   - Otherwise: `Needs:` with its `requires` lines.
+  - Then, when it has `whenOff` lines, `When it is off:` with them.
 
 > spec: §feat.ui-config
-- Below the card comes the feature's configuration: its :FeatureSetting: fields (§feat.ui-setup), then its own editor where its module has one: the Inbox's settings (§inbox.settings-screen) and the lanes editor (§group.lanes-settings).
+- Below the card comes the feature's configuration: its :FeatureSetting: fields (§feat.ui-setup), then its own editor where its module has one: the Inbox's settings (§inbox.settings-screen), the lanes editor (§group.lanes-settings), the architectures editor (§arch.settings-ui), the stack prompts (§stack.settings-field) and Slack's sessions from a mention (§slack.ui-settings).
   - While the switch is off, as the :User: last left it in this visit or else as the server runs it, the configuration stays in place, dimmed and inert, under the line `<label> is off. Switch it on to change its settings.`.
 
 > spec: §feat.ui-setup
@@ -189,6 +203,24 @@ exported_concepts:
 
 > spec: §feat.ui-active
 - The :WebUi: offers an :OptionalFeature:'s entry points only while its :FeaturesView: entry is `active`: the Inbox screen and shortcut, the Voice operator, VS Code links, Meetings, the dictation microphone and every lane surface (Group by Lane, the lane picker, lane drop targets).
+  - Architectures: the Architecture module and the diff reviewer's Architecture view; the :WebUi: drops every :Host:'s `architectures` from the fleet it shows.
+  - Session stacks: stack columns and groups on the Board and in the List (lane columns included), the Lead mark and stack chip on rows, the stack bar and section of a session, the Stack sheet, sibling sessions and the palette's stack actions; the :WebUi: drops the `stack` of every :Session: and every :Host:'s `stacks` from the fleet it shows, so each session shows on its own.
+  - Slack: the Slack connections of Connections, the session details and New session, the Slack chip and the `Slack` kind filter, and Slack's row in the Connections settings card.
+  - GitHub: the Pull requests module, its palette action and shortcut, the PR chip of session rows and cards, PR links of tasks, a brief PR's review button, PR review, GitHub connections in Connections and the `GitHub` kind filter; the :WebUi: reads no pull requests at all.
   - Settings keeps every feature's page, active or not (§feat.ui-nav).
   - The dictation microphone also needs the server's transcription on.
-  - A server that sends no `features` (an older one) leaves the Inbox, VS Code and lanes offered, and the others as that server's own flags say.
+  - A server that sends no `features` (an older one) leaves the Inbox, VS Code, lanes, Architectures, Session stacks, Slack and GitHub offered, and the others as that server's own flags say.
+
+> spec: §feat.ui-off-screens
+- A screen of a feature that is not active, opened by its route, says so instead of its content: `<label> is switched off on this server (web.features.<id>). Turn it on in Settings → <label>.`, linking to the feature's page.
+  - The Pull requests screen and a PR review (`#/review/pr/…`) for `github`; the Architecture screen for `architectures`.
+
+> spec: §feat.cross-effects
+- Switching one of these features off changes others, on the server whose switch is off.
+  - `github` off on the grouping host: the grouping pass is given no pull requests, so no :Session: carries a PR hint, `pr` lane rules never match and the classify prompt has no PR lines (§group.github-off).
+  - `github` off: the Inbox reads no pull requests and a GitHub login is no token source for it; briefs carry no PR states; the diff reviewer diffs checkouts only, with no PR looked up.
+  - `slack` off on the bridge host: the owner gets no Slack DMs about blocked sessions, host load or usage limits, and resident bots (`on.slack`) are left alone (§bots.resident); the Inbox's own Slack source, with its own token, is not part of `slack` and keeps reading.
+  - `stacks` off: the Board and the List show the members of a stack as single sessions, in lane columns too.
+
+  ***acceptance tests***
+  - With `web.features.github` `false` on the grouping host and a lane with the rule `{ "pr": "any" }`, a :Session: whose worktree is a pull request's is not put in that lane by the rule, and no `fleet prs` runs for the pass.

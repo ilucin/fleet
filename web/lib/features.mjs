@@ -9,9 +9,10 @@
 /**
  * The registry, in the order Settings lists it. `requires` is what the feature needs, as the user
  * would set it up (shown while it is missing); `beta`: still experimental; `settings`: the config
- * keys its Settings page edits (kind: host | text | path | command | number).
+ * keys its Settings page edits (kind: host | text | path | command | number); `whenOff`: what
+ * switching it off does, here and to other features (its page says so).
  * @typedef {{ key: string, label: string, kind: 'host' | 'text' | 'path' | 'command' | 'number', placeholder?: string, hint?: string }} FeatureSetting
- * @type {{ id: string, label: string, summary: string, requires: string[], beta?: boolean, settings?: FeatureSetting[] }[]}
+ * @type {{ id: string, label: string, summary: string, requires: string[], beta?: boolean, settings?: FeatureSetting[], whenOff?: string[] }[]}
  */
 export const FEATURES = [
   {
@@ -88,9 +89,66 @@ export const FEATURES = [
     summary: 'Every session sorted into one of your lanes (My work, Reviewing…): Group by Lane on the Board and List, a lane picker in the session header, and the lanes editor in Settings.',
     requires: ['smart grouping (web.grouping.enabled on the grouping host): its switch decides whether the grouping pass places lanes for the whole fleet'],
   },
+  {
+    id: 'architectures',
+    label: 'Architectures',
+    summary: "Architecture maps of your repos, built on this host by your own commands: the Architecture screen, a map's PR diff and an agent to talk with about it.",
+    requires: ['architectures in this host\'s config: the repos a map spans and the commands that build it (below)'],
+    whenOff: [
+      'The Architecture screen and the diff reviewer\'s Architecture view are gone; no map is built and no agent is started to talk about one.',
+      'Its routes answer 409 (the settings can still be read); the architectures config and the built maps are kept.',
+    ],
+  },
+  {
+    id: 'stacks',
+    label: 'Session stacks',
+    summary: 'Sibling sessions that share one brief: stack columns on the Board and List, the stack bar and sheet, sibling sessions, and the background sync that keeps every member told.',
+    requires: ['the fleet CLI on this host (fleet stack); optional stacks.enabled / stacks.model for the generated lead prompt'],
+    whenOff: [
+      'Board and List show every session on its own: no stack columns or stack groups, lane columns included.',
+      'No stack bar, Stack sheet, sibling sessions or "Add to a stack" actions; the background sync, and the sibling reports it sends, stop.',
+      'Its write routes answer 409; the stacks and their settings are kept (fleet stack on the command line still works).',
+    ],
+  },
+  {
+    id: 'slack',
+    label: 'Slack',
+    summary: 'A session follows a Slack thread: replies are typed in, a mention can start a session, and the owner hears about blocked sessions, host load and usage limits.',
+    requires: ['slack.host: the machine that runs the bridge', 'on that machine, SLACK_BOT_TOKEN and SLACK_APP_TOKEN (env or Keychain)'],
+    settings: [{ key: 'slack.host', label: 'Bridge host', kind: 'host', hint: 'The machine whose server runs the Slack bridge (best the always-on one); the others proxy to it.' }],
+    whenOff: [
+      'Connections, the session details and New session offer no Slack; session rows show no Slack chip.',
+      'This server runs no bridge: no Socket Mode, no session started from a mention, and no DMs to the owner about blocked sessions, host load or usage limits.',
+      'Resident bots (on.slack) are left alone; its routes and sessions started linked to Slack answer 409; the links and the slack config are kept.',
+    ],
+  },
+  {
+    id: 'github',
+    label: 'GitHub',
+    summary: "Pull requests that need you (the Pull requests screen and the PR on a session's row), reviewing a PR without a session, and GitHub connections: a session follows a pull request.",
+    requires: ['gh on this host, logged in (gh auth login)', 'optional: github.host, the machine whose gh account follows pull requests (GitHub connections)'],
+    settings: [{ key: 'github.host', label: 'Connections host', kind: 'host', hint: 'The machine whose server follows pull requests as its gh account; the others proxy to it.' }],
+    whenOff: [
+      'No Pull requests screen, PR on session rows, PR review or GitHub connections; the diff reviewer diffs checkouts only.',
+      'Nothing is read from GitHub here: no PR list, no PR states in briefs, no connections bridge, and the Inbox reads no pull requests.',
+      'Lanes get no PR hints, so `pr` lane rules never match, and smart grouping reads no PR list.',
+      'Its routes answer 409; the PR cache, review notes, connections and the github config are kept.',
+    ],
+  },
 ];
 
 export const FEATURE_IDS = FEATURES.map((f) => f.id);
+
+/**
+ * Why a route of a switched-off feature refuses (409), per feature id. The feature's stored data
+ * and config stay as they are, for when it is switched on again.
+ */
+export const FEATURE_OFF = Object.freeze({
+  architectures: 'architectures are switched off (web.features.architectures)',
+  stacks: 'session stacks are switched off (web.features.stacks)',
+  slack: 'Slack is switched off (web.features.slack)',
+  github: 'GitHub is switched off (web.features.github)',
+});
 
 /** Old feature ids still read from the config: `notes` is now `brain`. */
 const FEATURE_ALIASES = { notes: 'brain' };
@@ -120,14 +178,14 @@ export const featureOn = (switches, id) => switches?.[id] !== false;
 /**
  * The registry as Settings shows it. `missing` = { [id]: string[] }, the requirements this host
  * still lacks (empty or absent: met); `raw`: the config file as written, for the settings' values.
- * → [{ id, label, summary, requires, beta, enabled, ready, active, missing, settings: [{ …, value }] }]
+ * → [{ id, label, summary, requires, beta, enabled, ready, active, missing, settings: [{ …, value }], whenOff }]
  */
 export function featuresView(switches, missing = {}, raw = {}) {
   return FEATURES.map((f) => {
     const lacks = missing[f.id] ?? [];
     const enabled = featureOn(switches, f.id);
     const settings = (f.settings ?? []).map((st) => ({ ...st, value: settingValue(raw, st.key) }));
-    return { id: f.id, label: f.label, summary: f.summary, requires: f.requires, beta: f.beta === true, enabled, ready: lacks.length === 0, active: enabled && lacks.length === 0, missing: lacks, settings };
+    return { id: f.id, label: f.label, summary: f.summary, requires: f.requires, beta: f.beta === true, enabled, ready: lacks.length === 0, active: enabled && lacks.length === 0, missing: lacks, settings, whenOff: f.whenOff ?? [] };
   });
 }
 

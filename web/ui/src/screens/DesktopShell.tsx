@@ -376,6 +376,7 @@ export function DesktopShell() {
         navigate(memosOpen ? '/' : '/meetings')
         return true
       case 'prs':
+        if (!settings.github && !prsOpen) return false
         navigate(prsOpen ? '/' : '/prs')
         return true
       case 'tasks':
@@ -624,13 +625,17 @@ export function DesktopShell() {
               },
             ]
           : []),
-        {
-          id: 'prs',
-          label: 'Pull requests…',
-          icon: <GitPullRequestIcon />,
-          keywords: ['pull requests', 'prs', 'github', 'review', 'code review', 'drafts'],
-          run: () => navigate('/prs'),
-        },
+        ...(settings.github
+          ? [
+              {
+                id: 'prs',
+                label: 'Pull requests…',
+                icon: <GitPullRequestIcon />,
+                keywords: ['pull requests', 'prs', 'github', 'review', 'code review', 'drafts'],
+                run: () => navigate('/prs'),
+              },
+            ]
+          : []),
         {
           id: 'tasks',
           label: 'Tasks…',

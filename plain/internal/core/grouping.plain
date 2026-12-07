@@ -141,6 +141,10 @@ requires:
   - `label` is one line, cut to 48 characters, else the id; `description` one line cut to 300 characters, else none.
   - The default lane is the first with `default: true`, else the first lane.
 
+> spec: §group.github-off
+- With the `github` switch (`web.features.github`) off on the :GroupingHost:, the :GroupingPass: is given no pull requests: no `fleet prs` runs for it, no :Session: carries a :PrHint:, the classify prompt has no PR lines and a `pr` lane rule matches no :Session:.
+  - Lanes and topics are placed as usual otherwise; a stored :LaneAssignment: keeps its `pr`, and a :Session: is not placed again because its pull request is gone.
+
 > spec: §group.lanes-feature
 - Lanes are the optional feature `lanes` (its switch `web.features.lanes`, absent meaning on); the switch of the :GroupingHost: decides whether the :GroupingPass: places lanes for the whole fleet.
   - Switched off there, the :GroupingHost: runs every pass and reads the stored groups with `--no-lanes` and reads no pull requests for :PrHint: items.

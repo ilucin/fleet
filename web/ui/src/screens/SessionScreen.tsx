@@ -612,7 +612,7 @@ export function SessionScreen({
     host,
     id,
     session,
-    brief: { host, brief, fileLinks, onReviewRoot: session?.cwd && !embedded ? (root: string) => navigate(reviewHref(host, id, root)) : undefined, onCodeRoot: !embedded && settings.code ? (root: string) => navigate(codeHref(host, id, root)) : undefined, onReviewPr: !embedded ? (pr) => navigate(prReviewHref(host, pr, { host, id })) : undefined },
+    brief: { host, brief, fileLinks, onReviewRoot: session?.cwd && !embedded ? (root: string) => navigate(reviewHref(host, id, root)) : undefined, onCodeRoot: !embedded && settings.code ? (root: string) => navigate(codeHref(host, id, root)) : undefined, onReviewPr: !embedded && settings.github ? (pr) => navigate(prReviewHref(host, pr, { host, id })) : undefined },
     onNewFromHere: session ? newFromHere : undefined,
     onMeeting: canMeet && !embedded && settings.memos ? () => void startMeetingFor({ host, id }, shownTitle) : undefined,
     onReview: session?.cwd && !embedded ? () => navigate(reviewHref(host, id)) : undefined,

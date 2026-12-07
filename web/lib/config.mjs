@@ -4,7 +4,8 @@
 // Shape (v1) — see config.example.json and plain/internal/core/config.plain:
 //   { version, self, defaultHost, hosts: { name: { ssh, web, editorSsh } },
 //     web: { port, bind, dir, ui, editor, editorSsh, quickReplies, models: [ { id, label } ],
-//            features: { inbox, operator, code, dictation, memos, brain, focus, beads, lanes },  (switches; absent = on)
+//            features: { inbox, operator, code, dictation, memos, brain, focus, beads, lanes,
+//                        architectures, stacks, slack, github },  (switches; absent = on)
 //            autoName: { enabled, intervalMinutes },
 //            grouping: { enabled, intervalMinutes }, uploads: { dir, maxMB, retentionDays },
 //            memos: { dir, audioDir, model, vocabulary },
@@ -834,6 +835,8 @@ export function normalizeConfig(
   // `tasks` as the CLI reads it (its Productive token): one of the inbox's token sources.
   inbox.tasks = isObject(raw.tasks) ? { token: typeof raw.tasks.token === 'string' ? raw.tasks.token : null, keychain: typeof raw.tasks.keychain === 'string' ? raw.tasks.keychain : null } : null;
   inbox.enabled = inbox.host != null && inbox.host === self.trim();
+  // web.features.github: false → the inbox reads no pull requests (no `fleet prs`, no GitHub).
+  inbox.github = featureOn(features, 'github');
   if (env.FLEET_WEB_INBOX != null && env.FLEET_WEB_INBOX !== '' && /^(0|false|off|no)$/i.test(env.FLEET_WEB_INBOX)) inbox.enabled = false;
   if (!featureOn(features, 'inbox')) {
     inbox.enabled = false;
@@ -869,6 +872,8 @@ export function normalizeConfig(
   const slack = { host: sl.host == null ? null : sl.host.trim(), owner: owners[0] ?? null, owners, bridges, spawn: slackSpawn(sl.spawn) };
   slack.enabled = slack.host != null && slack.host === self.trim();
   if (env.FLEET_WEB_SLACK != null && env.FLEET_WEB_SLACK !== '' && /^(0|false|off|no)$/i.test(env.FLEET_WEB_SLACK)) slack.enabled = false;
+  // web.features.slack: false → no bridge here (the links file and `slack` are kept).
+  if (!featureOn(features, 'slack')) slack.enabled = false;
 
   // veranda: Veranda links (lib/veranda.mjs) — opt-in: without the section nothing runs or shows.
   const veranda = verandaConfig(raw.veranda, { self, env, home });
@@ -898,6 +903,8 @@ export function normalizeConfig(
   };
   github.enabled = github.host != null && github.host === self.trim();
   if (env.FLEET_WEB_GITHUB != null && env.FLEET_WEB_GITHUB !== '' && /^(0|false|off|no)$/i.test(env.FLEET_WEB_GITHUB)) github.enabled = false;
+  // web.features.github: false → no bridge here (the links file and `github` are kept).
+  if (!featureOn(features, 'github')) github.enabled = false;
 
   // productive: Productive links (lib/productive.mjs). One host runs the bridge (`productive.host`),
   // polling the inbox of the Productive account whose API token it holds (`keychain`: a Keychain
@@ -1075,6 +1082,8 @@ export function normalizeConfig(
   // The CLI validates its own keys; here a bad value only falls back to the default.
   const st = isObject(raw.stacks) ? raw.stacks : {};
   const stacksModel = typeof st.model === 'string' && MODEL_ID_RE.test(st.model) ? st.model : DEFAULT_STACKS_MODEL;
+  // web.features.stacks: false → no background sync (the stacks themselves are the CLI's, kept).
+  if (!featureOn(features, 'stacks')) stacksSync = false;
   const stacks = { sync: stacksSync, syncMinutes, generate: st.enabled !== false, model: stacksModel };
 
   // web.operator: the voice operator — a Claude session that watches the fleet (lib/operator.mjs).

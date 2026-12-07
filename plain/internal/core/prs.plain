@@ -241,6 +241,16 @@ exported_concepts:
   - `--json` prints `{ applied, worktrees: [{ path, repoPath, branch, pr: { number, state, url, headOid } | null, action: "remove" | "keep", reason, deleteBranch, error? }] }`, removals first, then by path.
   - Text: one line per worktree, then `<n> to remove — run `fleet pr cleanup-worktrees --apply` to remove them` or `Nothing to remove.`; with no worktrees, `No worktrees under <dir>.`.
 
+> spec: §prs.feature
+- Pull requests, PR review and GitHub connections in the web are the optional feature `github` (its switch `web.features.github`, absent meaning on); a :WebServer: whose switch is off reads nothing from GitHub.
+  - Every `…/prs` route, its actions and the PR review routes (`…/prs/:owner/:repo/:n/…`) answer 409 `GitHub is switched off (web.features.github)` without running or proxying them, whichever :Host: they name.
+  - It runs no GitHub connections bridge (§ghc.feature), looks up no PR states for briefs and no PRs for the diff reviewer, and, on the grouping host, gives the grouping pass no pull requests (§group.github-off).
+  - The PR cache, dismissed and seen marks, review notes and the `prs` and `github` config are kept; `fleet prs` and `fleet pr` on the command line are not switched.
+  - The :WebUi: of such a server reads no pull requests and offers none of their surfaces (§feat.ui-active).
+
+  ***acceptance tests***
+  - With `web.features.github` `false`, `GET /api/hosts/laptop/prs` answers 409 and runs no `fleet prs`.
+
 > spec: §prs.web-list
 - `GET /api/hosts/:host/prs[?refresh=1]` answers that :Host:'s `fleet --local prs --json [--refresh]` plus `host`, forwarding a :Peer:'s request with 130 s to answer.
   - Each pull request with a `local.worktree` gets `local.editorUrl`, the editor link the answering server builds as for a session.

@@ -363,6 +363,7 @@ exported_concepts:
   - A read waits up to 3 s for missing states; the rest come with a later read.
   - A state past its time is answered at once and read again behind it.
   - One read looks up at most 40 PRs, with at most 6 `gh` calls at a time.
+  - With the `github` feature switched off on that :Host:, none is looked up: `prState` and `prBranch` are `null`.
 
 > spec: §brief.routes
 - `GET` and `PUT /api/hosts/:host/sessions/:id/brief`, and `POST /api/hosts/:host/sessions/:id/brief/regenerate`, act on that :Host:'s :Brief:, proxied to a :Peer:.
