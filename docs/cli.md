@@ -176,7 +176,7 @@ for how long and what it may help with — the web UI's **Connect** (session Det
 | `fleet slack thread <sl-xxxxxx> <ts> [--limit] [--cursor] [--json]` | one thread of the connected conversation (a thread connection: only its own thread): its first message, then the latest replies, oldest first; `older: … --cursor` pages back to earlier replies |
 | `fleet slack read <sl-xxxxxx> <link \| #channel \| channel-id \| <#C…\|name>> [--limit] [--cursor] [--json]` | read another conversation the app is in: a message link its thread; a channel (a link, `#name` or `name`, an id `C…`/`G…`, or a mention `<#C…\|name>`) a page of it. A name is found among the conversations the app is in. A private channel (or DM) comes headed by its members and by who in the connected conversation is not one; its content goes into the connected conversation only when everyone there may see it. Nothing is read where the app is not a member, from another DM, or when the app cannot tell who is in it (it needs `channels:read` and `groups:read`) |
 | `fleet slack file <sl-xxxxxx> <file-id> [-o <path>] [--json]` | download a file shared in the connected conversation (in a thread connection: in its thread), up to 20 MB, to `<path>` (a file or a directory; default a temp dir) and print where. The app needs the `files:read` scope |
-| `fleet slack guard` | a Claude Code `PreToolUse` hook (matcher `AskUserQuestion`; reads the hook JSON on stdin): while the session is connected, it denies the prompt — Slack cannot show it — and tells the session to ask in the thread. Fails open (no web server or bridge: the call goes through). Install it in `~/.claude/settings.json`: `"PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "fleet slack guard", "timeout": 10 }] }]`. With a `veranda` section in the config it also covers [Veranda connections](#veranda-connections) |
+| `fleet slack guard` | a Claude Code `PreToolUse` hook (matcher `AskUserQuestion`; reads the hook JSON on stdin): while the session is connected, it denies the prompt — Slack cannot show it — and tells the session to ask in the thread. Fails open (no web server or bridge: the call goes through). Install it in `~/.claude/settings.json`: `"PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "fleet slack guard", "timeout": 10 }] }]`. With a `veranda` section in the config it also covers [Veranda connections](#veranda-connections), with a `productiveChat` section [Productive chat connections](#productive-chat-connections) |
 
 How it works ([spec](../plain/internal/core/slack-connections.plain)): one host's web server runs the bridge
 (`slack.host`) — a Slack App in Socket Mode, whose tokens only it holds. Every bridge's app needs these
@@ -349,6 +349,38 @@ only when the comment's author is in `productive.spawn.from` (Productive person 
 The token: a Keychain item (`productive.keychain`, its service name, default
 `PRODUCTIVE_AUTH_TOKEN`) or a file (`productive.tokenFile`, mode 0600). `productive.spawn` applies
 within a few seconds; the rest needs a restart of the web server.
+
+### Productive chat connections
+
+A session is a Productive chat agent: an agent Productive runs on an external runtime, with Fleet as
+that runtime. Productive queues the agent's wakes (a direct message to it, a mention, anything in a
+conversation it has posted in; only from the people Productive lets start it); the bridge pulls
+them and types them into a session, one per chat (a DM, a channel or a thread), and the session
+answers with `fleet productive-chat reply`, which posts as the agent.
+
+| Command | What |
+|---|---|
+| `fleet productive-chat [list] [--json]` | the bridge (its agent, polling or failing, who may start sessions) and the active connections |
+| `fleet productive-chat reply <text \| -> [--file <path>] [--link <cl-xxxxxx>] [--session <target>] [--json]` | post a message in the connected chat (default: this session's connection) as the agent. Plain text; `@[Person:<id>:<Name>]` mentions someone. `-` or no text: read stdin |
+| `fleet productive-chat disconnect <cl-xxxxxx>` | end a connection now; a later message in that chat starts a new one |
+
+How it works ([spec](../plain/internal/core/productive-chat-connections.plain)): one host's web
+server (`productiveChat.host`) long-polls Productive (`GET /api/v2/agent_runtime/events`, outbound
+only: no webhook, no public URL), keeps what came in its state file and acks it. A message in a chat
+no session follows starts a session there (named `chat-<chat id>`), with the conversation so far and
+the message as its first prompt; later messages wait until it is idle and go in together. While it
+works, the chat shows the agent as thinking. An idle session sleeps after its keep and the next
+message wakes it; one waiting on its owner in the terminal for a while says so in the chat, once.
+`fleet slack guard` also denies AskUserQuestion in a session connected to a chat.
+
+Config (`fleet config set productiveChat '{"host":"<host>","spawn":{"dir":"~/work","model":"opus","keep":"1d"}}'`):
+`url` the Productive API (default `https://api.productive.io`); the agent's runtime token (`prt_…`,
+made in Productive by the agent's manager) in a Keychain item (`productiveChat.keychain`, its
+service name, default `PRODUCTIVE_AGENT_RUNTIME_TOKEN`) or a file (`productiveChat.tokenFile`,
+mode 0600); `spawn` unset starts sessions with the defaults, `false` starts none,
+`spawn.from` (person ids, or `"anyone"`) narrows who may start one below what Productive allows.
+One host per agent: two bridges with one token would split its events. `productiveChat.spawn`
+applies within a few seconds; the rest needs a restart of the web server.
 
 ### Briefs
 
