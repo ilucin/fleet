@@ -198,6 +198,6 @@ exported_concepts:
   - An empty transcript shows `No speech was recognized.`
 
 > spec: §memos.entry-points
-- Voice memos are reached from the module menu (`Voice memos`), `Mod+Shift+M`, and, on a phone's session list, a red record button.
+- Meetings (voice memos) are reached from the module menu (`Meetings`), `Mod+Shift+M`, and, on a phone's session list, a red record button.
   - The record button starts recording and opens `#/memos`; while recording it is a red pill with the elapsed time that opens `#/memos`.
   - They are offered as §feat.ui-active says.
