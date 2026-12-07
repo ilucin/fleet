@@ -25,6 +25,8 @@ import type {
   FocusStatus,
   ForgetResponse,
   GroupsResponse,
+  LaneConfig,
+  LanesSettings,
   HarnessDefaults,
   HarnessesResponse,
   Health,
@@ -618,6 +620,10 @@ export const api = {
   runGroups: (o: Opts = {}) => request<GroupsResponse>('/api/groups/run', { ...o, method: 'POST', body: {} }),
   /** Rename a group / move a session (409: the id or label was refused). */
   editGroups: (edit: GroupEdit, o: Opts = {}) => request<GroupsResponse>('/api/groups/edit', { ...o, method: 'POST', body: edit }),
+  /** Settings → Lanes: `grouping.lanes` on the grouping host. */
+  lanes: (o: Opts = {}) => request<LanesSettings>('/api/groups/lanes', o),
+  /** `null` = back to the default lanes, `[]` = lanes off. Saving runs a grouping pass. */
+  setLanes: (lanes: LaneConfig[] | null, o: Opts = {}) => request<LanesSettings>('/api/groups/lanes', { ...o, method: 'PUT', body: { lanes } }),
   /** Slack connections: the bridge's state, from the `slack.host` server (proxied). */
   slack: (o: Opts = {}) => request<SlackStatus>('/api/slack', o),
   /** Link a session to a Slack thread / channel / DM for `minutes`. */

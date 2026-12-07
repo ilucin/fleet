@@ -1105,6 +1105,48 @@ export interface SessionLane {
   members: LaneMember[]
 }
 
+/** One rule of a lane (`grouping.lanes[].rules[]`): every field it sets must match; a lane matches when any rule does. */
+export interface LaneRule {
+  /** The session works on a pull request by the user (`mine`), someone else (`others`) or anyone (`any`). */
+  pr?: 'mine' | 'others' | 'any' | string
+  /** Text the first prompt contains. */
+  prompt?: string
+  /** Text the cwd contains. */
+  cwd?: string
+  /** Text the session's name or title contains. */
+  name?: string
+  /** The session's host, exactly. */
+  host?: string
+}
+
+/** A lane as configured (`grouping.lanes[]`), without its members. */
+export interface LaneConfig {
+  id: string
+  label: string
+  description?: string | null
+  default?: boolean
+  rules?: LaneRule[]
+}
+
+/** GET/PUT /api/groups/lanes: `grouping.lanes` on the grouping host (Settings → Lanes). */
+export interface LanesSettings {
+  /** The grouping host, whose config holds the lanes. */
+  host: string
+  /** False: `grouping.lanes` is absent and the default lanes apply. */
+  configured: boolean
+  /** The lanes as the grouping pass reads them; [] = lanes off. */
+  lanes: LaneConfig[]
+  defaults: LaneConfig[]
+  /** Parts of the stored value the CLI leaves out. */
+  warnings: string[]
+}
+
+/** A 400 from PUT /api/groups/lanes: every problem, `path` like `lanes[1].rules[0].pr`. */
+export interface LanesError {
+  error: string
+  errors?: { path: string; message: string }[]
+}
+
 /** A `## Resources` bullet of a session brief. `url` or `path` is set; `kind: null` = a hand-written line. */
 export type BriefResourceKind = 'Origin' | 'PR' | 'Issue' | 'Artifact' | 'Spec' | 'File' | 'Git' | 'Branch' | 'Worktree' | 'Link'
 

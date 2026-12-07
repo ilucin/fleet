@@ -6,6 +6,7 @@ import {
   BotIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  Columns3Icon,
   FolderOpenIcon,
   GaugeIcon,
   HourglassIcon,
@@ -27,6 +28,7 @@ import { useLocation, useRoute } from 'wouter'
 import { api } from '@/api/client'
 import type { InboxSettings, InboxUsage, InboxUsageSpan, InboxUsageTotals } from '@/api/types'
 import { FeaturesEditor } from '@/components/FeaturesEditor'
+import { LanesEditor } from '@/components/LanesEditor'
 import { ModelsEditor } from '@/components/ModelsEditor'
 import { ReposEditor } from '@/components/ReposEditor'
 import { ArchitecturesEditor } from '@/components/ArchitecturesEditor'
@@ -56,7 +58,7 @@ import { cn } from '@/lib/utils'
 const segItem =
   'h-9 flex-1 gap-1.5 rounded-md px-3 text-[0.8125rem] text-muted-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-sm dark:data-[state=on]:bg-accent'
 
-type SectionId = 'general' | 'features' | 'models' | 'start-dirs' | 'repos' | 'architectures' | 'stacks' | 'inbox' | 'slack' | 'load' | 'usage' | 'status'
+type SectionId = 'general' | 'features' | 'models' | 'start-dirs' | 'repos' | 'architectures' | 'stacks' | 'lanes' | 'inbox' | 'slack' | 'load' | 'usage' | 'status'
 
 /** Settings' sub-pages, in nav order: `#/settings/<id>`. */
 const SECTIONS: { id: SectionId; label: string; hint: string; icon: ReactNode }[] = [
@@ -67,6 +69,7 @@ const SECTIONS: { id: SectionId; label: string; hint: string; icon: ReactNode }[
   { id: 'repos', label: 'Git repos', hint: 'Repos fleet keeps in sync', icon: <GitBranchIcon /> },
   { id: 'architectures', label: 'Architectures', hint: 'Architecture maps: repos and build commands', icon: <BoxesIcon /> },
   { id: 'stacks', label: 'Session stacks', hint: 'The lead prompt and sibling reports', icon: <LayersIcon /> },
+  { id: 'lanes', label: 'Lanes', hint: 'The kinds of work every session is sorted into', icon: <Columns3Icon /> },
   { id: 'inbox', label: 'Inbox', hint: 'Scan schedule, model, rules and usage', icon: <InboxIcon /> },
   { id: 'slack', label: 'Slack', hint: 'Sessions started from a mention', icon: <MessageSquareIcon /> },
   { id: 'load', label: 'Host load', hint: 'Busy hosts, what uses them, when new sessions wait', icon: <GaugeIcon /> },
@@ -212,6 +215,12 @@ function SectionBody({ id }: { id: SectionId }) {
       return (
         <Section title="Session stacks">
           <StackSettingsEditor />
+        </Section>
+      )
+    case 'lanes':
+      return (
+        <Section title="Lanes">
+          <LanesEditor />
         </Section>
       )
     case 'inbox':

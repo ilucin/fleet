@@ -207,6 +207,14 @@ export function createGrouper({
     return job;
   }
 
+  /**
+   * A pass that starts after now: after a running one when there is one (it may have read the
+   * config before a change), else at once. Settings → Lanes runs it after a write.
+   */
+  function rerun(reason = 'changes') {
+    return inFlight ? inFlight.then(() => runOnce(reason)) : runOnce(reason);
+  }
+
   /** Run early when live sessions exist that no group has seen (cheap: no CLI call, no discovery). */
   async function checkChanges() {
     if (inFlight || !report) return false;
@@ -266,6 +274,7 @@ export function createGrouper({
       clearTimer(checker);
     },
     runOnce,
+    rerun,
     edit,
     checkChanges,
     response,

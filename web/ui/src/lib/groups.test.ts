@@ -393,6 +393,22 @@ describe('laneColumns', () => {
     expect(withUnsorted.at(-1)).toMatchObject({ id: UNGROUPED_ID, label: 'Unsorted', ungrouped: true })
     expect(keysOf(withUnsorted.at(-1)!.sessions)).toEqual(['laptop/z'])
   })
+  test('lanes stay in config order whatever their activity or size; empty lanes keep their place', () => {
+    const lanes = [lane('quiet', []), lane('mine', [['laptop', 'a']]), lane('busy', [['laptop', 'w'], ['laptop', 'x'], ['laptop', 'y']])]
+    const sessions = [
+      s({ session_id: 'w', status: 'waiting', updated_at: 99 }),
+      s({ session_id: 'x', status: 'busy', updated_at: 98 }),
+      s({ session_id: 'y', updated_at: 97 }),
+      s({ session_id: 'a', updated_at: 1 }),
+    ]
+    const order = (cols: { id: string }[]) => cols.map((c) => c.id)
+    expect(order(laneColumns(sessions, lanes))).toEqual(['lane:quiet', 'lane:mine', 'lane:busy'])
+    // Activity changes do not move a lane.
+    const later = sessions.map((x) => (x.session_id === 'a' ? { ...x, status: 'waiting' as const, updated_at: 200 } : x))
+    expect(order(laneColumns(later, lanes))).toEqual(['lane:quiet', 'lane:mine', 'lane:busy'])
+    // The grouped list leaves empty lanes out; the rest keep their relative order.
+    expect(order(laneColumns(later, lanes).filter((c) => c.sessions.length))).toEqual(['lane:mine', 'lane:busy'])
+  })
   test('waiting first, then most recent', () => {
     const lanes = [lane('mine', [['laptop', 'old'], ['laptop', 'new'], ['laptop', 'wait']])]
     const cols = laneColumns(

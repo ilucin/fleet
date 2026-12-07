@@ -20,6 +20,7 @@ import {
 } from './peers.mjs';
 import { createSnapshot } from './snapshot.mjs';
 import { DISABLED_GROUPS } from './grouping.mjs';
+import { DEFAULT_LANES, checkLanes, readLanes } from './lanes.mjs';
 import { checkInboxSettings, hasInboxToken, INBOX_TOKEN_HINT } from './inbox.mjs';
 import { DEFAULT_CONNECTION_KEEP, DEFAULT_MODELS, noSpawnMessage, normalizeConfig, slackSpawn, spawnRoots } from './config.mjs';
 import { parseKeep } from './keep.mjs';
@@ -1391,6 +1392,45 @@ export function createApi({
     throw new HttpError(target.error ?? 'smart grouping is not enabled on this fleet (web.grouping.enabled)', 501);
   }
 
+  /**
+   * Settings → Lanes: `grouping.lanes` in the grouping host's config. GET answers
+   * `{ host, configured, lanes, defaults, warnings }` (`configured: false`: the key is absent, the
+   * default lanes apply); PUT `{ lanes }` (a list, `[]` = off, `null` = the defaults) checks it as
+   * the CLI reads it (400 `{ error, errors: [{ path, message }] }`), writes it with
+   * `fleet config set` and runs a pass, which places every session not pinned again.
+   */
+  function lanesView() {
+    const raw = rawConfig();
+    const { configured, lanes, warnings } = readLanes(raw?.grouping?.lanes);
+    return { host: config.self, configured, lanes, defaults: DEFAULT_LANES, warnings };
+  }
+
+  async function handleLanes(req, url) {
+    const put = req.method === 'PUT';
+    const target = await groupsTarget(url);
+    if (target.kind === 'peer') {
+      const body = put ? JSON.stringify(await readJsonBody(req)) : undefined;
+      const r = await proxyToPeer(target.url, { method: req.method, pathname: '/api/groups/lanes', ...(put ? { body } : {}), timeoutMs: peerProxyTimeoutMs });
+      if (r.status === 404) throw new HttpError(`${target.name} has no lanes settings — update fleet there`, 502);
+      return { status: r.status, body: r.body };
+    }
+    if (target.kind !== 'self') throw new HttpError(target.error ?? 'smart grouping is not enabled on this fleet (web.grouping.enabled)', 501);
+    if (put) {
+      const body = await readJsonBody(req);
+      if (!body || typeof body !== 'object' || !('lanes' in body)) throw new HttpError('body must be { lanes }', 400);
+      const checked = checkLanes(body.lanes);
+      if (checked.errors) throw Object.assign(new HttpError(checked.errors[0].message, 400), { body: { errors: checked.errors } });
+      if (typeof cli?.configSet !== 'function') throw new HttpError('config writes are not available on this server', 501);
+      try {
+        await cli.configSet({ key: 'grouping.lanes', value: checked.value, configFile: config.configFile ?? null });
+      } catch (err) {
+        throw new HttpError(`could not save the lanes: ${err?.message ?? err}`, err?.timedOut ? 504 : 502);
+      }
+      grouper.rerun('changes').then(() => refreshFleet()).catch(() => {});
+    }
+    return { status: 200, body: lanesView() };
+  }
+
   // --- spec map ---------------------------------------------------------------
   const specMapCache = new Map(); // source fingerprint → built map (without host / id / layer)
 
@@ -1955,6 +1995,11 @@ export function createApi({
     if (url.pathname === '/api/groups/edit') {
       if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
       return handleGroupEdit(req, url);
+    }
+
+    if (url.pathname === '/api/groups/lanes') {
+      if (req.method !== 'GET' && req.method !== 'PUT') throw new HttpError('method not allowed', 405);
+      return handleLanes(req, url);
     }
 
     if (url.pathname === '/api/groups/run') {

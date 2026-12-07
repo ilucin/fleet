@@ -480,7 +480,9 @@ descriptions; else the default lane (`fallback`, placed again once the model is 
 moves lanes on its own only when its fingerprint changes or a pull request shows up for it; a
 change of `grouping.lanes` places every session that isn't pinned again. `pr` rules need the web
 server that runs grouping: it adds each session's pull request (from its cached `fleet prs`) to
-the input. A bad lane or rule is skipped with a `warning:` on stderr.
+the input. A bad lane or rule is skipped with a `warning:` on stderr. The web UI edits
+`grouping.lanes` of the grouping host in Settings → Lanes (`GET`/`PUT /api/groups/lanes`); a
+lane keeps its id when renamed, so its pins stay, and pins on a removed lane are dropped.
 
 `--json` (stable contract):
 

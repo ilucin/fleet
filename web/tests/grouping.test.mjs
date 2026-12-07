@@ -9,6 +9,7 @@ import { createFleet } from '../lib/fleet.mjs';
 import { createFleetCli } from '../lib/fleet-cli.mjs';
 import { normalizeConfig } from '../lib/config.mjs';
 import { createGrouper, liveKeys, memberKeys, withPrHints } from '../lib/grouping.mjs';
+import { DEFAULT_LANES, checkLanes, readLanes } from '../lib/lanes.mjs';
 import { run } from '../lib/run.mjs';
 
 const HOME = '/home/tester';
@@ -161,7 +162,7 @@ function listen(server) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
 }
 
-async function startPair(t, { workstationGrouping = {} } = {}) {
+async function startPair(t, { workstationGrouping = {}, laptopFile = {} } = {}) {
   const hosts = {
     laptop: [{ session_id: 'a1', name: 'board', status: 'idle', backend: 'tmux' }],
     workstation: [{ session_id: 'b1', name: 'review', status: 'idle', backend: 'tmux' }],
@@ -175,6 +176,18 @@ async function startPair(t, { workstationGrouping = {} } = {}) {
     t.after(() => servers[name].close());
   }
   const groupCli = fakeCli();
+  // The laptop's config file as written: `fleet config set` (faked) writes a dotted key into it.
+  const file = structuredClone(laptopFile);
+  const configCli = {
+    sets: [],
+    configSet: async ({ key, value }) => {
+      configCli.sets.push([key, value]);
+      const parts = key.split('.');
+      let o = file;
+      for (const p of parts.slice(0, -1)) o = o[p] ??= {};
+      o[parts.at(-1)] = value;
+    },
+  };
   for (const name of Object.keys(hosts)) {
     const raw = {
       self: name,
@@ -189,15 +202,20 @@ async function startPair(t, { workstationGrouping = {} } = {}) {
     const grouper = config.grouping.enabled
       ? createGrouper({ cli: groupCli, getFleet: () => api.buildFleet(), peekFleet: () => api.peekFleet(), self: name })
       : null;
-    api = createApi({ config, fleet, backend: {}, transcripts: {}, spawner: {}, grouper, warmFleet: false });
+    const own = name === 'laptop' ? { cli: configCli, readConfigFile: () => file } : {};
+    api = createApi({ config, fleet, backend: {}, transcripts: {}, spawner: {}, grouper, warmFleet: false, ...own });
     t.after(() => api.stop());
     handles[name] = api;
   }
-  return { urls, groupCli };
+  return { urls, groupCli, configCli, file };
 }
 
 async function get(url) {
   const res = await fetch(url);
+  return { status: res.status, body: await res.json() };
+}
+async function put(url, body) {
+  const res = await fetch(url, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   return { status: res.status, body: await res.json() };
 }
 async function post(url, body) {
@@ -416,4 +434,111 @@ test('grouper: lanes are served, the PR list feeds the run, unpinning runs a pas
   for (let i = 0; i < 5; i++) await new Promise((res) => setImmediate(res));
   assert.deepEqual(cli.calls.map((c) => c[0]), ['edit', 'edit', 'run'], 'unpinning runs a pass');
   assert.deepEqual(createGrouper({ cli: fakeCli(), getFleet: async () => fleet }).response().lanes, []);
+});
+
+// --- Settings → Lanes: grouping.lanes on the grouping host -------------------------------
+
+// Three lanes as a real config has them: rules on cwd / name, one on PRs, the default last.
+const THREE = [
+  { id: 'fleet', label: 'Fleet', description: 'Developing Fleet itself.', rules: [{ cwd: '/Code/fleet' }, { name: 'fleet' }] },
+  { id: 'review', label: 'Reviewing', description: "Reviewing other people's pull requests.", rules: [{ pr: 'others' }] },
+  { id: 'work', label: 'Work', description: 'Work for the employer.', default: true },
+];
+
+test('readLanes: as the CLI reads grouping.lanes (defaults, off, lenient)', () => {
+  assert.deepEqual(readLanes(undefined), { configured: false, lanes: DEFAULT_LANES, warnings: [] });
+  assert.deepEqual(readLanes(null).lanes.map((l) => l.id), ['mine', 'review']);
+  assert.deepEqual(readLanes([]), { configured: true, lanes: [], warnings: [] });
+  const three = readLanes(THREE);
+  assert.deepEqual(three.lanes.map((l) => [l.id, l.default, l.rules.length]), [['fleet', false, 2], ['review', false, 1], ['work', true, 0]]);
+  assert.deepEqual(three.warnings, []);
+  const bad = readLanes([{ id: 'Bad' }, { id: 'a', rules: [{ pr: 'theirs' }, {}] }, { id: 'a' }, 'x']);
+  assert.deepEqual(bad.lanes.map((l) => [l.id, l.label, l.default]), [['a', 'a', true]]);
+  assert.deepEqual(bad.warnings, [
+    'grouping.lanes[0].id: "Bad" must be 1-32 of a-z, 0-9, - and _',
+    'grouping.lanes[1].rules[0].pr: "theirs" is not mine, others or any',
+    'grouping.lanes[1].rules[1]: an empty rule matches nothing',
+    'grouping.lanes[2].id: "a" is taken',
+    'grouping.lanes[3]: a lane must be an object',
+  ]);
+  const many = readLanes(Array.from({ length: 13 }, (_, i) => ({ id: `l${i}` })));
+  assert.equal(many.lanes.length, 12);
+  assert.deepEqual(many.warnings, ['grouping.lanes[12]: at most 12 lanes']);
+  assert.match(readLanes({}).warnings[0], /must be a list/);
+});
+
+test('checkLanes: a write is the stored shape, refused where the CLI would drop or cut', () => {
+  // The three lanes, as read and sent back by the editor, store exactly as they were.
+  const sent = readLanes(THREE).lanes;
+  assert.deepEqual(checkLanes(sent), { value: THREE });
+  assert.deepEqual(checkLanes(null), { value: null });
+  assert.deepEqual(checkLanes([]), { value: [] });
+  // No default marked: the first becomes it; whitespace folds; pr is lower-cased.
+  assert.deepEqual(checkLanes([{ id: 'a', label: '  A \n lane ', rules: [{ pr: 'Mine', cwd: '' }] }, { id: 'b', label: 'B' }]).value, [
+    { id: 'a', label: 'A lane', default: true, rules: [{ pr: 'mine' }] },
+    { id: 'b', label: 'B' },
+  ]);
+  const paths = (v) => checkLanes(v).errors.map((e) => e.path);
+  assert.deepEqual(paths({}), ['lanes']);
+  assert.deepEqual(paths([{ id: 'X', label: 'x' }, { id: 'b', label: '' }, { id: 'b', label: 'b', default: true }, { id: 'c', label: 'c', default: true }]), [
+    'lanes[0].id',
+    'lanes[1].label',
+    'lanes[2].id',
+    'lanes',
+  ]);
+  assert.deepEqual(paths([{ id: 'a', label: 'a'.repeat(49), description: 'd'.repeat(301) }]), ['lanes[0].label', 'lanes[0].description']);
+  assert.deepEqual(paths([{ id: 'a', label: 'a', rules: [{ pr: 'theirs' }, {}, { cwd: 'x'.repeat(201) }, 'r', { name: 3 }] }]), [
+    'lanes[0].rules[0].pr',
+    'lanes[0].rules[1]',
+    'lanes[0].rules[2].cwd',
+    'lanes[0].rules[3]',
+    'lanes[0].rules[4].name',
+  ]);
+  assert.deepEqual(paths(Array.from({ length: 13 }, (_, i) => ({ id: `l${i}`, label: `L${i}` }))), ['lanes']);
+  const e = checkLanes([{ id: 'a', label: 'a', rules: [{ pr: 'theirs' }] }]).errors[0];
+  assert.equal(e.message, 'lanes[0].rules[0].pr: "theirs" is not mine, others or any');
+});
+
+test('/api/groups/lanes: read and written on the grouping host, proxied from a peer, then a pass', async (t) => {
+  const { urls, groupCli, configCli, file } = await startPair(t, { workstationGrouping: { host: 'laptop' }, laptopFile: { self: 'laptop', grouping: { lanes: THREE }, other: { kept: true } } });
+  const r = await get(`${urls.workstation}/api/groups/lanes`);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.host, 'laptop');
+  assert.equal(r.body.configured, true);
+  assert.deepEqual(r.body.lanes.map((l) => l.label), ['Fleet', 'Reviewing', 'Work']);
+  assert.deepEqual(r.body.defaults.map((l) => l.id), ['mine', 'review']);
+
+  // Saved unchanged: the same value goes back to the file.
+  groupCli.calls.length = 0;
+  const same = await put(`${urls.workstation}/api/groups/lanes`, { lanes: r.body.lanes });
+  assert.equal(same.status, 200);
+  assert.deepEqual(configCli.sets.at(-1), ['grouping.lanes', THREE]);
+  assert.deepEqual(file.grouping.lanes, THREE);
+  assert.deepEqual(file.other, { kept: true }, 'the rest of the file is left alone');
+  for (let i = 0; i < 10 && !groupCli.calls.some((c) => c[0] === 'run'); i++) await new Promise((res) => setTimeout(res, 10));
+  assert.ok(groupCli.calls.some((c) => c[0] === 'run'), 'a save runs a pass');
+
+  // A bad write: 400 with every problem by path, nothing written.
+  const n = configCli.sets.length;
+  const bad = await put(`${urls.workstation}/api/groups/lanes`, { lanes: [{ id: 'a', label: '' }, { id: 'a', label: 'b', rules: [{}] }] });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.body.error, 'lanes[0].label: a lane needs a label');
+  assert.deepEqual(bad.body.errors.map((e) => e.path), ['lanes[0].label', 'lanes[1].id', 'lanes[1].rules[0]']);
+  assert.equal(configCli.sets.length, n);
+  assert.equal((await put(`${urls.laptop}/api/groups/lanes`, {})).status, 400);
+
+  // Off, then back to the defaults.
+  assert.deepEqual((await put(`${urls.laptop}/api/groups/lanes`, { lanes: [] })).body.lanes, []);
+  const back = await put(`${urls.laptop}/api/groups/lanes`, { lanes: null });
+  assert.equal(back.body.configured, false);
+  assert.deepEqual(back.body.lanes.map((l) => l.id), ['mine', 'review']);
+  assert.equal(file.grouping.lanes, null);
+  assert.equal((await post(`${urls.laptop}/api/groups/lanes`, {})).status, 405);
+});
+
+test('/api/groups/lanes: nobody runs grouping → 501', async () => {
+  const config = normalizeConfig({ self: 'solo' }, { env: {}, home: HOME });
+  const cli = createFleetCli({ run: async () => ({ stdout: '[]', stderr: '' }) });
+  const api = createApi({ config, fleet: createFleet({ cli, self: 'solo' }), backend: {}, transcripts: {}, spawner: {}, warmFleet: false });
+  await assert.rejects(api({ method: 'GET', headers: {} }, new URL('http://x/api/groups/lanes')), (err) => err.status === 501);
 });

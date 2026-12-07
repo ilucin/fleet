@@ -1,5 +1,5 @@
 ---
-description: "Smart grouping: `fleet group` sorts the live sessions into stable work-stream groups (topics) with a model, or by repository, and puts each in one of the user's lanes (by rule, model or default) in the same pass; the one host that runs it for the fleet, `/api/groups`, hand edits and lane pins, and the Board and grouped list of the web UI."
+description: "Smart grouping: `fleet group` sorts the live sessions into stable work-stream groups (topics) with a model, or by repository, and puts each in one of the user's lanes (by rule, model or default) in the same pass; the one host that runs it for the fleet, `/api/groups`, hand edits and lane pins, Settings → Lanes, and the Board and grouped list of the web UI."
 key: group
 import:
   - internal/fleet
@@ -277,6 +277,19 @@ requires:
   - A refused edit answers 409 `group edit failed: <why>`; another failure 502, a timeout 504.
   - With no :GroupingHost: it answers 501 as `POST /api/groups/run` does.
 
+> spec: §group.api-lanes
+- `GET /api/groups/lanes` answers `{ host, configured, lanes, defaults, warnings }` from the :GroupingHost:'s :Config:: `lanes` as the pass reads `grouping.lanes` (§group.lanes-config), each `{ id, label, description, default, rules }`; `configured: false` when the key is absent or `null`; `defaults` the default lanes; `warnings` the parts left out.
+- `PUT /api/groups/lanes` with `{ lanes }` writes `grouping.lanes` through `fleet config set` (the rest of the :Config: is kept) and answers as `GET`; `null` goes back to the default lanes and `[]` turns lanes off.
+  - A body without `lanes` answers 400 `body must be { lanes }`; a `lanes` that is neither a list nor `null`, 400 `lanes: lanes must be a list or null`.
+  - It refuses what §group.lanes-config and §group.lane-rules would leave out or cut: a bad or repeated id, more than 12 lanes, a lane that is not an object, a blank label (`a lane needs a label`), a label over 48 or a description over 300 characters, more than one `default: true` (`lanes: only one lane can be the default`), a rule that is not an object, a `pr` other than `mine`, `others` or `any`, an empty rule, or a rule text over 200 characters.
+  - A refusal answers 400 with `error` (the first problem) and `errors`: every problem as `{ path, message }`, `path` like `lanes[1].rules[0].pr` and `message` starting `<path>: `.
+  - Text is stored as one line; a `pr` in lower case. A lane is stored as `{ id, label, description?, default?, rules? }`, `default: true` only on the default lane (the marked one, else the first), `rules` only when it has some.
+  - After a write it runs a pass with reason `changes`, after the running one if there is one, so every :Session: that is not pinned is placed again (§group.lane-who) and pins on a :Lane: no longer configured are dropped.
+  - Elsewhere the request is proxied to the :GroupingHost:; one that has no such route answers 502 `<host> has no lanes settings — update fleet there`. With no :GroupingHost: it answers 501 as `POST /api/groups/run` does.
+
+  ***acceptance tests***
+  - `grouping.lanes` holds `Fleet` (rules `{ cwd: "/Code/fleet" }` and `{ name: "fleet" }`), `Reviewing` (`{ pr: "others" }`) and `Work` (`default: true`). `GET` and then `PUT` of the `lanes` it answered stores exactly the same value.
+
 > spec: §group.health
 - `GET /api/health` carries `grouping: { enabled, host, lastRun }`: `host` is this server's name when it is the :GroupingHost:, else `grouping.host` or `null`.
 
@@ -294,6 +307,7 @@ requires:
 > spec: §group.lane-columns
 - Grouped by lane, there is one column per :Lane: in config order, then `Unsorted` (`In no lane yet`) for shown :Session: items no lane claims, only when there are some.
   - On the desktop :Board: every :Lane: has a column, empty or not; lane columns are not renamed, reordered or deleted, and there is no `New group`.
+  - Lanes always keep their config order: Board columns, list sections, the session header's lane menu and Settings → Lanes never sort them by activity, urgency or member count; an empty lane keeps its place on the :Board:, and a list leaving empty lanes out keeps the others in that order.
   - Inside a column, `waiting` :Session: items come first, then the most recently active.
   - The search, status and host filters apply as on the :Board:.
 - A session stack is never split across lanes: the whole stack goes to its lead's :Lane:, else to the :Lane: most of its shown members are in, else (a tie) to its first such member's.
@@ -309,6 +323,15 @@ requires:
 - The :Session: header shows its :Lane: as a small chip with a pin when `manual`, while lanes exist (not when embedded); `No lane` in a dashed chip while it has none.
   - Its menu offers `Auto` (`Let the classifier choose again` when pinned, else `Chosen: <label>`) and every :Lane: with its description; picking a :Lane: pins it there, `Auto` unpins it.
 - A pin or unpin shows at once and is replaced by the server's answer; a failure shows a toast and reads `/api/groups` again.
+
+> spec: §group.lanes-settings
+- Settings → Lanes in the :WebUi: edits `grouping.lanes` through `/api/groups/lanes` (§group.api-lanes), naming the :GroupingHost: whose :Config: it saves to; with the default lanes in use it says `These are the default lanes: nothing is configured yet.`.
+  - Each :Lane: in order is a card: a star that marks the default lane (exactly one; removing the default lane makes the first lane left the default), the label, its id, move up, move down and remove; then the description (a hint for the model, with a count up to 300) and the rules.
+  - A rule is one or more conditions joined by `and`, each a field (`Pull request by` with `me`, `someone else` or `anyone`; `First prompt has`; `Directory has`; `Name has`; `Host is`) and its value; `Add rule` and `and…` add them.
+  - A lane added here gets its id from its label on save: lower case, `a-z`, `0-9` and `-`, at most 32, `lane` when nothing is left, `-2`, `-3`… when taken; an existing lane keeps its id when renamed, so its pins stay.
+  - `Add lane` (at most 12), `Use the defaults` (the next save sends `null`), `Revert` and `Save`; with no lanes it reads `No lanes: lanes are off.`, and saving that turns lanes off.
+  - A blank label, a text over its limit and an empty rule show beside their field before saving and keep `Save` off; the server's `errors` show beside the field their `path` names.
+  - Parts the pass leaves out of the stored value show as `Left out by the grouping pass: <warning>`.
 
 > spec: §group.board-columns
 - The :Board: puts every shown :Session: in exactly one column: the first :WorkGroup: whose members include its :GroupMemberKey:.

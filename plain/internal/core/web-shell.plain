@@ -372,8 +372,8 @@ import:
   - Its place and size are kept in `fleet.scratchpad.rect`.
 
 > spec: §shell.settings-sections
-- Settings has these sections, in order: General, Features, Models, Start directories, Git repos, Architectures, Session stacks, Inbox, Slack, Host load, Usage limits, Status.
-  - Their routes: `general`, `features`, `models`, `start-dirs`, `repos`, `architectures`, `stacks`, `inbox`, `slack`, `load`, `usage`, `status`.
+- Settings has these sections, in order: General, Features, Models, Start directories, Git repos, Architectures, Session stacks, Lanes, Inbox, Slack, Host load, Usage limits, Status.
+  - Their routes: `general`, `features`, `models`, `start-dirs`, `repos`, `architectures`, `stacks`, `lanes`, `inbox`, `slack`, `load`, `usage`, `status`.
   - Each section other than General and Status belongs to its module.
 
 > spec: §shell.settings-nav
