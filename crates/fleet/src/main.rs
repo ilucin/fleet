@@ -5,9 +5,10 @@ use colored::Colorize;
 
 use fleet::cli::{
     brief as brief_cmd, commands, config_cmd, github as github_cmd, group, hosts as host_cmds,
-    init, jobs as jobs_cmd, productive as productive_cmd, prs as prs_cmd, repos as repos_cmd,
-    restore, schedule as schedule_cmd, skill, slack as slack_cmd, stack as stack_cmds,
-    tasks as tasks_cmd, tmux as tmux_cmds, usage as usage_cmd, veranda as veranda_cmd, web,
+    init, jobs as jobs_cmd, productive as productive_cmd, productive_chat as productive_chat_cmd,
+    prs as prs_cmd, repos as repos_cmd, restore, schedule as schedule_cmd, skill,
+    slack as slack_cmd, stack as stack_cmds, tasks as tasks_cmd, tmux as tmux_cmds,
+    usage as usage_cmd, veranda as veranda_cmd, web,
 };
 use fleet::core::config;
 use fleet::core::discovery::Backend;
@@ -499,6 +500,14 @@ enum Commands {
         cmd: Option<ProductiveCmd>,
     },
 
+    /// Productive chat connections: a session is a Productive chat agent on an external runtime —
+    /// the messages that wake it are typed in, it answers with `fleet productive-chat reply`
+    /// (`productiveChat.host`)
+    ProductiveChat {
+        #[command(subcommand)]
+        cmd: Option<ProductiveChatCmd>,
+    },
+
     /// Slack connections: a session talks, for a while, with the people in one Slack thread (`slack.host`)
     Slack {
         #[command(subcommand)]
@@ -896,6 +905,40 @@ enum ProductiveCmd {
     #[command(name = "disconnect", visible_alias = "unlink")]
     Unlink {
         /// The connection id (pl-xxxxxx)
+        #[arg(value_name = "CONNECTION")]
+        link: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProductiveChatCmd {
+    /// The bridge (polling?) and the active connections
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Post a message in the connected chat, as the Productive agent
+    Reply {
+        /// The message (plain text; `-` or nothing: read stdin)
+        text: Option<String>,
+        /// Read the message from this file
+        #[arg(long, value_name = "PATH")]
+        file: Option<String>,
+        /// The connection (cl-xxxxxx; default: the one of this session)
+        #[arg(long, value_name = "CONNECTION")]
+        link: Option<String>,
+        /// The session whose connection to answer on (default: the one this command runs in)
+        #[arg(long, value_name = "TARGET")]
+        session: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// End a connection now
+    #[command(name = "disconnect", visible_alias = "unlink")]
+    Unlink {
+        /// The connection id (cl-xxxxxx)
         #[arg(value_name = "CONNECTION")]
         link: String,
         #[arg(long)]
@@ -1975,6 +2018,27 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
             )?,
             ProductiveCmd::Unlink { link, json } => productive_cmd::unlink(&link, json)?,
         },
+        Commands::ProductiveChat { cmd } => {
+            match cmd.unwrap_or(ProductiveChatCmd::List { json: false }) {
+                ProductiveChatCmd::List { json } => productive_chat_cmd::list(json)?,
+                ProductiveChatCmd::Reply {
+                    text,
+                    file,
+                    link,
+                    session,
+                    json,
+                } => productive_chat_cmd::reply(
+                    text.as_deref(),
+                    file.as_deref(),
+                    link.as_deref(),
+                    session.as_deref(),
+                    json,
+                )?,
+                ProductiveChatCmd::Unlink { link, json } => {
+                    productive_chat_cmd::unlink(&link, json)?
+                }
+            }
+        }
         Commands::Veranda { cmd } => match cmd.unwrap_or(VerandaCmd::Status { json: false }) {
             VerandaCmd::Status { json } => veranda_cmd::status(json)?,
             VerandaCmd::Link {
