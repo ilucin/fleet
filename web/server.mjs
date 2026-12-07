@@ -2,6 +2,7 @@
 // fleet-web — zero-dependency server for the fleet HTTP API + the bundled PWA.
 // Config: the shared fleet config ($FLEET_CONFIG or ~/.config/fleet/config.json).
 // See docs/architecture.md (overview) and plain/ (behaviour).
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -68,6 +69,15 @@ import { createSetup } from './lib/setup.mjs';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const NAME = 'fleet-web';
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+// The commit this checkout runs (Settings → Hosts compares the hosts'), read once at start.
+const BUILD = (() => {
+  try {
+    const [commit, committedAt] = execFileSync('git', ['-C', ROOT, 'log', '-1', '--format=%h%n%cI'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n');
+    return commit ? { commit, committedAt: committedAt || null } : null;
+  } catch {
+    return null;
+  }
+})();
 
 const log = (line) => process.stdout.write(`${line}\n`);
 const logError = (err, context = '') =>
@@ -736,6 +746,7 @@ const handleApi = createApi({
   queue,
   name: NAME,
   version: VERSION,
+  build: BUILD,
   logError,
 });
 

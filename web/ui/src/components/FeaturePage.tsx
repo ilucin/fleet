@@ -9,6 +9,7 @@ import { Switch } from '@/components/ui/switch'
 import { useFeatures } from '@/hooks/useFeatures'
 import { useSettings } from '@/hooks/useSettings'
 import { featureState, switchedOn } from '@/lib/settingsNav'
+import { ROLE_SETTING_KEYS } from '@/lib/hostsSettings'
 import { cn } from '@/lib/utils'
 
 const toneCls = {
@@ -182,7 +183,14 @@ function FeatureSettingsForm({ feature: f, onSaved }: { feature: Feature; onSave
             <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
               {s.label} <span className="font-mono text-[0.625rem] font-normal text-dimmer">{s.key}</span>
             </label>
-            {s.kind === 'host' ? (
+            {ROLE_SETTING_KEYS.includes(s.key) ? (
+              <p id={id} className="text-sm">
+                {value || <span className="text-dimmer">Not set</span>}{' '}
+                <a href="#/settings/hosts" className="text-xs text-primary hover:underline">
+                  Change in Hosts → Roles
+                </a>
+              </p>
+            ) : s.kind === 'host' ? (
               <select
                 id={id}
                 value={value}

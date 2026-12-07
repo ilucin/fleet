@@ -54,13 +54,16 @@ function errorText(err: unknown): string {
  * Settings → Git repos: `fleet repos` on each host — which roots it scans, how often each repo
  * is fetched and fast-forwarded, the launchd timer, and every repo's state. Each host has its
  * own settings (Save writes the shown host; "Save to all" writes the same settings everywhere).
+ * `host`: only that host (its page in Settings → Hosts); "Save to all" still writes every host.
  */
-export function ReposEditor() {
+export function ReposEditor({ host: only }: { host?: string } = {}) {
   const { fleet } = useFleet()
   const hostsKey = (fleet?.hosts ?? []).map((h) => h.name).join('\n')
-  const hosts = useMemo(() => (hostsKey ? hostsKey.split('\n') : []), [hostsKey])
+  const allHosts = useMemo(() => (hostsKey ? hostsKey.split('\n') : []), [hostsKey])
+  // On a host's page (Settings → Hosts → <host>): that host alone, no picker.
+  const hosts = useMemo(() => (only ? [only] : allHosts), [only, allHosts])
   const [host, setHost] = useState<string | null>(null)
-  const current = host ?? fleet?.self ?? hosts[0] ?? null
+  const current = only ?? host ?? fleet?.self ?? hosts[0] ?? null
 
   const [loads, setLoads] = useState<Record<string, Load>>({})
   const [drafts, setDrafts] = useState<Record<string, ReposSettings>>({})
@@ -109,7 +112,7 @@ export function ReposEditor() {
   const save = async (all: boolean) => {
     if (!current || !draft || !valid) return
     setBusy(all ? 'saveAll' : 'save')
-    const targets = all ? hosts : [current]
+    const targets = all ? allHosts : [current]
     const settings = clean(draft)
     const out = await Promise.all(
       targets.map(async (h) => {
@@ -312,7 +315,7 @@ export function ReposEditor() {
             >
               Revert
             </Button>
-            {hosts.length > 1 ? (
+            {allHosts.length > 1 ? (
               <Button variant="outline" size="sm" disabled={!valid || busy != null} onClick={() => void save(true)} title="Write these settings to every host">
                 {busy === 'saveAll' ? <Loader2Icon className="animate-spin" /> : null}
                 Save to all hosts

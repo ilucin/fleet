@@ -127,7 +127,7 @@ export function ListScreen() {
           {note.error || unreachable.length ? (
             <Button asChild variant="ghost" size="icon" className="-my-1 size-8 shrink-0 rounded-full min-[400px]:size-9 sm:size-10 text-destructive [&_svg:not([class*='size-'])]:size-5">
               <a
-                href="#/settings"
+                href={note.error ? '#/settings/status' : '#/settings/hosts'}
                 role="status"
                 aria-label={note.error ? `Offline — ${note.text}` : `${unreachable.map((h) => h.name).join(', ')} unreachable`}
                 title={note.error ? note.text : `${unreachable.map((h) => h.name).join(', ')} unreachable`}

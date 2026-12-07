@@ -24,6 +24,7 @@ import { DISABLED_GROUPS, LANES_OFF } from './grouping.mjs';
 import { DEFAULT_LANES, checkLanes, readLanes } from './lanes.mjs';
 import { checkInboxSettings, hasInboxToken, INBOX_TOKEN_HINT } from './inbox.mjs';
 import { DEFAULT_CONNECTION_KEEP, DEFAULT_MODELS, noSpawnMessage, normalizeConfig, slackSpawn, spawnRoots } from './config.mjs';
+import { checkRoleWrites, fleetRoles, hostNames, hostsView } from './hosts.mjs';
 import { parseKeep } from './keep.mjs';
 import { parseNameOutput } from './autoname.mjs';
 import { SESSION_ID_RE } from './briefs.mjs';
@@ -154,6 +155,7 @@ const STACK_ROUTE = /^\/api\/hosts\/([^/]+)\/stacks\/([^/]+)(\/spawn|\/rename|\/
 const SESSION_STACK_SPAWN_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/stack\/(spawn|link)$/;
 /** A sibling spawn may create a stack first (`stack ensure` → one model call, ≤ 150 s). */
 const STACK_SPAWN_PROXY_MS = 180 * 1000;
+const HOST_INFO_ROUTE = /^\/api\/hosts\/([^/]+)\/(info|roles)$/;
 const REPOS_ROUTE = /^\/api\/hosts\/([^/]+)\/repos(?:\/(sync|service))?$/;
 const JOBS_ROUTE = /^\/api\/hosts\/([^/]+)\/jobs(?:\/([^/]+)(?:\/(run|enabled|retention))?)?$/;
 /** `fleet jobs run` starts a session (tmux + the agent): give a peer longer than the CLI's 60 s. */
@@ -274,6 +276,7 @@ export const DEFAULT_QUICK_REPLIES = [
  *   warmFleet   keep the merged /api/fleet warm in the background (lib/snapshot.mjs)
  *   loadMonitor lib/load.mjs#createLoadMonitor when `resources.enabled` (GET /api/load, `load` on this host)
  *   name, version, startedAt   for /api/health
+ *   build       { commit, committedAt } of this checkout (server.mjs reads it at start; null: unknown)
  *   fetchPeerHost, proxyToPeer, streamToPeer, streamFromPeer (optional, for tests)
  * @returns {(req, url) => Promise<{status, body}>}  throws HttpError / BackendError.
  *   The function carries `.refreshFleet()` and `.stop()` (clears the background refresh).
@@ -342,6 +345,7 @@ export function createApi({
   groupingDiscoveryMs = 5 * 60 * 1000,
   name = 'fleet-web',
   version = '0.0.0',
+  build = null,
   startedAt = Date.now(),
   fetchPeerHost = defaultFetchPeerHost,
   proxyToPeer = defaultProxyToPeer,
@@ -1738,6 +1742,75 @@ export function createApi({
     return { status: 200, body: { host: config.self, id, enabled: body.enabled, running: featureOn(config.features, id), restart: !!restartSelf } };
   }
 
+  /** The config file with `writes` applied, once the whole config still checks out (else 400 with why). */
+  function checkedConfig(raw, writes) {
+    const next = withSettings(raw, writes);
+    try {
+      normalizeConfig(next, { env: {}, home: os.homedir() });
+    } catch (err) {
+      throw new HttpError(String(err?.message ?? err), 400);
+    }
+    return next;
+  }
+
+  /** `fleet config set` each of `writes` (the CLI owns the file); 501 without the CLI, 502 on a failed write. */
+  async function writeConfig(writes) {
+    if (typeof cli?.configSet !== 'function') throw new HttpError('config writes are not available on this server', 501);
+    try {
+      for (const [key, value] of writes) await cli.configSet({ key, value, configFile: config.configFile ?? null });
+    } catch (err) {
+      throw new HttpError(`could not save: ${err?.message ?? err}`, 502);
+    }
+  }
+
+  /**
+   * GET /api/hosts/<host>/info (this host's part, §hosts.settings-info): its build, how long it
+   * runs, what it does by its own config and the roles its own config names — the Hosts page
+   * compares them across hosts.
+   */
+  function localHostInfo() {
+    const raw = rawConfig();
+    return {
+      host: config.self,
+      version,
+      apiVersion: API_VERSION,
+      commit: build?.commit ?? null,
+      committedAt: build?.committedAt ?? null,
+      startedAt,
+      uptime: Math.round((Date.now() - startedAt) / 1000),
+      platform: process.platform,
+      spawn: config.spawn !== false,
+      relay: Boolean(config.relay),
+      load: Boolean(loadMonitor?.enabled()),
+      restart: !!restartSelf,
+      roles: fleetRoles(raw),
+    };
+  }
+
+  /**
+   * POST /api/hosts/<host>/roles { roles: { <role>: host | null }, inbox?, dryRun? } (this host's
+   * part, §hosts.settings-roles-write): move a role in this host's config. Only the roles of
+   * ROLE_KEYS; the host must be in this config; the whole config must still check out. `inbox`:
+   * the Inbox's settings, carried along when this host becomes the Inbox host so its schedule,
+   * models and rules move with it. Applies when the server restarts, like a feature's settings.
+   */
+  async function localHostRoles(req) {
+    const body = await readJsonBody(req);
+    const raw = rawConfig();
+    const checked = checkRoleWrites(body, hostNames(raw, config.self));
+    if (checked.error) throw new HttpError(checked.error, 400);
+    const writes = [...checked.ok];
+    if (body.roles.inbox === config.self && body.inbox != null) {
+      const carried = checkInboxSettings(body.inbox);
+      if (carried.error) throw new HttpError(`inbox: ${carried.error}`, 400);
+      for (const [key, value] of Object.entries(carried.ok)) writes.push([`inbox.${key}`, value]);
+    }
+    const next = checkedConfig(raw, writes);
+    const dryRun = body.dryRun === true;
+    if (!dryRun) await writeConfig(writes);
+    return { status: 200, body: { host: config.self, roles: fleetRoles(next), written: dryRun ? [] : writes.map(([k]) => k), dryRun, restart: !!restartSelf } };
+  }
+
   /**
    * POST /api/features/<id>/settings { values: { <key>: value | null } }: write a feature's
    * settings (its keys only, `fleet config set` each) once the whole config still checks out.
@@ -1761,17 +1834,8 @@ export function createApi({
       const moved = withSettings({ web: { brain: raw.web.notes } }, writes).web.brain;
       writes = [['web.brain', moved]];
     }
-    const next = withSettings(raw, writes);
-    try {
-      normalizeConfig(next, { env: {}, home: os.homedir() });
-    } catch (err) {
-      throw new HttpError(String(err?.message ?? err), 400);
-    }
-    try {
-      for (const [key, value] of writes) await cli.configSet({ key, value, configFile: config.configFile ?? null });
-    } catch (err) {
-      throw new HttpError(`could not save: ${err?.message ?? err}`, 502);
-    }
+    const next = checkedConfig(raw, writes);
+    await writeConfig(writes);
     const view = featuresView(config.features, {}, next).find((f) => f.id === id);
     return { status: 200, body: { host: config.self, id, settings: view.settings, restart: !!restartSelf } };
   }
@@ -1832,6 +1896,8 @@ export function createApi({
         body: {
           name,
           version,
+          commit: build?.commit ?? null,
+          committedAt: build?.committedAt ?? null,
           apiVersion: API_VERSION,
           self: config.self,
           uptime: Math.round((Date.now() - startedAt) / 1000),
@@ -1850,6 +1916,12 @@ export function createApi({
     }
 
     if (url.pathname === '/api/features' || url.pathname.startsWith('/api/features/')) return handleFeatures(req, url);
+
+    // Settings → Hosts: every configured host as this server's config sees it (§hosts.settings-list).
+    if (url.pathname === '/api/hosts') {
+      if (req.method !== 'GET') throw new HttpError('method not allowed', 405);
+      return { status: 200, body: hostsView(rawConfig(), config.self) };
+    }
 
     if (url.pathname === '/api/settings') {
       if (req.method !== 'GET') throw new HttpError('method not allowed', 405);
@@ -2148,6 +2220,12 @@ export function createApi({
       const r = await forHost({ req, url, host, streamResponse: action === 'view', local: () => localArchitectures(req, url, archId, action) });
       if (!action && req.method === 'PUT' && r.status === 200 && r.body?.saved) await refreshFleet({ wait: true });
       return r;
+    }
+
+    const hi = HOST_INFO_ROUTE.exec(url.pathname);
+    if (hi) {
+      if (req.method !== (hi[2] === 'info' ? 'GET' : 'POST')) throw new HttpError('method not allowed', 405);
+      return forHost({ req, url, host: decodeURIComponent(hi[1]), local: () => (hi[2] === 'info' ? { status: 200, body: localHostInfo() } : localHostRoles(req)) });
     }
 
     const rp = REPOS_ROUTE.exec(url.pathname);

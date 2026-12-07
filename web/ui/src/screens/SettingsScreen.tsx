@@ -28,6 +28,7 @@ import {
   MoonIcon,
   PaletteIcon,
   PuzzleIcon,
+  ServerIcon,
   SunIcon,
   XIcon,
 } from 'lucide-react'
@@ -42,6 +43,8 @@ import { ModelsEditor } from '@/components/ModelsEditor'
 import { ReposEditor } from '@/components/ReposEditor'
 import { ArchitecturesEditor } from '@/components/ArchitecturesEditor'
 import { ScreenHeader } from '@/components/ScreenHeader'
+import { Section } from '@/components/SettingsSection'
+import { HostPage, HostsSettings } from '@/components/HostsSettings'
 import { SlackSpawnEditor } from '@/components/SlackSpawnEditor'
 import { SpawnDirsEditor } from '@/components/SpawnDirsEditor'
 import { StackSettingsEditor } from '@/components/stack/StackSettingsEditor'
@@ -72,13 +75,14 @@ const segItem =
 
 /** Settings' own sub-pages (not an optional feature), in nav order: `#/settings/<id>`. */
 const SECTIONS: { id: SectionId; label: string; hint: string; icon: ReactNode }[] = [
+  { id: 'hosts', label: 'Hosts', hint: 'Every machine: reachable, build, load, roles', icon: <ServerIcon /> },
   { id: 'general', label: 'General', hint: 'Text size, theme, chat — this browser', icon: <PaletteIcon /> },
   { id: 'models', label: 'Models', hint: 'Default model and effort per harness', icon: <BotIcon /> },
   { id: 'start-dirs', label: 'Start directories', hint: 'Where new sessions can start', icon: <FolderOpenIcon /> },
   { id: 'repos', label: 'Git repos', hint: 'Repos fleet keeps in sync', icon: <GitBranchIcon /> },
   { id: 'load', label: 'Host load', hint: 'Busy hosts, what uses them, when new sessions wait', icon: <GaugeIcon /> },
   { id: 'usage', label: 'Usage limits', hint: 'Subscriptions at their limit, the fallback agent', icon: <HourglassIcon /> },
-  { id: 'status', label: 'Status', hint: 'Hosts and diagnostics', icon: <ActivityIcon /> },
+  { id: 'status', label: 'Status', hint: 'Session list and diagnostics', icon: <ActivityIcon /> },
 ]
 
 /** The nav icon of each optional feature (one the UI does not know yet: a puzzle piece). */
@@ -145,17 +149,23 @@ function SettingsBody({ layout }: { layout: 'screen' | 'pane' }) {
   const pane = layout === 'pane'
   const [, navigate] = useLocation()
   const [, params] = useRoute('/settings/:section')
+  // `#/settings/hosts/<name>`: one host's page, under Hosts.
+  const [, hostParams] = useRoute('/settings/hosts/:host')
+  const hostName = hostParams?.host ? safeDecode(hostParams.host) : null
   const nav = useNav()
-  const route = settingsRoute(
-    params?.section,
-    nav.features.map((f) => f.id),
-  )
+  const route = hostName
+    ? ({ kind: 'section', id: 'hosts' } as const)
+    : settingsRoute(
+        params?.section,
+        nav.features.map((f) => f.id),
+      )
   const entries = [...nav.sections, ...nav.features]
   const active = route && route.kind !== 'redirect' ? (entries.find((e) => e.id === route.id) ?? null) : null
   const current = active ?? (pane ? nav.sections[0] : null)
 
   const back = () => {
-    if (!pane && active) navigate('/settings')
+    if (!pane && hostName) navigate('/settings/hosts')
+    else if (!pane && active) navigate('/settings')
     else if (!pane && window.history.length > 1) window.history.back()
     else navigate('/', { replace: !pane })
   }
@@ -165,12 +175,22 @@ function SettingsBody({ layout }: { layout: 'screen' | 'pane' }) {
   if (route?.kind === 'redirect' && nav.loaded) return <Redirect to={route.to} replace />
   // A feature page (or the old Features page) opened before the features are known: wait for them.
   const waiting = !nav.loaded && !!params?.section && route?.kind !== 'section'
+  const title = hostName ?? active?.label
 
   const body = waiting ? (
     <p className="mx-auto w-full max-w-lg px-4 py-3 text-sm text-dimmer">Loading…</p>
   ) : current ? (
     <div className="mx-auto w-full max-w-lg px-4 pt-2 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:max-w-2xl">
-      {current.feature ? <FeatureBody key={current.id} id={current.feature.id} /> : <SectionBody key={current.id} id={current.id as SectionId} />}
+      {hostName ? (
+        <>
+          {pane ? <HostPageTitle name={hostName} /> : null}
+          <HostPage key={hostName} name={hostName} />
+        </>
+      ) : current.feature ? (
+        <FeatureBody key={current.id} id={current.feature.id} />
+      ) : (
+        <SectionBody key={current.id} id={current.id as SectionId} />
+      )}
     </div>
   ) : (
     <SectionList />
@@ -217,7 +237,7 @@ function SettingsBody({ layout }: { layout: 'screen' | 'pane' }) {
           <Button variant="ghost" size="icon" aria-label="Back" onClick={back} className="-my-1.5 size-11 shrink-0 rounded-xl">
             <ChevronLeftIcon className="size-6" />
           </Button>
-          <h1 className="text-xl font-bold tracking-tight">{active ? active.label : 'Settings'}</h1>
+          <h1 className="min-w-0 truncate text-xl font-bold tracking-tight">{title ?? 'Settings'}</h1>
         </div>
       </ScreenHeader>
       {body}
@@ -329,8 +349,31 @@ function FeatureBody({ id }: { id: FeatureId }) {
   }
 }
 
+const safeDecode = (s: string) => {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return s
+  }
+}
+
+/** On a desktop, a host's page starts with a way back to the list and its name. */
+function HostPageTitle({ name }: { name: string }) {
+  return (
+    <div className="flex items-center gap-1 pt-2">
+      <a href="#/settings/hosts" className="inline-flex items-center gap-0.5 text-sm text-muted-foreground hover:text-foreground">
+        <ChevronLeftIcon className="size-4" /> Hosts
+      </a>
+      <span className="text-dimmer">/</span>
+      <h2 className="min-w-0 truncate text-base font-semibold">{name}</h2>
+    </div>
+  )
+}
+
 function SectionBody({ id }: { id: SectionId }) {
   switch (id) {
+    case 'hosts':
+      return <HostsSettings />
     case 'general':
       return <GeneralSettings />
     case 'models':
@@ -828,15 +871,6 @@ function InboxUsagePanel({ usage }: { usage: InboxUsage }) {
   )
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="py-1">
-      <h2 className="pt-3 pb-1 text-[0.6875rem] font-semibold tracking-wider text-dimmer uppercase">{title}</h2>
-      <div className="divide-y divide-border/60">{children}</div>
-    </section>
-  )
-}
-
 function Stacked({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <div className="space-y-2 py-3">
@@ -906,10 +940,14 @@ function ViewportInfo() {
   )
 }
 
-/** Connection status: how fresh the list is and which hosts answer (the list header only shows a ⚠ on trouble). */
+/**
+ * Connection status: how fresh the list is (the list header only shows a ⚠ on trouble). Which
+ * hosts answer is on Settings → Hosts; a count of unreachable ones links there.
+ */
 function FleetStatus() {
   const now = useNow(5_000)
   const { note, hosts } = useSessionList(now)
+  const down = hosts.filter((h) => h.ok === false).length
   return (
     <Section title="Status">
       <div className="flex min-h-12 items-center justify-between gap-3 py-2">
@@ -918,14 +956,13 @@ function FleetStatus() {
           {note.text || '—'}
         </div>
       </div>
-      {hosts.map((h) => (
-        <div key={h.name} className="flex min-h-12 items-center justify-between gap-3 py-2">
-          <div className="text-sm">{h.name}</div>
-          <div className={cn('min-w-0 truncate text-right text-xs', h.ok === false ? 'text-destructive' : 'text-dimmer')}>
-            {h.ok === false ? `unreachable: ${h.error || 'no response'}` : `${h.sessions?.length ?? 0} sessions`}
-          </div>
+      <a href="#/settings/hosts" className="flex min-h-12 items-center justify-between gap-3 py-2 hover:bg-muted/40">
+        <div className="text-sm">Hosts</div>
+        <div className={cn('flex items-center gap-1 text-right text-xs', down ? 'text-destructive' : 'text-dimmer')}>
+          {down ? `${down} of ${hosts.length} unreachable` : `${hosts.length} answering`}
+          <ChevronRightIcon className="size-4 text-dimmer" />
         </div>
-      ))}
+      </a>
     </Section>
   )
 }

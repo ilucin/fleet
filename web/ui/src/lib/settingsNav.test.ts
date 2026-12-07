@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { FEATURE_IDS, SECTION_IDS, featureState, settingsRoute, switchedOn } from '@/lib/settingsNav'
+import { FEATURE_IDS, SECTION_IDS, featureState, hostPageHref, settingsRoute, switchedOn } from '@/lib/settingsNav'
 
 const ids = ['inbox', 'operator', 'memos', 'lanes']
 
@@ -63,5 +63,16 @@ describe('switchedOn', () => {
     expect(switchedOn({ enabled: true })).toBe(true)
     expect(switchedOn({ enabled: true }, false)).toBe(false)
     expect(switchedOn({ enabled: false }, true)).toBe(true)
+  })
+})
+
+describe('Settings → Hosts', () => {
+  it('is the first section, routed as hosts', () => {
+    expect(SECTION_IDS[0]).toBe('hosts')
+    expect(settingsRoute('hosts', FEATURE_IDS)).toEqual({ kind: 'section', id: 'hosts' })
+  })
+  it('links a host page by its encoded name', () => {
+    expect(hostPageHref('laptop')).toBe('#/settings/hosts/laptop')
+    expect(hostPageHref('a b')).toBe('#/settings/hosts/a%20b')
   })
 })

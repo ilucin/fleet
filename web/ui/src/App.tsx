@@ -44,7 +44,7 @@ import { ConnectionsScreen } from '@/screens/ConnectionsScreen'
 
 /**
  * Hash routing: `#/` (list), `#/s/<host>/<session_id>` (detail),
- * plus `#/embed?host=…&dir=…` (one directory's sessions, for another app to frame: its own tree, below), `#/settings[/<section>]` (General, Models, Start directories, Git repos, Inbox, Status), `#/usage` (the subscription limits), `#/connections` (every Slack / GitHub / Productive / Veranda connection: awake, asleep, ended), `#/inbox` (everything waiting on you), `#/bots` (agent sessions from a recipe; `#/jobs` is its old name), `#/operator` (talk to the fleet by voice), `#/prs` (the GitHub PRs that need you), `#/tasks` (your open Productive tasks), `#/meetings[/<id>]` (meetings and voice memos; `#/memos…` is its old name), `#/brain[/<host>[/<path>]]` (the Brain explorer; `#/notes…` is its old name), `#/arch[/<host>/<id>]` (architecture maps), `#/review/<host>/<session_id>` (the diff reviewer) and `#/review/pr/<host>/<owner>/<repo>/<n>[/from/<host>/<session_id>]` (the diff reviewer over a PR, with no session; `from`: Back returns to that session).
+ * plus `#/embed?host=…&dir=…` (one directory's sessions, for another app to frame: its own tree, below), `#/settings[/<section>]` (Hosts, General, Models, Start directories, Git repos, Host load, Usage limits, Status, then one page per feature; `#/settings/hosts/<name>` one host's page), `#/usage` (the subscription limits), `#/connections` (every Slack / GitHub / Productive / Veranda connection: awake, asleep, ended), `#/inbox` (everything waiting on you), `#/bots` (agent sessions from a recipe; `#/jobs` is its old name), `#/operator` (talk to the fleet by voice), `#/prs` (the GitHub PRs that need you), `#/tasks` (your open Productive tasks), `#/meetings[/<id>]` (meetings and voice memos; `#/memos…` is its old name), `#/brain[/<host>[/<path>]]` (the Brain explorer; `#/notes…` is its old name), `#/arch[/<host>/<id>]` (architecture maps), `#/review/<host>/<session_id>` (the diff reviewer) and `#/review/pr/<host>/<owner>/<repo>/<n>[/from/<host>/<session_id>]` (the diff reviewer over a PR, with no session; `from`: Back returns to that session).
  * No server-side SPA fallback needed; the PWA start_url is `/#/`. Desktop and mobile use the
  * same routes, so links work across both.
  */
@@ -86,6 +86,9 @@ function FleetApp() {
                     <ListScreen />
                   </Route>
                   <Route path="/settings/:section?">
+                    <SettingsScreen />
+                  </Route>
+                  <Route path="/settings/hosts/:host">
                     <SettingsScreen />
                   </Route>
                   <Route path="/usage">

@@ -25,11 +25,14 @@ const hhmm = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digi
 /**
  * Settings → Usage: per host, whether each subscription is at its limit and where new sessions
  * go, the fallback settings (config `usage`, saved per host, live at once), and an override that
- * turns the check off for a while.
+ * turns the check off for a while. `host`: that host's card alone (its page in Settings → Hosts).
  */
-export function UsageFallbackPanel() {
+export function UsageFallbackPanel({ host: only }: { host?: string } = {}) {
   const { fleet } = useFleet()
-  const hostsKey = (fleet?.hosts ?? []).map((h) => h.name).join('\n')
+  const hostsKey = (fleet?.hosts ?? [])
+    .map((h) => h.name)
+    .filter((h) => !only || h === only)
+    .join('\n')
   const hosts = useMemo(() => (hostsKey ? hostsKey.split('\n') : []), [hostsKey])
   const [views, setViews] = useState<Record<string, Loaded>>({})
 
@@ -66,7 +69,7 @@ export function UsageFallbackPanel() {
 
   return (
     <div>
-      <p className="py-2 text-xs text-dimmer">
+      <p className={only ? 'hidden' : 'py-2 text-xs text-dimmer'}>
         When a session's subscription is at its limit, it starts on the fallback agent (the other subscription). A session you start is marked in the new-session form
         and can keep its agent; Slack, GitHub, bots and schedules switch on their own, and wait when both are at the limit. Bots and schedules also switch when the
         week's use runs ahead of the week (pace). Each host keeps its own settings; changes apply at once.

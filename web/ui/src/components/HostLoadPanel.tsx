@@ -29,10 +29,14 @@ const why = (err: unknown) => (err instanceof ApiError && (err.status === 404 ||
  * Settings → Host load: every host's load verdict and numbers, its `resources` settings (saved
  * per host, applied live), and what to do about a busy one — let new sessions start for a while,
  * see which sessions use the machine and deactivate one, sample again, restart its web server.
+ * `host`: that host's card alone (its page in Settings → Hosts).
  */
-export function HostLoadPanel() {
+export function HostLoadPanel({ host: only }: { host?: string } = {}) {
   const { fleet } = useFleet()
-  const hostsKey = (fleet?.hosts ?? []).map((h) => h.name).join('\n')
+  const hostsKey = (fleet?.hosts ?? [])
+    .map((h) => h.name)
+    .filter((h) => !only || h === only)
+    .join('\n')
   const hosts = useMemo(() => (hostsKey ? hostsKey.split('\n') : []), [hostsKey])
   const [loads, setLoads] = useState<Record<string, Loaded>>({})
 
@@ -71,7 +75,7 @@ export function HostLoadPanel() {
 
   return (
     <div>
-      <p className="py-2 text-xs text-dimmer">
+      <p className={cn('py-2 text-xs text-dimmer', only && 'hidden')}>
         While a host is under heavy load, a session you start there asks first and the automatic ones (Slack, GitHub, bots, schedule) wait until it recovers. Send,
         peek and kill always work. Each host keeps its own settings; changes apply at once.
       </p>

@@ -841,6 +841,9 @@ export interface AutoNameRun {
 export interface Health {
   name: string
   version: string
+  /** The commit this server's checkout runs (null: unknown; older servers omit it). */
+  commit?: string | null
+  committedAt?: string | null
   apiVersion: number
   self: string
   uptime: number
@@ -2736,4 +2739,99 @@ export interface ArchitecturesResponse {
     lastMap: ArchitectureBuild | null
   })[]
   saved?: boolean
+}
+
+/** The fleet-wide roles one host's config names (web/lib/hosts.mjs fleetRoles); unset → null. */
+export interface FleetRoles {
+  defaultHost: string | null
+  grouping: string | null
+  inbox: string | null
+  slack: string | null
+  slackBridges: Record<string, string>
+  slackSpawn: string | null
+  github: string | null
+  githubBridges: Record<string, string>
+  productive: string | null
+  productiveBridges: Record<string, string>
+  veranda: string | null
+  focus: string | null
+  /** web.operator.hosts in order (first reachable runs it); [] when unset. */
+  operator: string[]
+}
+
+/** One role a host has (Settings → Hosts). */
+export interface HostRole {
+  id: string
+  label: string
+  detail?: string
+}
+
+/** How the serving host's config reaches a host (`hosts.<name>`); a token by its source only. */
+export interface HostConnection {
+  ssh: string | null
+  editorSsh: string | null
+  web: string | null
+  webProxy: string | null
+  webConnect: string | null
+  fleetBin: string | null
+  token: { source: 'file'; file: string } | { source: 'keychain'; service: string } | null
+}
+
+export interface HostEntry {
+  name: string
+  /** The server this page comes from. */
+  self: boolean
+  /** Listed under `hosts` (false: only `self`). */
+  configured: boolean
+  shared: boolean
+  connection: HostConnection
+  roles: HostRole[]
+}
+
+/** GET /api/hosts: every configured host as the serving server's config sees it. */
+export interface HostsResponse {
+  self: string
+  roles: FleetRoles
+  /** Roles Settings → Hosts may move → the config key it writes. */
+  editable: Record<string, string>
+  /** Why each other role is read-only there. */
+  locked: Record<string, string>
+  hosts: HostEntry[]
+}
+
+/** GET /api/hosts/:host/info: that host's own answer. */
+export interface HostInfo {
+  host: string
+  version: string
+  apiVersion: number
+  commit: string | null
+  committedAt: string | null
+  startedAt: number
+  uptime: number
+  platform: string
+  /** false: config `spawn: false` (no agent sessions there). */
+  spawn: boolean
+  /** It runs a relay (`web.relay`). */
+  relay: boolean
+  /** It watches its load (`resources.enabled`). */
+  load: boolean
+  /** It can restart its own web server. */
+  restart: boolean
+  /** The roles its own config names. */
+  roles: FleetRoles
+}
+
+/** POST /api/hosts/:host/roles */
+export interface HostRolesBody {
+  roles: Partial<Record<string, string | null>>
+  /** The Inbox's settings, carried to the new Inbox host. */
+  inbox?: Partial<InboxSettings>
+  dryRun?: boolean
+}
+export interface HostRolesResult {
+  host: string
+  roles: FleetRoles
+  written: string[]
+  dryRun: boolean
+  restart: boolean
 }

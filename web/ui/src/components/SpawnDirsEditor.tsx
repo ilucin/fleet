@@ -36,6 +36,7 @@ const CHECK_DEBOUNCE_MS = 600
  * shared: Save writes the same list to every reachable host (each validates its own paths
  * first — a dry run on all of them, then the writes), so the hosts' configs stay in sync.
  * Shared sheds (`hosts.<name>.shared`) are left out: their config is not the user's alone.
+ * `host`: that host's column alone (its page in Settings → Hosts); Save still writes every host.
  * A hidden entry (eye toggle) stays allowed for spawns — e.g. an app's embedded panel starting
  * sessions in its own dir — but is left out of the New session menu.
  */
@@ -46,10 +47,13 @@ const ownHostsKey = (hosts: { name: string; shared?: boolean }[] | undefined) =>
     .map((h) => h.name)
     .join('\n')
 
-export function SpawnDirsEditor() {
+export function SpawnDirsEditor({ host: only }: { host?: string } = {}) {
   const { fleet, applyFleet, refresh } = useFleet()
   const hostsKey = ownHostsKey(fleet?.hosts)
   const hosts = useMemo(() => (hostsKey ? hostsKey.split('\n') : []), [hostsKey])
+  // On a host's page (Settings → Hosts → <host>): only its column; the list is still one for the
+  // fleet, so Save writes it (the other hosts' paths unchanged) to every host.
+  const shown = useMemo(() => (only ? hosts.filter((h) => h === only) : hosts), [only, hosts])
   const self = fleet?.self
 
   const [loads, setLoads] = useState<Record<string, Load>>({})
@@ -219,7 +223,7 @@ export function SpawnDirsEditor() {
 
   const sharedNames = fleet.hosts.filter(isShared).map((h) => h.name)
   const allFailed = hosts.length > 0 && hosts.every((h) => loads[h]?.state === 'error')
-  const cols = hosts.length
+  const cols = shown.length
 
   return (
     <div className="space-y-3 py-3">
@@ -264,7 +268,7 @@ export function SpawnDirsEditor() {
           >
             <div aria-hidden className="hidden gap-2 px-0.5 text-[0.6875rem] font-medium text-dimmer md:grid md:grid-cols-[9rem_repeat(var(--cols),minmax(0,1fr))_auto]">
               <span>Label</span>
-              {hosts.map((h) => (
+              {shown.map((h) => (
                 <span key={h} className="truncate">
                   {h}
                 </span>
@@ -324,7 +328,7 @@ export function SpawnDirsEditor() {
                       <Trash2Icon />
                     </Button>
                   </div>
-                  {hosts.map((h) => {
+                  {shown.map((h) => {
                     const id = `sd-${r.key}-${h}`
                     const value = r.paths[h] ?? ''
                     const v = value.trim()

@@ -61,8 +61,8 @@ import:
   - A request URL that cannot be parsed answers 400 `bad request url`.
 
 > spec: §api.health
-- `GET /api/health` answers `{ name, version, apiVersion, self, uptime, now, autoName, grouping, briefs, inbox, stacks }`.
-  - `name` is `fleet-web`; `version` is the web app's `package.json` version; `apiVersion` is `1`; `uptime` is in whole seconds; `now` is epoch ms.
+- `GET /api/health` answers `{ name, version, commit, committedAt, apiVersion, self, uptime, now, autoName, grouping, briefs, inbox, stacks }`.
+  - `name` is `fleet-web`; `version` is the web app's `package.json` version; `commit` (short hash) and `committedAt` (ISO time) are the last commit of the checkout the server started from, read once at start, both `null` when git cannot tell; `apiVersion` is `1`; `uptime` is in whole seconds; `now` is epoch ms.
   - `autoName` is `web.autoName` with `lastRun`; `grouping` is `{ enabled, host, lastRun }`; `briefs`, `inbox` and `stacks` are their modules' status.
   - It never needs the auth token, as the access module says.
 

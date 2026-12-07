@@ -1,5 +1,5 @@
 ---
-description: "The web UI's shell and navigation: hash routes, the phone and desktop layouts, the session list with its search, filters and rows, the desktop top bar, host rail, board flyout, command palette and keyboard shortcuts, the scratchpad, Settings with its General and Status sections, the setup screen, what each browser keeps, and the polling of `/api/fleet`."
+description: "The web UI's shell and navigation: hash routes, the phone and desktop layouts, the session list with its search, filters and rows, the desktop top bar, host rail, board flyout, command palette and keyboard shortcuts, the scratchpad, Settings with its General and Status sections (its Hosts section is the hosts module's), the setup screen, what each browser keeps, and the polling of `/api/fleet`."
 key: shell
 import:
   - internal/fleet
@@ -44,7 +44,7 @@ import:
 > spec: §shell.hash-routes
 - The :WebUi: routes on the :HashRoute:, the same in both layouts, so a link opens the same screen on a phone and a desktop.
   - `#/` is the :SessionList:; `#/s/<host>/<session id>` is that :Session:'s screen.
-  - `#/settings[/<section>]` is Settings (§shell.settings-sections).
+  - `#/settings[/<section>]` is Settings (§shell.settings-sections); `#/settings/hosts/<name>` is one host's page (§hosts.settings-page).
   - `#/usage`, `#/connections`, `#/inbox`, `#/bots`, `#/operator`, `#/prs…`, `#/tasks…`, `#/memos[/<id>]`, `#/brain…`, `#/arch[/<host>/<id>]` belong to their modules.
   - `#/review/<host>/<id>[/root/<root>]`, `#/review/pr/<host>/<owner>/<repo>/<n>[/from/<host>/<id>]` and `#/code/<host>/<id>[/root/<root>]` belong to their modules too.
   - The PWA starts at `/#/`.
@@ -221,7 +221,7 @@ import:
 
 > spec: §shell.phone-header
 - The phone :SessionList: header holds `Fleet`, the status counts, a warning button and the ⋯ menu.
-  - The warning button shows while the :FleetPoll: fails or a shown :Host: is unreachable, and opens `#/settings`.
+  - The warning button shows while the :FleetPoll: fails or a shown :Host: is unreachable, and opens `#/settings/status` while the poll fails, else `#/settings/hosts`.
   - The ⋯ menu lists the work modules of the :ModuleNav: but Operator, a separator, Focus mode, then Usage limits and Settings.
 
 > spec: §shell.phone-filters
@@ -373,18 +373,18 @@ import:
   - Its place and size are kept in `fleet.scratchpad.rect`.
 
 > spec: §shell.settings-sections
-- Settings has these sections, in order: General, Models, Start directories, Git repos, Host load, Usage limits, Status.
-  - Their routes: `general`, `models`, `start-dirs`, `repos`, `load`, `usage`, `status`.
+- Settings has these sections, in order: Hosts, General, Models, Start directories, Git repos, Host load, Usage limits, Status.
+  - Their routes: `hosts`, `general`, `models`, `start-dirs`, `repos`, `load`, `usage`, `status`; `hosts/<name>` opens one host's page under Hosts.
   - Below them, a group headed `Features` has one page per optional feature of the server the :WebUi: loaded from, in the feature registry's order, routed by its `id` and listed whether it is on or off (§feat.ui-nav).
   - The old routes still land: `features` opens the first feature's page, replacing the history entry; `inbox`, `lanes`, `architectures`, `stacks` and `slack` are those features' ids.
-  - Each section other than General and Status belongs to its module.
+  - Each section other than General and Status belongs to its module; Hosts is the hosts module's (§hosts.settings-list-ui).
 
 > spec: §shell.settings-nav
 - On a phone, `#/settings` lists the sections with a hint each, then the `Features` group with each feature's summary as its hint; a section or a feature opens as its own screen titled with its name.
-  - Back from a section goes to `#/settings`; from the list it goes back in history, or to `#/` when there is none.
-  - On a desktop, Settings opens in the pane with the sections and the `Features` group beside it, General by default; ✕ or Esc goes to `#/`.
+  - Back from a section goes to `#/settings`; from a host's page to `#/settings/hosts`, whose screen is titled with the host's name; from the list it goes back in history, or to `#/` when there is none.
+  - On a desktop, Settings opens in the pane with the sections and the `Features` group beside it, Hosts by default; a host's page marks Hosts in the nav and starts with `Hosts / <name>`, `Hosts` linking back; ✕ or Esc goes to `#/`.
   - A feature's route opened before the features have loaded shows `Loading…` until they have.
-  - An unknown section shows the list on a phone and General on a desktop.
+  - An unknown section shows the list on a phone and Hosts on a desktop.
 
 > spec: §shell.settings-general
 - Settings → General holds this browser's :ViewerPrefs: and ends with `Saved in this browser; every session uses them.`.
@@ -393,5 +393,5 @@ import:
   - On a desktop, Keyboard: `Keyboard shortcuts` with `Show`.
 
 > spec: §shell.settings-status
-- Settings → Status shows `Session list` with its freshness (§shell.freshness), then each :Host: with `<n> sessions` or `unreachable: <error>` in red.
+- Settings → Status shows `Session list` with its freshness (§shell.freshness), then a `Hosts` row reading `<n> answering`, or `<k> of <n> unreachable` in red, that opens `#/settings/hosts`; the hosts themselves are listed only there.
   - A folded `Viewport diagnostics` lists the viewport measures and a switch that outlines the app's height.

@@ -105,6 +105,10 @@ import type {
   StackLeadResponse,
   StackSettings,
   HostLoadView,
+  HostInfo,
+  HostRolesBody,
+  HostRolesResult,
+  HostsResponse,
   HostProcesses,
   LoadSettings,
   StacksResponse,
@@ -511,6 +515,12 @@ export const api = {
   setStackLead: (host: string, id: string, session: string | null, { quiet = false, ...o }: Opts & { quiet?: boolean } = {}) =>
     request<StackLeadResponse>(`${hostPath(host)}/stacks/${enc(id)}/lead`, { ...o, method: 'POST', body: { session, ...(quiet ? { quiet: true } : {}) } }),
   /** Settings → Host load (web/lib/load.mjs). */
+  /** Settings → Hosts: every configured host as this server's config sees it. */
+  hostsConfig: (o: Opts = {}) => request<HostsResponse>('/api/hosts', o),
+  /** That host's own build, uptime and roles. */
+  hostInfo: (host: string, o: Opts = {}) => request<HostInfo>(`${hostPath(host)}/info`, o),
+  /** Move a role in that host's config (`dryRun`: only check); applies when its server restarts. */
+  saveHostRoles: (host: string, body: HostRolesBody, o: Opts = {}) => request<HostRolesResult>(`${hostPath(host)}/roles`, { ...o, method: 'POST', body }),
   hostLoad: (host: string, o: Opts = {}) => request<HostLoadView>(`${hostPath(host)}/load`, o),
   setHostLoad: (host: string, patch: Partial<Omit<LoadSettings, 'load' | 'psi'>> & { load?: Partial<LoadSettings['load']>; psi?: Partial<LoadSettings['psi']> }, o: Opts = {}) =>
     request<HostLoadView>(`${hostPath(host)}/load`, { ...o, method: 'PUT', body: patch }),

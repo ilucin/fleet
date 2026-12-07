@@ -187,6 +187,7 @@ exported_concepts:
 > spec: §feat.ui-setup
 - The page shows a field per :FeatureSetting: with its label, key, hint and a Save button.
   - A `host` field is a select of the :Config:'s hosts and `Not set`; the other kinds are text fields with the placeholder shown dimmed.
+  - `inbox.host` is a role moved on every host at once (§hosts.settings-roles-ui): its field shows the value, or `Not set`, read-only with `Change in Hosts → Roles` linking to `#/settings/hosts`.
   - `command` and `path` fields use a monospace font; a `number` field brings up a numeric keypad.
   - Save is enabled while a trimmed field differs from its stored value; it sends only the changed keys, an emptied one as `null`, through §feat.settings-route.
   - After a save the fields show the answered values and `Saved`; a failure shows its message.

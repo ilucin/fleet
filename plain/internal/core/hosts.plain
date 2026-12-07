@@ -1,5 +1,5 @@
 ---
-description: "How a command or a web request reaches another host: the CLI's ssh dispatch, `fleet exec` and `fleet ssh`, web peers and proxying, shared hosts and the relay."
+description: "How a command or a web request reaches another host: the CLI's ssh dispatch, `fleet exec` and `fleet ssh`, web peers and proxying, shared hosts and the relay; and Settings → Hosts: every host with its reachability, build, load, sessions and roles, a page per host, and moving a role on every host."
 key: hosts
 import:
   - internal/fleet
@@ -22,6 +22,19 @@ exported_concepts:
 - :SharedHost: is a :Host: with `hosts.<name>.shared` set to `true` in the :Config: of the machine that reads it: a shared shed, not one of the :User:'s own hosts.
 
 - :HostRoute: is an :HttpApi: route that acts on one named :Host:, such as `/api/hosts/<host>/spawn` or `/api/hosts/<host>/sessions/<id>/peek`.
+
+- :HostRole: is a job the :Config: gives one :Host: for the whole fleet or for this machine, as `{ id, label, detail? }`:
+  - `self` (`This server`, the :WebServer: answering), `default` (`Default host`, `defaultHost`), `shared` (`Shared shed`, a :SharedHost:);
+  - `grouping` (`grouping.host`), `inbox` (`inbox.host`), `slack` (`slack.host`) and `slack-bridge` (a host named in `slack.bridges`, for the hosts it bridges), `slack-spawn` (`slack.spawn.host`);
+  - `github` and `github-bridge` (`github.host`, `github.bridges`), `productive` and `productive-bridge` (`productive.host`, `productive.bridges`), `veranda` (`veranda.host`), `focus` (`web.focus.host`), `operator` (a host of `web.operator.hosts`, with its place in the order);
+  - from the host's own :Config: (§hosts.settings-info): `no-spawn` (`spawn: false`) and `relay` (`web.relay`).
+
+- :FleetRoles: is what one :Config: says of the one-host roles: `{ defaultHost, grouping, inbox, slack, slackBridges, slackSpawn, github, githubBridges, productive, productiveBridges, veranda, focus, operator }`, a host name or `null` each (bridges: `{ "<session host>": "<bridge host>" }`; `operator`: the hosts in order, `[]` when unset).
+
+- :MovableRole: is a role Settings → Hosts may move, with the :Config: key it writes: `inbox` (`inbox.host`). Every other role is read-only there, each with why:
+  - `grouping`: the grouping host keeps the groups, hand edits and lane pins in its own state and the lanes in its :Config:, so a move would start grouping over without them;
+  - `slack`, `github`, `productive`: the bridge's token or account and every live connection live on its host, so a move would cut them; `veranda`: the bridge talks to Veranda through a socket on its own host;
+  - `focus`: the machine the :User: sits at, set on its feature page; `operator`: an ordered list, `web.operator.hosts`; `defaultHost`: each machine's own CLI target.
 
 - :Relay: is the optional HTTP `CONNECT` proxy a :WebServer: runs from `web.relay`, so a :Peer: that cannot reach a host can tunnel through this one.
   - `listen`: `"<ip>:<port>"`, `[…]` for IPv6.
@@ -210,3 +223,56 @@ exported_concepts:
   - `listen` that is not `"<ip>:<port>"` with an IP address, or that is `0.0.0.0` or `::`.
   - `via` that is not a plain `http://host:port` URL (no path, query or credentials).
   - `allow` that is empty or holds anything but exact `host:port` entries (no wildcard, no scheme).
+
+> spec: §hosts.settings-list
+- `GET /api/hosts` answers every configured :Host: as the serving :WebServer:'s :Config: sees it: `{ self, roles, editable, locked, hosts }`.
+  - `roles` is that :Config:'s :FleetRoles:; `editable` maps each :MovableRole: to its key; `locked` maps every other role to why it is read-only.
+  - `hosts` lists :ThisHost: first, then every `hosts.<name>` entry in file order, hosts without `web` included: `{ name, self, configured, shared, connection, roles }`, `roles` its :HostRole: items from this :Config:.
+  - `connection` is `{ ssh, editorSsh, web, webProxy, webConnect, fleetBin, token }`, each `null` when unset; `token` names only where the :Peer:'s token comes from, `{ source: "file", file }` (it wins) or `{ source: "keychain", service }`, or `null`: no token is ever read for it.
+  - With no :Config: it lists the one local :Host:.
+
+  ***acceptance tests***
+  - With `hosts.workstation.webTokenKeychain` `FLEET_WS_TOKEN` and `web.auth` set on this machine, `GET /api/hosts` shows workstation's `token` as `{ source: "keychain", service: "FLEET_WS_TOKEN" }` and nothing of this machine's own `web.auth`.
+
+> spec: §hosts.settings-info
+- `GET /api/hosts/<host>/info` is a :HostRoute: answering that host's own `{ host, version, apiVersion, commit, committedAt, startedAt, uptime, platform, spawn, relay, load, restart, roles }`.
+  - `commit` and `committedAt` are those of `/api/health`; `uptime` is in whole seconds; `spawn` is `false` with `spawn: false`; `relay` is whether it runs a :Relay:; `load` whether it watches its load; `restart` whether it can restart itself.
+  - `roles` is the :FleetRoles: of that host's own :Config:, which may differ from the serving :WebServer:'s.
+
+> spec: §hosts.settings-roles-write
+- `POST /api/hosts/<host>/roles` with `{ roles: { <role>: <host> | null }, inbox?, dryRun? }` is a :HostRoute: that moves roles in that host's own :Config:, with `fleet config set` per key.
+  - Only a :MovableRole: is taken; another role answers 400 `<role> can't be moved from Settings: <why>`, an unknown one 400 `unknown role: <role>`, and an empty `roles` 400.
+  - The named host must be in that host's :Config: (400 `<role>: <name> is not a configured host (<hosts>)`); `null` unsets the role.
+  - `inbox`, when the host becomes the Inbox host, carries the Inbox's settings there: each is checked as `PUT /api/inbox/settings` checks it (400 `inbox: <why>`) and written as `inbox.<key>`; for any other host it is ignored.
+  - The whole :Config: with the writes must still load (400 with why); `dryRun: true` checks and writes nothing.
+  - It answers `{ host, roles, written, dryRun, restart }`: the :FleetRoles: after the move, the keys written, and whether it can restart itself; the move applies when that host's :WebServer: restarts.
+  - Without the fleet CLI it answers 501; a failed write 502.
+
+  ***acceptance tests***
+  - On `laptop`, `POST /api/hosts/laptop/roles` with `{ roles: { inbox: "laptop" }, inbox: { scanMinutes: 30 } }` writes `inbox.host` then `inbox.scanMinutes`; the same with `dryRun: true` writes nothing; `{ roles: { slack: "laptop" } }` answers 400.
+
+> spec: §hosts.settings-list-ui
+- Settings → Hosts lists every host of `GET /api/hosts` in its order (the hosts of `GET /api/fleet` when that fails), each row opening `#/settings/hosts/<name>`.
+  - A row shows a dot, green when `GET /api/fleet` reaches the host, red when not, grey for a host without `web` or not known yet; the host's name and its :HostRole: chips (each with its detail on hover).
+  - Under them: `unreachable: <error>` in red; `ssh only — no web server in the config` for a host without `web`; else `<n> sessions[, <k> working]`, its load verdict when it watches its load (`load ok`, `hot: <reasons>` amber, `critical: <reasons>` red, `load: allowed (override)`), and its `commit`, amber with `(another build)` when it differs from the serving :WebServer:'s.
+  - Each host's info (§hosts.settings-info) is read on opening and every minute.
+
+> spec: §hosts.settings-roles-ui
+- Below the hosts, `Roles` lists Grouping, Inbox, Slack bridge, GitHub bridge, Productive bridge, Veranda bridge, Focus and Default host with the host the serving :Config: names, then `Voice operator` as `<host> → <host>` when set.
+  - A :MovableRole: has a select of the configured hosts and `Not set`; every other role shows its host, or `not set`, with a lock and its `locked` reason; a read-only role nobody has is left out, but Grouping, Inbox and Slack bridge always show.
+  - Under Inbox: `Its schedule, models and rules move with it; dismissed items and usage history stay on the old host. The new host needs a token for a source.`.
+  - A role on which an own host's own :Config: (§hosts.settings-info) names another host than the serving one says `<host>'s own config says <value>.` in amber; Focus and Default host are per machine and never flagged.
+  - Save (`Save to <n> hosts` with more than one) writes to every host of the fleet that is not a :SharedHost:: first a dry run on each reachable one, and when any refuses, `Not saved` with each reason and no host changed; then the move on each, carrying the running Inbox's settings when the Inbox moves.
+  - An unreachable host is listed as skipped. The results list each host with `saved — applies when its web server restarts`, or `saved — restart its web server by hand to apply`, and a button restarts the saved ones that can, the serving one last.
+
+  ***acceptance tests***
+  - With `laptop` and `workstation` reachable and the :SharedHost: `shed`, picking `laptop` for Inbox and pressing `Save to 2 hosts` writes `inbox.host` `laptop` into the :Config: of laptop and of workstation only, and lists both as saved.
+
+> spec: §hosts.settings-page
+- `#/settings/hosts/<name>` is one host's page: `Status`, `Roles`, `Connection`, then the settings that host keeps for itself.
+  - Status: `Reachable` (yes, `no — <error>`, `over ssh only`), `Sessions`, `Fleet` (version, commit and its date, amber with a hint when another build than the serving :WebServer:'s), `Web server` (`up <uptime> · <platform>`, `· restarts by hand` when it cannot restart itself), or its info's error.
+  - Roles: its :HostRole: items with their details, or `No fleet-wide role.`, and a link to Hosts → Roles.
+  - Connection is read-only: ssh (`this machine` for :ThisHost: without one), editor ssh, web URL (`none (ssh only)`), proxy, dialled address, `Token` as `set · Keychain <service>`, `set · file <path>` or `none` (not for :ThisHost:), and the `fleet` binary, ending with `From this server's config (hosts.<name>); change it with fleet config set.`.
+  - For a host in `GET /api/fleet`: Host load, Start directories, Git repos, Usage limits and, while Architectures is active, Architectures, each the same editor as its own section, showing only this host: its load card, its column of the one fleet-wide start directory list (Save still writes the list to every host; a :SharedHost: says `A shared shed keeps its own list; it is not written from here.`), its repos, its usage card, its architectures.
+  - It ends with `Models and Session stacks are one setting for the whole fleet: Settings → Models writes them to every host.`.
+  - For a host without `web` it says `This server reaches <name> over ssh only (no web URL in the config), so its settings can't be edited here.`; an unknown name says `No host <name> in this fleet.` with a link to all hosts.

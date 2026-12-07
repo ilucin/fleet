@@ -5,7 +5,7 @@
 import type { Feature, FeatureId } from '@/api/types'
 
 /** Settings' own sections (not an optional feature), in nav order. */
-export const SECTION_IDS = ['general', 'models', 'start-dirs', 'repos', 'load', 'usage', 'status'] as const
+export const SECTION_IDS = ['hosts', 'general', 'models', 'start-dirs', 'repos', 'load', 'usage', 'status'] as const
 export type SectionId = (typeof SECTION_IDS)[number]
 
 /** The registry's features, in its order: the fallback list for a server that sends none. */
@@ -38,3 +38,6 @@ export function featureState(f: Pick<Feature, 'enabled' | 'ready'>, saved?: bool
 
 /** Is the feature's switch on as the user last left it (this visit's write, else the server's)? Its configuration is dimmed while it is off. */
 export const switchedOn = (f: Pick<Feature, 'enabled'>, saved?: boolean) => saved ?? f.enabled
+
+/** `#/settings/hosts/<name>`: one host's page (Settings → Hosts). */
+export const hostPageHref = (name: string) => `#/settings/hosts/${encodeURIComponent(name)}`

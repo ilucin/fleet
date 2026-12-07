@@ -87,13 +87,17 @@ const EXAMPLE: Draft = {
  * links). Both write to `{out}` (or stdout). Fleet runs them on that host; nothing here is tied to
  * one tool.
  */
-export function ArchitecturesEditor() {
+export function ArchitecturesEditor({ host: only }: { host?: string } = {}) {
   const { fleet } = useFleet()
   const [, navigate] = useLocation()
-  const hostsKey = (fleet?.hosts ?? []).filter((h) => h.ok !== false).map((h) => h.name).join('\n')
+  const hostsKey = (fleet?.hosts ?? [])
+    .filter((h) => h.ok !== false && (!only || h.name === only))
+    .map((h) => h.name)
+    .join('\n')
   const hosts = useMemo(() => (hostsKey ? hostsKey.split('\n') : []), [hostsKey])
   const [host, setHost] = useState<string | null>(null)
-  const current = host ?? fleet?.self ?? hosts[0] ?? null
+  // `host`: that host alone, no picker (its page in Settings → Hosts).
+  const current = only ?? host ?? fleet?.self ?? hosts[0] ?? null
   const [data, setData] = useState<Record<string, ArchitecturesResponse | { error: string }>>({})
   const [drafts, setDrafts] = useState<Record<string, Draft[]>>({})
   const [saving, setSaving] = useState(false)

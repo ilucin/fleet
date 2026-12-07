@@ -127,7 +127,9 @@ export function DesktopShell() {
   const { setTheme, setPalette } = useTheme()
   const [location, navigate] = useLocation()
   const [match, params] = useRoute('/s/:host/:id')
-  const [settingsOpen] = useRoute('/settings/:section?')
+  const [settingsSection] = useRoute('/settings/:section?')
+  const [hostPageOpen] = useRoute('/settings/hosts/:host')
+  const settingsOpen = settingsSection || hostPageOpen
   const [usageOpen] = useRoute('/usage')
   const [connectionsOpen] = useRoute('/connections')
   const [jobsOpen] = useRoute(/^\/(?:bots|jobs)$/)
