@@ -77,13 +77,6 @@ struct SessionListView: View {
             .refreshable { await model.refresh(); await model.loadDormant() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Picker("Scope", selection: $scope) {
-                        ForEach(HostScope.allCases) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                }
                 ToolbarItem(placement: .topBarLeading) { hostMenu }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if model.settings?.memos?.enabled == true && !meeting.isRecording {
@@ -161,6 +154,18 @@ struct SessionListView: View {
     private func kindChips(unread: Int) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                if scope == .shared {
+                    // The scope lives in Settings; this says why others' sessions show, and goes there.
+                    Button { showServer = true } label: {
+                        Label("Shared", systemImage: "person.2.fill").labelStyle(TrailingIconLabel())
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.sky)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .overlay(Capsule().stroke(Theme.sky.opacity(0.5), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Showing shared sheds. Change in Settings")
+                }
                 if unread > 0 {
                     // Web: the list header leads with "<n> unread" (§life.unread-shown).
                     HStack(spacing: 5) {

@@ -9,15 +9,29 @@ struct SetupView: View {
     }
 }
 
-/// Settings (gear on the list): Appearance and Server, each on its own page.
+/// Settings (gear on the list): the list's Private / Shared scope on top, then Appearance and
+/// Server, each on its own page.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @AppStorage("appearance") private var appearance: Appearance = .dark
+    @AppStorage("list.scope") private var scope: HostScope = .private
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("Sessions from", selection: $scope) {
+                        ForEach(HostScope.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                } header: {
+                    Text("Sessions from")
+                } footer: {
+                    Text("Private: your own machines. Shared: the shared sheds, with others' sessions too.")
+                }
                 NavigationLink {
                     AppearanceView()
                 } label: {

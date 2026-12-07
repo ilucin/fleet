@@ -32,7 +32,8 @@ exported_concepts:
 
 > spec: §iosui.list-screen
 - The session list has, top to bottom: a toolbar, a row of kind chips, then the list entries; a search field and pull-to-refresh.
-  - The toolbar holds the host menu on the left, the :IosScope: switch in the middle and the gear (Settings) on the right.
+  - The toolbar holds the host menu on the left and the gear (Settings) on the right; the :IosScope: is chosen in Settings (§ios.settings).
+  - While the :IosScope: is `Shared`, the chip row starts with a `Shared` mark that opens Settings.
   - A round `+` button at the bottom right opens New session (§iosin.new-session-form).
   - A spinner shows until the first `/api/fleet` answer or error.
   - Pull-to-refresh asks `GET /api/fleet` at once.

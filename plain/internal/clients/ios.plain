@@ -59,7 +59,8 @@ exported_concepts:
 - `Sign out` (Settings → Server) stops polling, forgets the URL and the token, clears the hosts, and returns to the Setup screen.
 
 > spec: §ios.settings
-- The gear on the session list opens Settings, a sheet with two rows and `Close`.
+- The gear on the session list opens Settings, a sheet with the scope switch on top, two rows and `Close`.
+  - The scope switch is a segmented `Private` / `Shared` control headed `Sessions from`, with the footer `Private: your own machines. Shared: the shared sheds, with others' sessions too.`; it sets which hosts the session list shows (§iosui.list-filters) and is kept as `list.scope`.
   - `Appearance` shows the current choice and opens the Appearance page.
   - `Server` shows the :IosServer:'s host name, else `—`, and opens the server form (§ios.server-form) with `Sign out`.
 
