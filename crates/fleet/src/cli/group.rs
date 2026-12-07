@@ -16,6 +16,7 @@ use crate::core::grouping::{
     self, Consolidate, Item, MoveTo, Observed, PassOpts, Report, State, ask_model, llm_allowed,
     run_pass, view,
 };
+use crate::core::lanes;
 use crate::error::{Error, Result};
 
 pub struct GroupOpts {
@@ -47,6 +48,11 @@ pub enum Edit {
     Move {
         session: String,
         to: MoveTo,
+    },
+    /// Pin `session` (`host/sessionId`) to a lane, or with `None` unpin it.
+    Lane {
+        session: String,
+        lane: Option<String>,
     },
 }
 
@@ -197,9 +203,20 @@ fn observe_live(o: &GroupOpts) -> Result<(Observed, BTreeMap<String, String>)> {
     Ok((obs, hosts))
 }
 
+fn split_key(session: &str, flag: &str) -> std::result::Result<(String, String), String> {
+    match session.split_once('/') {
+        Some((host, id)) if !host.is_empty() && !id.is_empty() => Ok((host.into(), id.into())),
+        _ => Err(format!("{flag} wants host/sessionId, got \"{session}\"")),
+    }
+}
+
 pub fn run(o: GroupOpts) -> Result<()> {
     let path = grouping::state_path();
     let mut state = State::load_from(&path);
+    let (lanes, warnings) = config::get().grouping.lanes();
+    for w in &warnings {
+        eprintln!("{} {w}", "warning:".yellow());
+    }
 
     if let Some(edit) = &o.edit {
         let now = chrono::Utc::now().timestamp_millis();
@@ -207,12 +224,13 @@ pub fn run(o: GroupOpts) -> Result<()> {
             Edit::Rename { id, label } => grouping::rename_group(&mut state, id, label, now),
             Edit::Create { label } => grouping::create_group(&mut state, label, now).map(drop),
             Edit::Delete { id } => grouping::delete_group(&mut state, id, now),
-            Edit::Move { session, to } => match session.split_once('/') {
-                Some((host, id)) if !host.is_empty() && !id.is_empty() => {
-                    grouping::move_session(&mut state, host, id, to, now).map(drop)
-                }
-                _ => Err(format!("--move wants host/sessionId, got \"{session}\"")),
-            },
+            Edit::Move { session, to } => split_key(session, "--move")
+                .and_then(|(host, id)| grouping::move_session(&mut state, &host, &id, to, now))
+                .map(drop),
+            Edit::Lane { session, lane } => split_key(session, "--lane").and_then(|(host, id)| {
+                lanes::set_lane(&mut state.lanes, &lanes, &host, &id, lane.as_deref(), now)
+                    .map(|()| state.updated_at = Some(now))
+            }),
         }
         .map_err(Error::Other)?;
         if o.dry_run {
@@ -233,6 +251,7 @@ pub fn run(o: GroupOpts) -> Result<()> {
             last_run: state.last_run.clone(),
             groups,
             ungrouped,
+            lanes: lanes::view(&state.lanes, &lanes),
             hosts: BTreeMap::new(),
         };
         return print(&report, o.json, &path, None);
@@ -252,6 +271,7 @@ pub fn run(o: GroupOpts) -> Result<()> {
         dry_run: o.dry_run,
         now: chrono::Utc::now().timestamp_millis(),
         consolidate_every_ms: cfg.consolidate_every_ms(),
+        lanes: lanes.clone(),
     };
     let model = cfg.model();
     let started = Instant::now();
@@ -276,6 +296,7 @@ pub fn run(o: GroupOpts) -> Result<()> {
         last_run: Some(sum),
         groups,
         ungrouped,
+        lanes: lanes::view(&state.lanes, &lanes),
         hosts,
     };
     print(&report, o.json, &path, Some(o.dry_run))
@@ -330,6 +351,26 @@ fn print(r: &Report, json: bool, path: &std::path::Path, dry: Option<bool>) -> R
             );
         }
     }
+    if !r.lanes.is_empty() {
+        let lanes: Vec<String> = r
+            .lanes
+            .iter()
+            .map(|l| {
+                let pinned = l
+                    .members
+                    .iter()
+                    .filter(|m| m.source == lanes::MANUAL)
+                    .count();
+                let pin = if pinned > 0 {
+                    format!(", {pinned} pinned")
+                } else {
+                    String::new()
+                };
+                format!("{} ({}{pin})", l.label, l.members.len())
+            })
+            .collect();
+        println!("\n{} {}", "Lanes:".bold(), lanes.join(" · "));
+    }
     if let Some(s) = &r.last_run {
         let mut line = format!(
             "{}: {} classified, {} kept, {} model call(s), {}ms",
@@ -337,6 +378,9 @@ fn print(r: &Report, json: bool, path: &std::path::Path, dry: Option<bool>) -> R
         );
         if s.merged + s.renamed > 0 {
             line.push_str(&format!(", {} merged, {} renamed", s.merged, s.renamed));
+        }
+        if s.laned > 0 {
+            line.push_str(&format!(", {} put in a lane", s.laned));
         }
         println!("\n{}", line.dimmed());
         if let Some(n) = &s.note {

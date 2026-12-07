@@ -1,25 +1,50 @@
-import { useState } from 'react'
 import { ChevronRightIcon, LayersIcon } from 'lucide-react'
 
+import type { Session } from '@/api/types'
 import { DormantCard } from '@/components/board/DormantCard'
 import { StatusSummaryDots } from '@/components/board/StatusSummaryDots'
 import { SessionRow } from '@/components/SessionRow'
 import { StackColumnMenu } from '@/components/stack/StackColumnMenu'
+import { StackGroup } from '@/components/stack/StackGroup'
+import { useCollapsedGroups } from '@/hooks/useGroups'
 import { useStackLabel } from '@/hooks/useStackLabels'
-import { parseIdList, type BoardColumn } from '@/lib/groups'
+import type { BoardColumn } from '@/lib/groups'
 import { sessionKey } from '@/lib/shortcuts'
-import { storage } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 
-const COLLAPSED_KEY = 'fleet.groupsCollapsed'
+export interface GroupedListProps {
+  columns: BoardColumn[]
+  now: number
+  /** Desktop sidebar: the open session and the keyboard cursor. */
+  selectedKey?: string | null
+  cursorKey?: string | null
+  /** Controlled collapse (the desktop shell keeps its cursor off collapsed sections); default: its own. */
+  collapse?: [string[], (id: string) => void]
+  desktop?: boolean
+}
 
-/** Mobile board: one collapsible section per group / session stack (collapsed ids persist in `fleet.groupsCollapsed`); stacks get a ⋯ menu. */
-export function GroupedList({ columns, now }: { columns: BoardColumn[]; now: number }) {
-  const [collapsed, setCollapsed] = useState<string[]>(() => parseIdList(storage.getJSON(COLLAPSED_KEY)))
-  const toggle = (id: string) => {
-    const next = collapsed.includes(id) ? collapsed.filter((x) => x !== id) : [...collapsed, id]
-    setCollapsed(next)
-    storage.setJSON(COLLAPSED_KEY, next)
+/**
+ * The grouped list (phone: the board and a grouped list; desktop: the sidebar grouped by topic or
+ * lane): one collapsible section per group / session stack / lane (collapsed ids persist in
+ * `fleet.groupsCollapsed`); stack sections get a ⋯ menu. In a lane section a session stack stays
+ * together as one sub-block (StackGroup), and a session pinned to its lane by hand shows a pin.
+ */
+export function GroupedList({ columns, now, selectedKey = null, cursorKey = null, collapse, desktop = false }: GroupedListProps) {
+  const own = useCollapsedGroups()
+  const [collapsed, toggle] = collapse ?? own
+  const row = (c: BoardColumn, s: Session, inStack?: boolean) => {
+    const key = sessionKey(s)
+    return (
+      <SessionRow
+        key={key}
+        session={s}
+        now={now}
+        selected={key === selectedKey}
+        cursor={key === cursorKey && key !== selectedKey}
+        inStack={inStack}
+        pinned={!!c.pinned?.has(key)}
+      />
+    )
   }
 
   return (
@@ -55,11 +80,23 @@ export function GroupedList({ columns, now }: { columns: BoardColumn[]; now: num
               </div>
             ) : null}
             {open ? (
-              <div id={bodyId} className="mt-1 flex flex-col gap-2">
-                {c.sessions.map((s) => (
-                  <SessionRow key={sessionKey(s)} session={s} now={now} />
-                ))}
-                {c.dormant?.map((m) => <DormantCard key={`${m.host}/${m.id}`} member={m} now={now} />)}
+              <div id={bodyId} className={cn('mt-1 flex flex-col', desktop ? 'gap-1.5' : 'gap-2')}>
+                {c.blocks
+                  ? c.blocks.map((b) =>
+                      b.kind === 'stack' ? (
+                        <StackGroup
+                          key={b.key}
+                          stackKey={b.key}
+                          sessions={b.sessions}
+                          renderRow={(s) => row(c, s, true)}
+                          pinned={[selectedKey, cursorKey].filter((k): k is string => !!k)}
+                        />
+                      ) : (
+                        row(c, b.session)
+                      ),
+                    )
+                  : c.sessions.map((s) => row(c, s))}
+                {c.dormant?.map((m) => <DormantCard key={`${m.host}/${m.id}`} member={m} now={now} desktop={desktop} />)}
               </div>
             ) : null}
           </section>

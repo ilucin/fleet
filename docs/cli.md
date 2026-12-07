@@ -53,8 +53,8 @@ the first rung with hits wins. Two hits on the same rung is an error that lists 
 | `fleet ask-done <target>` | ask a tmux session to report itself done once finished: types the [instruction](#ask-done) into it. A session waiting on a prompt is refused |
 | `fleet rename <target> <title> [--no-tmux-sync] [--force] [--json]` | rename the session's one title: Claude's `/rename` (the source of truth), then its tmux session follows as a slug of it (`Fix Login` → `fix-login`, `-2` on a collision) when the tmux session is that Claude session's own (one window, one pane). A session **waiting on a prompt** is held (exit 1; `--json`: exit 3) — typed keys would be its answer; busy sessions are fine (Claude runs `/rename` mid-turn without disturbing the turn). Codex gets `/rename`, pi `/name`; a busy Codex / pi session is held too (`held: "busy"`) — they would queue the text as a message. `--force` overrides the hold. `--json` prints `{ ok, result: renamed\|sent\|held, session_id, pid, host, from, title, held, tmux: { renamed, from, to, note }, message }` |
 | `fleet name [<target> \| --all [--settled]] [--apply \| --adopt-tmux] [--refresh] [--no-tmux-sync]` | suggest a name from what the session is doing and store it as the session's display title (the name cache); only `--apply` sends it as `/rename` (through the same path as `rename`, tmux included). `--adopt-tmux` sends only the adopted tmux names below, never a generated one (the web's periodic pass). A title the brief generator wrote (source `brief`) is served as is, no model call, until `--refresh`. `--all` = every session with a derived (cwd+hash) name. A derived-name session alone in a tmux session somebody named (`fleet new fix-login`) adopts that name (`(tmux)`, no model call) instead of getting a generated one. `--settled` (with `--all`) skips sessions with one prompt and no brief yet — the model reads the brief's Summary and the first three prompts, and a lone first prompt is often just a link. `--refresh` ignores the cache |
-| `fleet group [-a, --all-hosts] [--json] [--apply] [--refresh] [--consolidate] [--input <file\|->] [--cached]` | sort sessions into work-stream groups (the web Board view) — see [Grouping](#grouping). Reads sessions and asks `claude -p`; never sends anything to a session |
-| `fleet group --rename <group id> --label <l>` / `--move <host/id> (--to <group id> \| --label <l>)` / `--create --label <l>` / `--delete <group id>` | edit the stored groups by hand (the Board's rename / drag'n'drop) — see [Grouping](#grouping) |
+| `fleet group [-a, --all-hosts] [--json] [--apply] [--refresh] [--consolidate] [--input <file\|->] [--cached]` | sort sessions into work-stream groups and lanes (the web Board view) — see [Grouping](#grouping). Reads sessions and asks `claude -p`; never sends anything to a session |
+| `fleet group --rename <group id> --label <l>` / `--move <host/id> (--to <group id> \| --label <l>)` / `--create --label <l>` / `--delete <group id>` / `--lane <host/id> (--to <lane id> \| --auto)` | edit the stored groups by hand (the Board's rename / drag'n'drop), pin or unpin a session's lane — see [Grouping](#grouping) |
 | `fleet spawn [prompt] --dir <path> [--harness claude\|codex\|pi] [--name <n>] [--model <id>] [--backend iterm\|tmux] [--tmux-session <s>] [--window]` | start a new agent session in a new tab/pane. `--harness` picks the coding agent (default `claude`; see [Harnesses](#harnesses)). A Codex spawn in tmux answers "Trust this folder?" with "Trust and continue" (the directory was picked explicitly), as the web spawner does. `--model <id>` runs `<harness> --model '<id>'` (letters, digits and `._[]-/:` only — pi's ids are `provider/model`; blank = the harness's default). `--name` is passed as `-n` to Claude and pi; Codex has no such flag (the tmux session carries the name). Default backend: tmux inside tmux, over ssh or off macOS; else iTerm. With tmux, each spawn gets its own tmux session (one session per job) named from `--name` or the dir's basename, sanitised like `fleet new`; a taken `--name` is an error, a taken basename is uniquified (`app-2`). `--tmux-session <s>` opens a window in `s` instead (created if missing). `--ask-done`: the [instruction](#ask-done) goes below the prompt and the session runs in tmux. `--slack <slack-url \| @person> [--slack-for 2h] [--slack-task <instructions>] [--slack-proactive]`: start [connected to Slack](#slack-connections) (tmux, any host whose web server reaches `slack.host`; checked before anything opens). The session starts with no prompt and is connected once it has registered (≤ ~45 s); the prompt goes in last in the connection's intro, as the owner's request to start on — so it never works on it, or reaches Slack another way, before it knows it is connected. Max 4000 chars. If the connection fails, the session stays, idle, and the prompt was not sent |
 | `fleet harness list [--json] [--no-models]` | the [harnesses](#harnesses) on this host: id, label, launch command, `installed`, and the models each offers for a picker. `-H <host>` asks another machine |
 | `fleet spawn --from <target> [prompt] [--name <n>] [--model <id>] [--backend …]` | continue a session's work in a new one: same host (with `-H`, the host the session is on) and its cwd (`--dir` overrides), first prompt = its [brief](#briefs)'s continue prompt (summary, origin, PRs, worktree, then a `---` line), then a blank line and `prompt` — the task (default: pick up where it left off). The prompt goes through a file under `~/.claude/fleet-handoffs/`, like a handoff. Errors when the session has no brief yet. `-n` prints the launch command and the prompt and writes nothing |
@@ -458,6 +458,29 @@ and keeps them stable across runs. State: `$FLEET_GROUPS_STATE`, else
   - `--create --label <l>` — a new, empty group (`source: "manual"`, the label not another
     group's). A `manual` group stays, empty or not, until `--delete <group id>`, which refuses
     a group that still has sessions.
+  - `--lane <host/id> --to <lane id>` — pins the session to that lane (`manual`: no pass moves
+    it); `--lane <host/id> --auto` unpins it, and the next pass places it again.
+
+**Lanes.** Besides its topic group, every session is in exactly one *lane*: a kind of work you
+define up front in `grouping.lanes` (absent: `mine` "My work", the default, and `review`
+"Reviewing" with the rule `{ "pr": "others" }`; `[]` turns lanes off):
+
+```json
+"grouping": { "lanes": [
+  { "id": "mine", "label": "My work", "description": "My own features and fixes", "default": true },
+  { "id": "review", "label": "Reviewing", "description": "Reviewing or testing others' work",
+    "rules": [ { "pr": "others" }, { "prompt": "review" } ] },
+  { "id": "ops", "label": "Ops", "description": "Infra and machines", "rules": [ { "cwd": "infra" } ] } ] }
+```
+
+The same pass places lanes: a pinned session stays; else the first lane whose rule matches (all
+of a rule's `pr` = `mine|others|any`, `prompt`, `cwd`, `name`, `host` must match, text ignoring
+case; no model call); else the model picks one in the same call that places groups, from the
+descriptions; else the default lane (`fallback`, placed again once the model is back). A session
+moves lanes on its own only when its fingerprint changes or a pull request shows up for it; a
+change of `grouping.lanes` places every session that isn't pinned again. `pr` rules need the web
+server that runs grouping: it adds each session's pull request (from its cached `fleet prs`) to
+the input. A bad lane or rule is skipped with a `warning:` on stderr.
 
 `--json` (stable contract):
 
@@ -465,10 +488,12 @@ and keeps them stable across runs. State: `$FLEET_GROUPS_STATE`, else
 { "version": 1, "applied": true, "updatedAt": 1790000000000,
   "lastRun": { "at": 0, "ms": 0, "mode": "noop|incremental|full|consolidate|fallback|dry-run", "ok": true,
                "modelCalls": 0, "classified": 0, "kept": 30, "pruned": 0, "created": 0, "merged": 0,
-               "renamed": 0, "note": "…", "error": "…" },
+               "renamed": 0, "laned": 0, "note": "…", "error": "…" },
   "groups": [ { "id": "g-1a2b3c4d", "label": "Fleet Board", "description": "…", "source": "llm",
                 "members": [ { "host": "laptop", "id": "<session id>", "name": "board-view" } ] } ],
   "ungrouped": [ { "host": "laptop", "id": "…", "name": "…" } ],
+  "lanes": [ { "id": "review", "label": "Reviewing", "description": "…", "default": false,
+               "members": [ { "host": "laptop", "id": "…", "source": "manual|rule|llm|fallback" } ] } ],
   "hosts": { "laptop": "ok", "workstation": "unreachable: …" } }
 ```
 

@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { BrainIcon } from 'lucide-react'
 
 import { DormantCard } from '@/components/board/DormantCard'
+import { GroupedList } from '@/components/board/GroupedList'
 import { ClosedSection } from '@/components/ClosedSection'
 import { DormantSection } from '@/components/DormantSection'
 import { SnoozedSection } from '@/components/SnoozedSection'
@@ -15,6 +16,7 @@ import { useNotesHosts } from '@/hooks/useNotes'
 import { useFlip } from '@/hooks/useFlip'
 import { useStackDormant } from '@/hooks/useStackDormant'
 import type { SessionListState } from '@/hooks/useSessionList'
+import type { BoardColumn } from '@/lib/groups'
 import { allSessions, stackRuns } from '@/lib/sessions'
 import { stackHome } from '@/lib/stacks'
 import { sessionKey, withHint } from '@/lib/shortcuts'
@@ -25,14 +27,19 @@ export interface SidebarProps {
   now: number
   cursorKey: string | null
   selectedKey: string | null
+  /** Grouped by topic / lane: the sections (useBoardColumns); null = the flat list. */
+  columns?: BoardColumn[] | null
+  /** The sections' collapsed ids and toggle (the shell keeps the cursor off collapsed ones). */
+  collapse?: [string[], (id: string) => void]
 }
 
-/** Desktop left column under the top bar (TopBar): the session list, snoozed, dormant and recently closed. */
-export function Sidebar({ list, now, cursorKey, selectedKey }: SidebarProps) {
+/** Desktop left column under the top bar (TopBar): the session list (flat, or in sections when grouped), snoozed, dormant and recently closed. */
+export function Sidebar({ list, now, cursorKey, selectedKey, columns = null, collapse }: SidebarProps) {
   const { fleet, error, query, hostSet, view, snoozed, unreachable, setFrozen } = list
   const listRef = useRef<HTMLDivElement>(null)
   useFlip(listRef, view.sessions.map(sessionKey).join(' '))
-  const stackDormant = useStackDormant(view.sessions.filter((s) => s.stack?.id).map(stackHome))
+  // A stack shows its inactive members too (the flat list only; grouped sections show the live ones).
+  const stackDormant = useStackDormant(columns ? [] : view.sessions.filter((s) => s.stack?.id).map(stackHome))
   const entries = stackRuns(view.sessions, new Set(stackDormant.keys()))
   const inStacks = new Set(entries.flatMap((e) => (e.kind === 'stack' ? (stackDormant.get(e.key) ?? []).map((m) => `${m.host}/${m.id}`) : [])))
 
@@ -62,6 +69,10 @@ export function Sidebar({ list, now, cursorKey, selectedKey }: SidebarProps) {
         {/* An unreachable host shows in the top bar (HostRail), not here. */}
         {!fleet ? (
           <SessionListSkeleton />
+        ) : columns && columns.length > 0 ? (
+          <nav aria-label="Sessions">
+            <GroupedList columns={columns} now={now} selectedKey={selectedKey} cursorKey={cursorKey} collapse={collapse} desktop />
+          </nav>
         ) : view.sessions.length > 0 ? (
           <nav aria-label="Sessions" className="flex flex-col gap-1.5">
             {entries.map((e) => {

@@ -10,6 +10,7 @@ import { VoiceNotice } from '@/components/VoiceNotice'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { DormantProvider } from '@/providers/DormantProvider'
 import { FleetProvider } from '@/providers/FleetProvider'
+import { GroupsProvider } from '@/providers/GroupsProvider'
 import { PrefsProvider } from '@/providers/PrefsProvider'
 import { PrsProvider } from '@/providers/PrsProvider'
 import { SettingsProvider } from '@/providers/SettingsProvider'
@@ -70,6 +71,7 @@ function FleetApp() {
       <VoiceProvider>
         <FleetProvider>
         <DormantProvider>
+        <GroupsProvider>
         <PrsProvider>
         <TasksProvider>
           <TooltipProvider>
@@ -155,6 +157,7 @@ function FleetApp() {
           </TooltipProvider>
         </TasksProvider>
         </PrsProvider>
+        </GroupsProvider>
         </DormantProvider>
         </FleetProvider>
       </VoiceProvider>

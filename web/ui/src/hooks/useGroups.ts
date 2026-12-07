@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { ApiError, api, isAbortError } from '@/api/client'
@@ -10,6 +10,10 @@ import {
   applyGroupEdit,
   boardColumns,
   effectiveGroups,
+  GROUP_BY_DEFAULT,
+  laneColumns,
+  lanesOf,
+  parseGroupBy,
   parseIdList,
   parseViewMode,
   regroupToast,
@@ -17,6 +21,7 @@ import {
   stickyColumns,
   withStackColumns,
   type BoardColumn,
+  type GroupBy,
   type GroupEdit,
   type ViewMode,
 } from '@/lib/groups'
@@ -33,12 +38,19 @@ export function useViewMode(): [ViewMode, (v: ViewMode) => void] {
   return usePersistentState<ViewMode>('fleet.view', 'list', parseViewMode)
 }
 
+/** `fleet.groupBy.list` (default none) / `fleet.groupBy.board` (default topic): what that view groups by, as stored. */
+export function useGroupBy(view: ViewMode): [GroupBy, (v: GroupBy) => void] {
+  return usePersistentState<GroupBy>(`fleet.groupBy.${view}`, GROUP_BY_DEFAULT[view], (raw) => parseGroupBy(view, raw))
+}
+
 /**
- * /api/groups, polled every 30s only while `enabled` (the Board is on screen). A 404 or
- * any error (older server, grouping host unreachable) leaves `groups` null — the board then
- * groups by repo client-side. `run()` is "Regroup now" (POST /api/groups/run) with a toast.
+ * /api/groups, polled every 30s only while `enabled` (something on screen needs it: the Board, a
+ * grouped list, the session header's lane). A 404 or any error (older server, grouping host
+ * unreachable) leaves `groups` null — the board then groups by repo client-side. `run()` is
+ * "Regroup now" (POST /api/groups/run) with a toast. One instance app-wide (GroupsProvider);
+ * views read it through `useGroups`.
  */
-export function useGroups(enabled: boolean) {
+export function useGroupsSource(enabled: boolean): GroupsState {
   const [groups, setGroups] = useState<GroupsResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
@@ -101,7 +113,7 @@ export function useGroups(enabled: boolean) {
         if (editing.current === 1) setGroups(res)
       } catch (err) {
         failed = true
-        toast.error((err as Error)?.message || (e.op === 'rename' ? 'Rename failed' : 'Move failed'))
+        toast.error((err as Error)?.message || (e.op === 'rename' ? 'Rename failed' : e.op === 'lane' ? 'Lane change failed' : 'Move failed'))
       } finally {
         editing.current -= 1
         if (failed && editing.current === 0) refresh()
@@ -113,18 +125,54 @@ export function useGroups(enabled: boolean) {
   /** Only the server's groups can be edited — not the repo fallback drawn client-side. */
   const editable = !!groups?.enabled
 
-  return { groups, error, loaded, running: busy, refresh, run, edit, editable }
+  return useMemo(() => ({ groups, error, loaded, running: busy, refresh, run, edit, editable }), [groups, error, loaded, busy, refresh, run, edit, editable])
 }
 
-export type GroupsState = ReturnType<typeof useGroups>
+export interface GroupsState {
+  groups: GroupsResponse | null
+  error: string | null
+  loaded: boolean
+  running: boolean
+  refresh: () => void
+  run: () => Promise<void>
+  edit: (e: GroupEdit) => Promise<void>
+  editable: boolean
+}
+
+const IDLE: GroupsState = {
+  groups: null,
+  error: null,
+  loaded: false,
+  running: false,
+  refresh: () => {},
+  run: async () => {},
+  edit: async () => {},
+  editable: false,
+}
+
+/** The shared groups state, and `claim()`: poll while I am on screen (returns the release). */
+export const GroupsContext = createContext<{ state: GroupsState; claim: () => () => void } | null>(null)
+
+/**
+ * The app's one /api/groups state; it polls while at least one caller passes `enabled` (one
+ * shared poll, however many views read it). Outside GroupsProvider (the embed view): idle, no groups.
+ */
+export function useGroups(enabled: boolean): GroupsState {
+  const ctx = useContext(GroupsContext)
+  const claim = ctx?.claim
+  useEffect(() => (enabled && claim ? claim() : undefined), [enabled, claim])
+  return ctx?.state ?? IDLE
+}
+
 
 const ORDER_KEY = 'fleet.boardOrder'
 
 /**
- * The board's columns for `sessions` (already filtered), in a sticky order remembered in
- * `fleet.boardOrder`: a column keeps its place while statuses change; new ones are appended.
+ * The board's columns for `sessions` (already filtered). By topic: in a sticky order remembered in
+ * `fleet.boardOrder` — a column keeps its place while statuses change; new ones are appended.
  * Session stacks become their own columns first (withStackColumns), so their ids are remembered too.
- * `moveColumn` is a drag on the board (per browser, like the rest of that order).
+ * `moveColumn` is a drag on the board (per browser, like the rest of that order). By lane: one
+ * column per lane in config order, stacks kept whole inside them (laneColumns), no reordering.
  */
 export function useBoardColumns(
   enabled: boolean,
@@ -135,22 +183,37 @@ export function useBoardColumns(
   hosts: ReadonlySet<string> | null = null,
   /** The session search: dormant cards that do not match are left out. */
   query = '',
+  by: 'topic' | 'lane' = 'topic',
 ): { columns: BoardColumn[]; moveColumn: (id: string, before: string | null) => void } {
   const [order, setOrder] = useState<string[]>(() => parseIdList(storage.getJSON(ORDER_KEY)))
   const { index } = useDormant()
+  const lanes = useMemo(() => (enabled && by === 'lane' ? laneColumns(sessions, lanesOf(groups)) : null), [enabled, by, sessions, groups])
   const sticky = useMemo(() => {
-    if (!enabled) return null
+    if (!enabled || by !== 'topic') return null
     const dormantOf = (m: GroupMember) => {
       if (hosts && !hosts.has(m.host)) return null
       const d = dormantMember(m, index)
       return d && matchesDormantMember(d, query) ? d : null
     }
     return stickyColumns(withStackColumns(boardColumns(sessions, effectiveGroups(groups, allSessions(fleet)).groups, dormantOf), sessions), order)
-  }, [enabled, sessions, groups, fleet, order, index, hosts, query])
+  }, [enabled, by, sessions, groups, fleet, order, index, hosts, query])
   if (sticky && (sticky.order.length !== order.length || sticky.order.some((id, i) => id !== order[i]))) setOrder(sticky.order)
   useEffect(() => {
     storage.set(ORDER_KEY, JSON.stringify(order))
   }, [order])
   const moveColumn = useCallback((id: string, before: string | null) => setOrder((o) => reorderColumns(o, id, before)), [])
-  return { columns: sticky?.columns ?? [], moveColumn }
+  return { columns: lanes ?? sticky?.columns ?? [], moveColumn }
+}
+
+const COLLAPSED_KEY = 'fleet.groupsCollapsed'
+
+/** The collapsed section ids (`fleet.groupsCollapsed`, shared by every grouped list) and a toggle. */
+export function useCollapsedGroups(): [string[], (id: string) => void] {
+  const [collapsed, setCollapsed] = useState<string[]>(() => parseIdList(storage.getJSON(COLLAPSED_KEY)))
+  const toggle = (id: string) => {
+    const next = collapsed.includes(id) ? collapsed.filter((x) => x !== id) : [...collapsed, id]
+    setCollapsed(next)
+    storage.setJSON(COLLAPSED_KEY, next)
+  }
+  return [collapsed, toggle]
 }

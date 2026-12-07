@@ -135,6 +135,8 @@ const grouper = config.grouping.enabled
       cli,
       getFleet: () => fleetAccess.buildFleet(),
       peekFleet: () => fleetAccess.peekFleet(),
+      // Cached (`fleet prs` refreshes on its own schedule): never a GitHub round-trip per pass.
+      getPrs: () => cli.prs({ refresh: false, timeoutMs: 20 * 1000 }),
       self: config.self,
       intervalMs: config.grouping.intervalMinutes * 60 * 1000,
       log,

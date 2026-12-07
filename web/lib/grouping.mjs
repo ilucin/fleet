@@ -41,6 +41,47 @@ function publicGroups(report) {
   }));
 }
 
+/** A report's lanes (configured order), reduced to what the API serves; [] when lanes are off. */
+function publicLanes(report) {
+  return (report?.lanes ?? []).map((l) => ({
+    id: String(l.id),
+    label: String(l.label),
+    description: l.description ?? null,
+    default: l.default === true,
+    members: (l.members ?? []).map((m) => ({ host: String(m.host), id: String(m.id), source: String(m.source ?? 'llm') })),
+  }));
+}
+
+/**
+ * The fleet body with `pr: { pr, author, mine }` on every session that works on one of `prs`
+ * (`fleet prs --json` of this host): a session in a linked worktree of the PR's repo on its head
+ * branch (or `pr-<n>`, a fork's PR checked out by `fleet pr checkout`), as the web UI links them.
+ * A repo's main checkout never links. Lane rules (`pr: mine | others`) read it; nothing else does.
+ */
+export function withPrHints(fleet, prs) {
+  const user = String(prs?.user ?? '').toLowerCase();
+  const byBranch = new Map();
+  for (const p of prs?.prs ?? []) {
+    if (!p?.owner || !p?.repo || !p?.number) continue;
+    const repo = `${p.owner}/${p.repo}`.toLowerCase();
+    for (const b of [p.headBranch, `pr-${p.number}`]) if (b && !byBranch.has(`${repo} ${b}`)) byBranch.set(`${repo} ${b}`, p);
+  }
+  if (!byBranch.size || !fleet?.hosts) return fleet;
+  return {
+    ...fleet,
+    hosts: fleet.hosts.map((h) => ({
+      ...h,
+      sessions: (h?.sessions ?? []).map((s) => {
+        const g = s?.git;
+        const p = g?.linked && g.repo && g.branch ? byBranch.get(`${String(g.repo).toLowerCase()} ${g.branch}`) : null;
+        if (!p) return s;
+        const author = String(p.author ?? '');
+        return { ...s, pr: { pr: `${p.owner}/${p.repo}#${p.number}`, author, mine: !!user && author.toLowerCase() === user } };
+      }),
+    })),
+  };
+}
+
 export const DISABLED_GROUPS = Object.freeze({
   enabled: false,
   host: null,
@@ -49,6 +90,7 @@ export const DISABLED_GROUPS = Object.freeze({
   updatedAt: null,
   lastRun: null,
   groups: [],
+  lanes: [],
 });
 
 /**
@@ -57,6 +99,8 @@ export const DISABLED_GROUPS = Object.freeze({
  *   getFleet     () => Promise<fleet body> — a fresh merged fleet (`handleApi.buildFleet`)
  *   peekFleet    () => fleet body|null — the warm snapshot, if any (`handleApi.peekFleet`); the
  *                change check uses only this, so it never causes discovery on its own
+ *   getPrs       () => Promise<`fleet prs --json` body|null> — this host's cached PR list, for
+ *                the lane rules on pull requests (absent or failing: sessions carry no `pr`)
  *   self         this host's name (the `host` field of the response)
  *   intervalMs   scheduled run period; checkMs: the "new sessions?" check period
  *   minGapMs     no change-triggered run sooner than this after the last run
@@ -65,6 +109,7 @@ export function createGrouper({
   cli,
   getFleet,
   peekFleet = () => null,
+  getPrs = null,
   self = 'local',
   intervalMs = 10 * 60 * 1000,
   initialDelayMs = 20 * 1000,
@@ -102,7 +147,16 @@ export function createGrouper({
       if (editing) await editing; // the pass must start from the state an edit just wrote
       const at = now();
       try {
-        const fleet = await getFleet();
+        let fleet = await getFleet();
+        if (getPrs) {
+          const prs = await Promise.resolve()
+            .then(getPrs)
+            .catch((err) => {
+              log(`[grouping] no PR list for lanes: ${err?.message ?? err}`);
+              return null;
+            });
+          fleet = withPrHints(fleet, prs);
+        }
         const r = await cli.groupRun({ fleet, refresh });
         report = r;
         const s = r?.lastRun ?? {};
@@ -114,6 +168,7 @@ export function createGrouper({
           mode: s.mode ?? 'noop',
           modelCalls: s.modelCalls ?? 0,
           classified: s.classified ?? 0,
+          laned: s.laned ?? 0,
           ...(s.note ? { note: s.note } : {}),
           ...(s.error ? { error: s.error } : {}),
         };
@@ -146,6 +201,8 @@ export function createGrouper({
       log(`[grouping] edit: ${op.op}`);
       return response();
     })();
+    // Unpinned: the next pass places it again — run one soon rather than in up to 10 minutes.
+    if (op.op === 'lane' && op.lane == null) job.then(() => runOnce('changes')).catch(() => {});
     editing = job.catch(() => {});
     return job;
   }
@@ -192,6 +249,7 @@ export function createGrouper({
       updatedAt: report?.updatedAt ?? null,
       lastRun,
       groups: publicGroups(report),
+      lanes: publicLanes(report),
     };
   }
 

@@ -28,14 +28,16 @@ export interface BoardProps {
    */
   overlayInset: number
   onOpen: (s: Session) => void
+  /** `lane`: the columns are lanes (drops pin a session to a lane). */
+  by?: 'topic' | 'lane'
 }
 
 /**
- * Desktop board, under the top bar (TopBar): horizontal Kanban columns — one per group, cards =
- * sessions. The same search / status / host filters as the list apply to the cards. Columns can be renamed,
+ * Desktop board, under the top bar (TopBar): horizontal Kanban columns — one per group (or per
+ * lane, `by="lane"`), cards = sessions. The same search / status / host filters as the list apply to the cards. Columns can be renamed,
  * reordered and cards dragged between them (BoardColumns).
  */
-export function Board({ list, groups, columns, onMoveColumn, now, cursorKey, selectedKey, overlayInset, onOpen }: BoardProps) {
+export function Board({ list, groups, columns, onMoveColumn, now, cursorKey, selectedKey, overlayInset, onOpen, by = 'topic' }: BoardProps) {
   const { fleet, error, query, hostSet, snoozed, unreachable } = list
   const boardRef = useRef<HTMLDivElement>(null)
 
@@ -96,6 +98,7 @@ export function Board({ list, groups, columns, onMoveColumn, now, cursorKey, sel
             editable={groups.editable}
             onEdit={groups.edit}
             onMoveColumn={onMoveColumn}
+            by={by}
           />
         )}
         {fleet && snoozed.length ? (

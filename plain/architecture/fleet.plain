@@ -42,8 +42,8 @@ boundaries: [crates/*, crates/fleet/src/*, web/*, "!web/tests", "!web/bin", "!we
   - Records what runs, marks it dormant after a reboot and restores it; keeps the done, snoozed and slept states.
 
 - :BriefsAndStacks: is a component "Briefs and stacks" in :Core:.
-  - code: crates/fleet/src/core/brief.rs, crates/fleet/src/core/stack.rs, crates/fleet/src/core/grouping.rs
-  - The session brief and stack files (format, merge rules, storage) and smart grouping of sessions.
+  - code: crates/fleet/src/core/brief.rs, crates/fleet/src/core/stack.rs, crates/fleet/src/core/grouping.rs, crates/fleet/src/core/lanes.rs
+  - The session brief and stack files (format, merge rules, storage) and smart grouping of sessions into topics and lanes.
 
 - :Bots: is a component "Bots and schedules" in :Core:.
   - code: crates/fleet/src/core/jobs.rs, crates/fleet/src/core/schedule.rs, crates/fleet/src/core/gh_watch.rs
@@ -305,8 +305,8 @@ boundaries: [crates/*, crates/fleet/src/*, web/*, "!web/tests", "!web/bin", "!we
   - code: crates/fleet/src/core/stack.rs, web/lib/stacks.mjs
   - owner: :BriefsAndStacks:
 
-- :Groups: lives in :StateFiles: — The board's smart groups of sessions (groups.json).
-  - code: crates/fleet/src/core/grouping.rs, web/lib/grouping.mjs
+- :Groups: lives in :StateFiles: — The board's smart groups and lanes of sessions (groups.json).
+  - code: crates/fleet/src/core/grouping.rs, crates/fleet/src/core/lanes.rs, web/lib/grouping.mjs
   - owner: :BriefsAndStacks:
 
 - :ScheduledSession: lives in :StateFiles: — A one-off session to start later on this host (schedule.json).

@@ -244,16 +244,18 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
   /**
    * A change made on the board: `fleet group --rename <id> --label <l> --json`,
    * `fleet group --move <host/id> (--to <group id> | --label <new group>) --json`,
-   * `fleet group --create --label <l> --json` or `fleet group --delete <id> --json`. Edits the
-   * stored groups only (no discovery, no model call); resolves the report like `--cached`.
+   * `fleet group --create --label <l> --json`, `fleet group --delete <id> --json` or
+   * `fleet group --lane <host/id> (--to <lane> | --auto) --json`. Edits the stored groups only
+   * (no discovery, no model call); resolves the report like `--cached`.
    */
-  async function groupEdit({ op, id, label, host, session, to, timeoutMs: t = 10 * 1000 } = {}) {
+  async function groupEdit({ op, id, label, host, session, to, lane, timeoutMs: t = 10 * 1000 } = {}) {
     const args = ['group'];
     // `--flag=value`: a label starting with "-" must not read as a flag.
     if (op === 'rename') args.push(`--rename=${id}`, `--label=${label}`);
     else if (op === 'move') args.push(`--move=${host}/${session}`, to ? `--to=${to}` : `--label=${label}`);
     else if (op === 'create') args.push('--create', `--label=${label}`);
     else if (op === 'delete') args.push(`--delete=${id}`);
+    else if (op === 'lane') args.push(`--lane=${host}/${session}`, lane ? `--to=${lane}` : '--auto');
     else throw new FleetCliError(`unknown group edit "${op}"`);
     args.push('--json');
     let stdout;
@@ -261,7 +263,13 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
       ({ stdout } = await run(bin, args, { timeout: t, env: { ...process.env, NO_COLOR: '1' } }));
     } catch (err) {
       const e = wrap(err, 'fleet group', t);
-      const why = String(err?.stderr ?? '').replace(/^Error:\s*/, '').trim();
+      // Lane config warnings are not why the edit failed.
+      const why = String(err?.stderr ?? '')
+        .split('\n')
+        .filter((l) => !/^warning:/.test(l))
+        .join('\n')
+        .replace(/^Error:\s*/, '')
+        .trim();
       if (why && !e.timedOut) e.message = why;
       e.refused = !e.timedOut && Boolean(why);
       throw e;

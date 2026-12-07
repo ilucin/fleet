@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 
-import type { GroupsResponse, Session, SessionGroup } from '@/api/types'
+import type { GroupsResponse, Session, SessionGroup, SessionLane } from '@/api/types'
 import {
   BOARD_ORDER_MAX,
   applyGroupEdit,
@@ -10,7 +10,14 @@ import {
   type BoardColumn,
   boardColumns,
   boardOrder,
+  effectiveGroupBy,
   effectiveGroups,
+  groupByOptions,
+  laneColumns,
+  laneOf,
+  lanesOf,
+  listOrder,
+  parseGroupBy,
   fallbackGroups,
   groupsStatusText,
   parseIdList,
@@ -346,5 +353,148 @@ describe('withStackColumns', () => {
     expect(one.map((c) => c.id)).toEqual(['stack:st-1'])
     expect(one[0].stack).toEqual({ id: 'st-1', host: 'laptop' })
     expect(one[0].sessions.map((x) => x.session_id)).toEqual(['a', 'b'])
+  })
+})
+
+// --- lanes ---------------------------------------------------------------------
+
+const lane = (id: string, members: [string, string, string?][], over: Partial<SessionLane> = {}): SessionLane => ({
+  id,
+  label: id,
+  description: null,
+  default: false,
+  members: members.map(([host, id, source]) => ({ host, id, source: source ?? 'llm' })),
+  ...over,
+})
+const keysOf = (ss: Session[]) => ss.map((x) => `${x.host}/${x.session_id}`)
+
+describe('lanesOf / laneOf', () => {
+  test('absent or malformed lanes are off', () => {
+    expect(lanesOf(null)).toEqual([])
+    expect(lanesOf(resp({}))).toEqual([])
+    expect(lanesOf(resp({ lanes: 'x' as unknown as SessionLane[] }))).toEqual([])
+  })
+  test('the lane a session is in, by session id or pid, with its source', () => {
+    const lanes = [lane('mine', [['laptop', 'a']]), lane('review', [['laptop', '42', 'manual']])]
+    expect(laneOf(lanes, s({ session_id: 'a' }))?.lane.id).toBe('mine')
+    expect(laneOf(lanes, s({ session_id: 'b', pid: 42 }))).toMatchObject({ lane: { id: 'review' }, source: 'manual' })
+    expect(laneOf(lanes, s({ session_id: 'c' }))).toBeNull()
+  })
+})
+
+describe('laneColumns', () => {
+  test('one column per lane in config order (empty ones too), Unsorted last only when needed', () => {
+    const lanes = [lane('mine', [['laptop', 'a']]), lane('review', [['laptop', 'b']]), lane('later', [])]
+    const cols = laneColumns([s({ session_id: 'b' }), s({ session_id: 'a' })], lanes)
+    expect(cols.map((c) => c.id)).toEqual(['lane:mine', 'lane:review', 'lane:later'])
+    expect(cols.map((c) => c.lane)).toEqual(['mine', 'review', 'later'])
+    expect(cols[2].sessions).toEqual([])
+    const withUnsorted = laneColumns([s({ session_id: 'a' }), s({ session_id: 'z' })], lanes)
+    expect(withUnsorted.at(-1)).toMatchObject({ id: UNGROUPED_ID, label: 'Unsorted', ungrouped: true })
+    expect(keysOf(withUnsorted.at(-1)!.sessions)).toEqual(['laptop/z'])
+  })
+  test('waiting first, then most recent', () => {
+    const lanes = [lane('mine', [['laptop', 'old'], ['laptop', 'new'], ['laptop', 'wait']])]
+    const cols = laneColumns(
+      [s({ session_id: 'old', updated_at: 1 }), s({ session_id: 'new', updated_at: 5 }), s({ session_id: 'wait', status: 'waiting', updated_at: 0 })],
+      lanes,
+    )
+    expect(keysOf(cols[0].sessions)).toEqual(['laptop/wait', 'laptop/new', 'laptop/old'])
+  })
+  test('pinned keys: members with source manual', () => {
+    const cols = laneColumns([s({ session_id: 'a' }), s({ session_id: 'b' })], [lane('mine', [['laptop', 'a', 'manual'], ['laptop', 'b', 'rule']])])
+    expect([...cols[0].pinned!]).toEqual(['laptop/a'])
+  })
+
+  const st = (id: string, lead?: string) => ({ id, label: `Stack ${id}`, lead: lead ?? null })
+  test("a stack stays whole, in its lead's lane, as one block with the lead first", () => {
+    const lanes = [lane('mine', [['laptop', 'lead']]), lane('review', [['laptop', 'w1'], ['laptop', 'w2']])]
+    const sessions = [
+      s({ session_id: 'w1', stack: st('S', 'lead'), updated_at: 9 }),
+      s({ session_id: 'w2', stack: st('S', 'lead'), updated_at: 8 }),
+      s({ session_id: 'lead', stack: st('S', 'lead'), updated_at: 1 }),
+    ]
+    const cols = laneColumns(sessions, lanes)
+    expect(cols[1].sessions).toEqual([])
+    expect(cols[0].blocks).toHaveLength(1)
+    const b = cols[0].blocks![0]
+    expect(b).toMatchObject({ kind: 'stack', key: 'laptop/S', stack: { id: 'S', host: 'laptop' }, label: 'Stack S' })
+    expect(keysOf(cols[0].sessions)).toEqual(['laptop/lead', 'laptop/w1', 'laptop/w2'])
+  })
+  test('no placed lead: the lane most members are in; a tie goes to the first member', () => {
+    const lanes = [lane('mine', [['laptop', 'a']]), lane('review', [['laptop', 'b'], ['laptop', 'c']])]
+    const many = laneColumns([s({ session_id: 'a', stack: st('S') }), s({ session_id: 'b', stack: st('S') }), s({ session_id: 'c', stack: st('S') })], lanes)
+    expect(keysOf(many[1].sessions).sort()).toEqual(['laptop/a', 'laptop/b', 'laptop/c'])
+    const tie = laneColumns([s({ session_id: 'b', stack: st('S') }), s({ session_id: 'a', stack: st('S') })], lanes)
+    expect(keysOf(tie[1].sessions).sort()).toEqual(['laptop/a', 'laptop/b'])
+    expect(tie[0].sessions).toEqual([])
+  })
+  test('a stack no lane claims goes to Unsorted; a lone shown member is a plain card', () => {
+    const cols = laneColumns([s({ session_id: 'x', stack: st('S') }), s({ session_id: 'y', stack: st('S') }), s({ session_id: 'solo', stack: st('T') })], [lane('mine', [['laptop', 'solo']])])
+    expect(cols[0].blocks).toEqual([{ kind: 'session', session: expect.objectContaining({ session_id: 'solo' }) }])
+    expect(cols[1]).toMatchObject({ ungrouped: true })
+    expect(cols[1].blocks?.[0]).toMatchObject({ kind: 'stack', key: 'laptop/S' })
+  })
+  test('a stack ranks by its most urgent member', () => {
+    const lanes = [lane('mine', [['laptop', 'solo'], ['laptop', 'x'], ['laptop', 'y']])]
+    const cols = laneColumns(
+      [s({ session_id: 'solo', updated_at: 5 }), s({ session_id: 'x', stack: st('S'), updated_at: 1 }), s({ session_id: 'y', stack: st('S'), status: 'waiting', updated_at: 0 })],
+      lanes,
+    )
+    expect(cols[0].blocks!.map((b) => b.kind)).toEqual(['stack', 'session'])
+  })
+})
+
+describe('applyGroupEdit: lane', () => {
+  const base = resp({ lanes: [lane('mine', [['laptop', 'a', 'llm']]), lane('review', [['laptop', 'b', 'rule']])] })
+  test('a lane id moves the member there, pinned', () => {
+    const r = applyGroupEdit(base, { op: 'lane', host: 'laptop', session: 'a', lane: 'review' })
+    expect(r.lanes![0].members).toEqual([])
+    expect(r.lanes![1].members).toEqual([
+      { host: 'laptop', id: 'b', source: 'rule' },
+      { host: 'laptop', id: 'a', source: 'manual' },
+    ])
+  })
+  test('a session in no lane yet is added', () => {
+    const r = applyGroupEdit(base, { op: 'lane', host: 'laptop', session: 'new', lane: 'mine' })
+    expect(r.lanes![0].members.at(-1)).toEqual({ host: 'laptop', id: 'new', source: 'manual' })
+  })
+  test('null keeps its lane, back to auto', () => {
+    const pinned = applyGroupEdit(base, { op: 'lane', host: 'laptop', session: 'a', lane: 'review' })
+    const r = applyGroupEdit(pinned, { op: 'lane', host: 'laptop', session: 'a', lane: null })
+    expect(r.lanes![1].members.at(-1)).toEqual({ host: 'laptop', id: 'a', source: 'llm' })
+  })
+  test('unknown lane or lanes off: unchanged', () => {
+    expect(applyGroupEdit(base, { op: 'lane', host: 'laptop', session: 'a', lane: 'nope' })).toBe(base)
+    const off = resp({})
+    expect(applyGroupEdit(off, { op: 'lane', host: 'laptop', session: 'a', lane: 'mine' })).toBe(off)
+  })
+})
+
+describe('group by', () => {
+  test('parseGroupBy: per view', () => {
+    expect(parseGroupBy('list', 'none')).toBe('none')
+    expect(parseGroupBy('list', 'lane')).toBe('lane')
+    expect(parseGroupBy('board', 'topic')).toBe('topic')
+    expect(parseGroupBy('board', 'none')).toBeUndefined()
+    expect(parseGroupBy('list', 'repo')).toBeUndefined()
+  })
+  test('groupByOptions: lane only while lanes exist', () => {
+    expect(groupByOptions('list', false)).toEqual(['none', 'topic'])
+    expect(groupByOptions('list', true)).toEqual(['none', 'topic', 'lane'])
+    expect(groupByOptions('board', false)).toEqual(['topic'])
+    expect(groupByOptions('board', true)).toEqual(['topic', 'lane'])
+  })
+  test('effectiveGroupBy: a stored lane without lanes falls back to the view default', () => {
+    expect(effectiveGroupBy('list', 'lane', false)).toBe('none')
+    expect(effectiveGroupBy('board', 'lane', false)).toBe('topic')
+    expect(effectiveGroupBy('board', 'lane', true)).toBe('lane')
+    expect(effectiveGroupBy('list', 'topic', false)).toBe('topic')
+    expect(effectiveGroupBy('board', 'none', true)).toBe('topic')
+  })
+  test('listOrder: collapsed sections are skipped', () => {
+    const cols = laneColumns([s({ session_id: 'a' }), s({ session_id: 'b' })], [lane('mine', [['laptop', 'a']]), lane('review', [['laptop', 'b']])])
+    expect(keysOf(listOrder(cols, []))).toEqual(['laptop/a', 'laptop/b'])
+    expect(keysOf(listOrder(cols, ['lane:mine']))).toEqual(['laptop/b'])
   })
 })

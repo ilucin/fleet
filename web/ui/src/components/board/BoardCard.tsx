@@ -1,5 +1,5 @@
 import type { DragEvent } from 'react'
-import { CircleCheckBigIcon } from 'lucide-react'
+import { CircleCheckBigIcon, PinIcon } from 'lucide-react'
 import { Link } from 'wouter'
 
 import type { Session } from '@/api/types'
@@ -31,12 +31,14 @@ export interface BoardCardProps {
   cursor?: boolean
   /** Desktop: open through the shell (cursor + focus handling) instead of plain navigation. */
   onOpen?: (s: Session) => void
+  /** Grouped by lane: the session is pinned to its lane by hand (a small pin). */
+  pinned?: boolean
   /** Board drag'n'drop: the card can be dragged to another column. */
   drag?: { dragging: boolean; onStart: (e: DragEvent) => void; onEnd: () => void }
 }
 
 /** One session on the desktop board: status, a bold title and the unread dot while unread, title (editable in place, see SessionRow), host, subtitle (a done session: its note), status / waiting_for / done, context, age. */
-export function BoardCard({ session: s, now, selected, cursor, onOpen, drag }: BoardCardProps) {
+export function BoardCard({ session: s, now, selected, cursor, onOpen, pinned, drag }: BoardCardProps) {
   const meta = statusMeta(s.status)
   const { title } = useSessionTitle(s)
   // Selecting text in the title field must not drag the card.
@@ -74,6 +76,7 @@ export function BoardCard({ session: s, now, selected, cursor, onOpen, drag }: B
       <div className="flex min-w-0 items-center gap-2">
         {done ? <CircleCheckBigIcon className="size-3 shrink-0 text-primary" aria-hidden /> : <StatusDot status={s.status} className="size-2" />}
         <EditableTitle session={s} scope="card" className={cn('text-sm', unread ? UNREAD_TITLE : READ_TITLE)} />
+        {pinned ? <PinIcon role="img" aria-label="Pinned to this lane" className="size-3 shrink-0 text-dimmer" /> : null}
         <HostBadge host={s.host} className="h-4.5 px-1 text-[0.625rem]" />
         <UnreadDot session={s} />
       </div>

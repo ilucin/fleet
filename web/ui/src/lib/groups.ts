@@ -1,10 +1,10 @@
 // Board view logic: join live sessions with the smart groups from /api/groups, the
 // client-side fallback (group by repo), per-column status summaries and ordering —
 // pure, unit-tested in groups.test.ts.
-import type { GroupMember, GroupRun, GroupsResponse, Session, SessionGroup } from '@/api/types'
+import type { GroupMember, GroupRun, GroupsResponse, LaneMember, Session, SessionGroup, SessionLane } from '@/api/types'
 import type { DormantMember } from '@/lib/dormant'
 import { relTime } from '@/lib/format'
-import { byLastActivity, leadFirst, statusMeta, type StatusKey } from '@/lib/sessions'
+import { byLastActivity, isStackLead, leadFirst, stackKey, statusMeta, type StatusKey } from '@/lib/sessions'
 
 export const UNGROUPED_ID = '__ungrouped__'
 
@@ -24,14 +24,28 @@ export interface BoardColumn {
   stack?: { id: string; host: string } | null
   /** Members a reboot left dormant (not live): dimmed cards with Resume, after the live ones. */
   dormant?: DormantMember[]
+  /** A lane column (grouped by lane): the lane's id. Sessions dropped on it are pinned there. */
+  lane?: string
+  /**
+   * Grouped by lane: what the column shows, in order — single sessions and whole session stacks
+   * (`sessions` is the same sessions flattened, in that order).
+   */
+  blocks?: LaneBlock[]
+  /** Grouped by lane: keys (`host/session_id`) of the sessions pinned to their lane by hand. */
+  pinned?: ReadonlySet<string>
 }
+
+/** One item of a lane column: a session, or a session stack kept whole (its lead first). */
+export type LaneBlock =
+  | { kind: 'session'; session: Session }
+  | { kind: 'stack'; key: string; stack: { id: string; host: string }; label: string; sessions: Session[]; summary: StatusSummary }
 
 export const STACK_COLUMN_PREFIX = 'stack:'
 
 /** The key a group member and a live session share: `host/session_id` (or `host/pid`). */
 export const memberKey = (host: string, id: string) => `${host}/${id}`
 
-function sessionKeys(s: Session): string[] {
+function sessionKeys(s: Pick<Session, 'host' | 'session_id' | 'pid'>): string[] {
   const keys = [memberKey(s.host, s.session_id)]
   if (s.pid != null) keys.push(memberKey(s.host, String(s.pid)))
   return keys
@@ -268,12 +282,14 @@ export type GroupEdit =
   | { op: 'create'; label: string }
   /** An empty group. */
   | { op: 'delete'; id: string }
+  /** Pin a session to lane `lane` (source `manual`); null unpins it (back to auto). */
+  | { op: 'lane'; host: string; session: string; lane: string | null }
   /** Into group `to`, or (with `label`) a new group of that name — an existing one of that name is reused. */
   | { op: 'move'; host: string; session: string; to: string; label?: undefined }
   | { op: 'move'; host: string; session: string; label: string; to?: undefined }
 
 /** The id a group member uses for `s`: its session id, else its pid. */
-export const memberId = (s: Session): string => s.session_id || (s.pid != null ? String(s.pid) : '')
+export const memberId = (s: Pick<Session, 'session_id' | 'pid'>): string => s.session_id || (s.pid != null ? String(s.pid) : '')
 
 /** Id of a group made optimistically on the board, until the server answers with the real one. */
 export const PENDING_PREFIX = 'pending:'
@@ -291,6 +307,7 @@ export function applyGroupEdit(resp: GroupsResponse, edit: GroupEdit): GroupsRes
     return { ...resp, groups: [...resp.groups, g] }
   }
   if (edit.op === 'delete') return { ...resp, groups: resp.groups.filter((g) => g.id !== edit.id) }
+  if (edit.op === 'lane') return applyLaneEdit(resp, edit)
   const member = { host: edit.host, id: edit.session }
   const same = (m: { host: string; id: string }) => m.host === member.host && m.id === member.id
   let groups = resp.groups.map((g) => ({ ...g, members: (g.members ?? []).filter((m) => !same(m)) }))
@@ -306,9 +323,153 @@ export function applyGroupEdit(resp: GroupsResponse, edit: GroupEdit): GroupsRes
   return { ...resp, groups }
 }
 
+/**
+ * The lane op applied locally: a lane id moves the member there, pinned (`manual`); null keeps
+ * it where it is, back to auto (`llm` until the server's next pass reclassifies it).
+ */
+function applyLaneEdit(resp: GroupsResponse, edit: Extract<GroupEdit, { op: 'lane' }>): GroupsResponse {
+  if (!resp.lanes?.length) return resp
+  const same = (m: LaneMember) => m.host === edit.host && m.id === edit.session
+  if (edit.lane == null) {
+    return { ...resp, lanes: resp.lanes.map((l) => (l.members.some(same) ? { ...l, members: l.members.map((m) => (same(m) ? { ...m, source: 'llm' } : m)) } : l)) }
+  }
+  if (!resp.lanes.some((l) => l.id === edit.lane)) return resp
+  const member: LaneMember = { host: edit.host, id: edit.session, source: 'manual' }
+  return {
+    ...resp,
+    lanes: resp.lanes.map((l) => {
+      const members = l.members.filter((m) => !same(m))
+      return l.id === edit.lane ? { ...l, members: [...members, member] } : members.length === l.members.length ? l : { ...l, members }
+    }),
+  }
+}
+
+// --- lanes ------------------------------------------------------------------
+
+/** The lanes of `resp`, in config order; empty = lanes are off (older server / not configured). */
+export function lanesOf(resp: GroupsResponse | null | undefined): SessionLane[] {
+  return Array.isArray(resp?.lanes) ? resp.lanes : []
+}
+
+export const LANE_COLUMN_PREFIX = 'lane:'
+
+/** The lane `s` is in (and how it got there), or null when no lane claims it. */
+export function laneOf(lanes: readonly SessionLane[], s: Pick<Session, 'host' | 'session_id' | 'pid'>): { lane: SessionLane; source: string } | null {
+  const keys = new Set(sessionKeys(s))
+  for (const lane of lanes) {
+    const m = lane.members.find((x) => keys.has(memberKey(x.host, x.id)))
+    if (m) return { lane, source: String(m.source) }
+  }
+  return null
+}
+
+/**
+ * Board / list columns grouped by lane: one per lane, in config order (empty ones too — a place
+ * to drop onto), then "Unsorted" for shown sessions no lane claims yet (only when there are some).
+ * A session stack is never split: it goes whole into its lead's lane, else the lane most of its
+ * shown members are in (a tie: the first member's), and shows as one block (its lead first) when
+ * two or more of its members are shown. Inside a column: waiting first, then most recent — a
+ * stack ranks by its most urgent member.
+ */
+export function laneColumns(sessions: Session[], lanes: readonly SessionLane[]): BoardColumn[] {
+  const owner = new Map<string, number>()
+  const pinned = new Set<string>()
+  lanes.forEach((l, i) => {
+    for (const m of l.members ?? []) {
+      const k = memberKey(m.host, m.id)
+      if (owner.has(k)) continue
+      owner.set(k, i)
+      if (m.source === 'manual') pinned.add(k)
+    }
+  })
+  const laneIdx = (s: Session): number => {
+    for (const k of sessionKeys(s)) {
+      const i = owner.get(k)
+      if (i !== undefined) return i
+    }
+    return -1
+  }
+  const isPinned = (s: Session) => sessionKeys(s).some((k) => pinned.has(k))
+
+  // Units: lone sessions and whole stacks (keyed by the stack's home host, as withStackColumns).
+  type Unit = { lane: number; block: LaneBlock; lead: Session }
+  const stacks = new Map<string, Session[]>()
+  const units: Unit[] = []
+  for (const s of sessions) {
+    const k = stackKey(s)
+    if (!k) continue
+    const list = stacks.get(k)
+    if (list) list.push(s)
+    else stacks.set(k, [s])
+  }
+  const done = new Set<string>()
+  for (const s of sessions) {
+    const k = stackKey(s)
+    if (!k || (stacks.get(k)?.length ?? 0) < 2) {
+      units.push({ lane: laneIdx(s), block: { kind: 'session', session: s }, lead: s })
+      continue
+    }
+    if (done.has(k)) continue
+    done.add(k)
+    const members = stacks.get(k)!
+    const list = leadFirst([...members].sort(byUrgency))
+    units.push({
+      lane: stackLane(members, laneIdx),
+      block: {
+        kind: 'stack',
+        key: k,
+        stack: { id: s.stack!.id, host: s.stack!.host || s.host },
+        label: s.stack!.label || s.stack!.id,
+        sessions: list,
+        summary: statusSummary(list),
+      },
+      // The most urgent member ranks the stack.
+      lead: [...members].sort(byUrgency)[0],
+    })
+  }
+
+  const byLane: Unit[][] = lanes.map(() => [])
+  const unsorted: Unit[] = []
+  for (const u of units) (u.lane < 0 ? unsorted : byLane[u.lane]).push(u)
+  const column = (units: Unit[], base: Omit<BoardColumn, 'sessions' | 'summary' | 'blocks' | 'pinned'>): BoardColumn => {
+    const blocks = units.sort((a, b) => byUrgency(a.lead, b.lead)).map((u) => u.block)
+    const list = blocks.flatMap((b) => (b.kind === 'session' ? [b.session] : b.sessions))
+    const pins = new Set(list.filter(isPinned).map((s) => memberKey(s.host, s.session_id)))
+    return { ...base, sessions: list, summary: statusSummary(list), blocks, pinned: pins }
+  }
+  const cols = lanes.map((l, i) =>
+    column(byLane[i], { id: `${LANE_COLUMN_PREFIX}${l.id}`, label: l.label || l.id, description: l.description ?? null, source: 'lane', ungrouped: false, lane: l.id }),
+  )
+  if (unsorted.length) cols.push(column(unsorted, { id: UNGROUPED_ID, label: 'Unsorted', description: 'In no lane yet', source: 'none', ungrouped: true }))
+  return cols
+}
+
+/** A stack's lane (index, -1 = none): its lead's, else the most common among its members (a tie: the first member's). */
+function stackLane(members: Session[], laneIdx: (s: Session) => number): number {
+  const lead = members.find(isStackLead)
+  if (lead && laneIdx(lead) >= 0) return laneIdx(lead)
+  const counts = new Map<number, number>()
+  for (const s of members) {
+    const i = laneIdx(s)
+    if (i >= 0) counts.set(i, (counts.get(i) ?? 0) + 1)
+  }
+  if (!counts.size) return -1
+  const max = Math.max(...counts.values())
+  for (const s of members) {
+    const i = laneIdx(s)
+    if (i >= 0 && counts.get(i) === max) return i
+  }
+  return -1
+}
+
 /** Sessions in board order (columns left→right, cards top→bottom) — the j/k cursor order. */
 export function boardOrder(columns: BoardColumn[]): Session[] {
   return columns.flatMap((c) => c.sessions)
+}
+
+/** Sessions in a grouped list's order, sections collapsed (`collapsed` ids) left out — the j/k cursor order. */
+export function listOrder(columns: BoardColumn[], collapsed: readonly string[]): Session[] {
+  return columns.filter((c) => !collapsed.includes(c.id)).flatMap((c) => c.sessions)
 }
 
 /** "grouped 3m ago · 1 model call", "fallback: by repo", "grouping failed 2m ago". */
@@ -344,3 +505,21 @@ export function parseIdList(raw: unknown): string[] {
 
 export type ViewMode = 'list' | 'board'
 export const parseViewMode = (raw: string): ViewMode | undefined => (raw === 'list' || raw === 'board' ? raw : undefined)
+
+/** How a view groups its sessions: the List `none` / `topic` / `lane`, the Board `topic` / `lane`. */
+export type GroupBy = 'none' | 'topic' | 'lane'
+export const GROUP_BY_DEFAULT: Record<ViewMode, GroupBy> = { list: 'none', board: 'topic' }
+/** The options a view offers (`lane` only while lanes exist). */
+export function groupByOptions(view: ViewMode, lanes: boolean): GroupBy[] {
+  const opts: GroupBy[] = view === 'list' ? ['none', 'topic'] : ['topic']
+  return lanes ? [...opts, 'lane'] : opts
+}
+/** `fleet.groupBy.list` / `fleet.groupBy.board`: a value that view offers, else undefined (→ its default). */
+export function parseGroupBy(view: ViewMode, raw: string): GroupBy | undefined {
+  return raw === 'lane' || raw === 'topic' || (raw === 'none' && view === 'list') ? raw : undefined
+}
+/** What the view groups by now: the stored choice, but `lane` falls back to the view's default while lanes are off. */
+export function effectiveGroupBy(view: ViewMode, stored: GroupBy, lanes: boolean): GroupBy {
+  if (stored === 'lane' && !lanes) return GROUP_BY_DEFAULT[view]
+  return groupByOptions(view, true).includes(stored) ? stored : GROUP_BY_DEFAULT[view]
+}

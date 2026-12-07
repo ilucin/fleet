@@ -1078,7 +1078,31 @@ export interface GroupsResponse {
   updatedAt: number | null
   lastRun: GroupRun | null
   groups: SessionGroup[]
+  /** The lanes, in the configured order. Absent or empty: lanes are off (older server / not configured). */
+  lanes?: SessionLane[]
   error?: string
+}
+
+/**
+ * How a session got into its lane: a configured rule, the model, the default lane, or pinned by
+ * the user (`manual`: the classifier leaves it there until it is set back to auto).
+ */
+export type LaneSource = 'rule' | 'llm' | 'fallback' | 'manual'
+
+export interface LaneMember {
+  host: string
+  id: string
+  source: LaneSource | string
+}
+
+/** A lane (user-configured category, e.g. "My work" / "Reviewing"): every session is in exactly one. */
+export interface SessionLane {
+  id: string
+  label: string
+  description: string | null
+  /** Exactly one lane is the default: where a session goes that no rule or model places. */
+  default: boolean
+  members: LaneMember[]
 }
 
 /** A `## Resources` bullet of a session brief. `url` or `path` is set; `kind: null` = a hand-written line. */

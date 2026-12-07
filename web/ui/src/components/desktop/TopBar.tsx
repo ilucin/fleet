@@ -4,6 +4,7 @@ import { PlusIcon, SearchIcon, XIcon } from 'lucide-react'
 import { GroupsStatus } from '@/components/board/GroupsStatus'
 import { HostRail } from '@/components/desktop/HostRail'
 import { FocusToggle } from '@/components/FocusToggle'
+import { GroupByMenu } from '@/components/GroupByMenu'
 import { ModuleButtons } from '@/components/ModuleNav'
 import { SessionFilters } from '@/components/SessionFilters'
 import { Button } from '@/components/ui/button'
@@ -12,7 +13,7 @@ import { Kbd } from '@/components/ui/kbd'
 import { ViewToggle } from '@/components/ViewToggle'
 import type { GroupsState } from '@/hooks/useGroups'
 import type { SessionListState } from '@/hooks/useSessionList'
-import type { ViewMode } from '@/lib/groups'
+import type { GroupBy, ViewMode } from '@/lib/groups'
 import { ariaShortcut, shortcutHint, withHint } from '@/lib/shortcuts'
 
 export interface TopBarProps {
@@ -24,15 +25,19 @@ export interface TopBarProps {
   /** ↑ / ↓ / Enter inside the search field drive the list / board cursor. */
   onSearchNav: (action: 'next' | 'prev' | 'open') => void
   onNew: () => void
-  /** The Board's last grouping run + Regroup (omitted on the List). */
+  /** The last grouping run + Regroup (omitted on an ungrouped List). */
   groups?: GroupsState
+  /** Group by: the current view's choice and options (lib/groups.ts groupByOptions). */
+  groupBy: GroupBy
+  groupByOptions: GroupBy[]
+  onGroupBy: (v: GroupBy) => void
 }
 
 /**
  * The desktop top bar, the same over the List and the Board: session filters,
- * search, List | Board, the hosts (HostRail), modules, New. The desktop app's traffic lights sit over its left end.
+ * search, List | Board and Group by, the hosts (HostRail), modules, New. The desktop app's traffic lights sit over its left end.
  */
-export function TopBar({ list, now, view, onView, searchRef, onSearchNav, onNew, groups }: TopBarProps) {
+export function TopBar({ list, now, view, onView, searchRef, onSearchNav, onNew, groups, groupBy, groupByOptions, onGroupBy }: TopBarProps) {
   const { query, setQuery, note } = list
 
   const onSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -90,7 +95,10 @@ export function TopBar({ list, now, view, onView, searchRef, onSearchNav, onNew,
         )}
       </div>
 
-      <ViewToggle value={view} onChange={onView} labels={false} />
+      <div className="flex shrink-0 items-center gap-1.5">
+        <ViewToggle value={view} onChange={onView} labels={false} />
+        <GroupByMenu value={groupBy} options={groupByOptions} onChange={onGroupBy} />
+      </div>
       {/* The hosts: the host filter (Mine / Shared, multi-select) and each one's state and terminal. */}
       <HostRail list={list} now={now} />
 

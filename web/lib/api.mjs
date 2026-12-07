@@ -84,6 +84,8 @@ const MAX_GROUP_LABEL = 200;
  * `{ op: "move", host, session, to }` / `{ op: "move", host, session, label }` (a new group),
  * `{ op: "create", label }` (an empty group) or `{ op: "delete", id }` (an empty group).
  */
+/** A lane id as `grouping.lanes` allows it (core::lanes). */
+const LANE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export function groupEditOp(body) {
   const b = body && typeof body === 'object' ? body : {};
   const label = () => {
@@ -104,7 +106,13 @@ export function groupEditOp(body) {
   }
   if (b.op === 'create') return { op: 'create', label: label() };
   if (b.op === 'delete') return { op: 'delete', id: groupId(b.id, 'group id') };
-  throw new HttpError('op must be "rename", "move", "create" or "delete"', 400);
+  if (b.op === 'lane') {
+    if (typeof b.host !== 'string' || !MEMBER_HOST_RE.test(b.host)) throw new HttpError('invalid host', 400);
+    if (typeof b.session !== 'string' || !MEMBER_ID_RE.test(b.session)) throw new HttpError('invalid session', 400);
+    if (b.lane !== null && (typeof b.lane !== 'string' || !LANE_ID_RE.test(b.lane))) throw new HttpError('lane must be a lane id or null', 400);
+    return { op: 'lane', host: b.host, session: b.session, lane: b.lane };
+  }
+  throw new HttpError('op must be "rename", "move", "create", "delete" or "lane"', 400);
 }
 const SPAWN_ROUTE = /^\/api\/hosts\/([^/]+)\/spawn$/;
 const AUTONAME_ROUTE = /^\/api\/hosts\/([^/]+)\/autoname$/;

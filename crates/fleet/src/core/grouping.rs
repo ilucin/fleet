@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::core::discovery::{Session, is_fixture};
+use crate::core::lanes::{self, Lane, LaneView};
 use crate::core::naming::{ask_claude, input_hash, slugify};
 use crate::error::Result;
 
@@ -115,6 +116,9 @@ pub struct RunSummary {
     pub created: usize,
     pub merged: usize,
     pub renamed: usize,
+    /// Sessions this run put in a lane (by rule, model or fallback).
+    #[serde(default)]
+    pub laned: usize,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -140,6 +144,12 @@ pub struct State {
     pub assignments: BTreeMap<String, Assignment>,
     #[serde(default)]
     pub last_run: Option<RunSummary>,
+    /// `host/id` → its lane (core::lanes).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lanes: BTreeMap<String, lanes::Assignment>,
+    /// Hash of the lanes config the lane assignments were made under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lanes_config: Option<String>,
 }
 
 pub fn state_path() -> PathBuf {
@@ -201,6 +211,36 @@ pub struct Item {
     pub cwd: Option<String>,
     /// The first prompt (any length; the prompt builder truncates).
     pub title: Option<String>,
+    /// The pull request the session works on, when the web server linked one (`pr` on the row).
+    pub pr: Option<PrHint>,
+}
+
+/// A session's pull request, as the web server's grouping input carries it:
+/// `pr: { pr: "owner/repo#n", author, mine }`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PrHint {
+    pub pr: String,
+    pub author: String,
+    /// Opened by the user.
+    pub mine: bool,
+}
+
+impl PrHint {
+    fn from_json(v: &Value) -> Option<Self> {
+        let pr = v.get("pr").and_then(Value::as_str)?.trim();
+        if pr.is_empty() {
+            return None;
+        }
+        Some(PrHint {
+            pr: pr.to_string(),
+            author: v
+                .get("author")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            mine: v.get("mine").and_then(Value::as_bool)?,
+        })
+    }
 }
 
 impl Item {
@@ -217,6 +257,7 @@ impl Item {
             display_title: Some(s.headline()),
             cwd: s.cwd.clone(),
             title: s.title.clone(),
+            pr: None,
         }
     }
 
@@ -240,6 +281,7 @@ impl Item {
             display_title: s("display_title"),
             cwd: s("cwd"),
             title: s("title"),
+            pr: v.get("pr").and_then(PrHint::from_json),
         })
     }
 
@@ -436,6 +478,9 @@ Rules:\n\
 Reply with JSON only, no prose, exactly this shape:\n\
 {\"assign\":{\"S1\":\"G1\",\"S2\":\"N1\"},\"new\":{\"N1\":{\"label\":\"Short Label\",\"description\":\"one line\"}}}\n";
 
+const LANES_INSTRUCTION: &str = "Also put EVERY session listed into exactly one lane. A lane is the kind of work it is for the developer (whose work it is, what role they play), not its topic; follow the lane descriptions.\n\
+Add the lanes to the same JSON object: \"lane\":{\"S1\":\"L1\",\"S2\":\"L2\"}\n";
+
 const CONSOLIDATE_INSTRUCTION: &str = "You maintain the groups of a developer's Kanban board of Claude Code sessions. The board must stay stable: change as little as possible.\n\
 - Merge two groups only when they are clearly the same stream of work.\n\
 - Rename a group only when its label is clearly wrong or too vague for its members (2-4 words, Title Case).\n\
@@ -460,6 +505,14 @@ fn session_line(i: usize, it: &Item) -> String {
         line.push_str(&format!(" | dir: {}", tail.join("/")));
     }
     line.push_str(&format!(" | host: {}", it.host));
+    if let Some(p) = &it.pr {
+        let by = if p.mine {
+            "the developer"
+        } else {
+            "someone else"
+        };
+        line.push_str(&format!(" | PR: {} by {by}", p.pr));
+    }
     if let Some(t) = it.title.as_deref().filter(|t| !t.trim().is_empty()) {
         line.push_str(&format!(" | asked: {}", excerpt(t, PROMPT_EXCERPT)));
     }
@@ -502,18 +555,37 @@ fn groups_block(
 }
 
 /// The classification prompt for one batch, and how many of `items` it holds
-/// (the rest go to the next batch). Always holds at least one.
+/// (the rest go to the next batch). Always holds at least one. With `lanes`, it also asks
+/// for each session's lane (`L<n>` in config order).
 pub fn build_classify_prompt(
     state: &State,
     names: &HashMap<String, String>,
     items: &[Item],
+    lanes: &[Lane],
 ) -> (String, Vec<String>, usize) {
     let (groups, refs) = groups_block(state, names, 4);
-    let mut prompt = format!("{CLASSIFY_INSTRUCTION}\nExisting groups:\n");
+    let mut prompt = CLASSIFY_INSTRUCTION.to_string();
+    if !lanes.is_empty() {
+        prompt.push_str(LANES_INSTRUCTION);
+    }
+    prompt.push_str("\nExisting groups:\n");
     if groups.is_empty() {
         prompt.push_str("(none yet)\n");
     } else {
         prompt.push_str(&groups);
+    }
+    if !lanes.is_empty() {
+        prompt.push_str("\nLanes:\n");
+        for (i, l) in lanes.iter().enumerate() {
+            prompt.push_str(&format!("L{}: \"{}\"", i + 1, l.label));
+            if let Some(d) = &l.description {
+                prompt.push_str(&format!(" — {d}"));
+            }
+            if l.default {
+                prompt.push_str(" (when unsure)");
+            }
+            prompt.push('\n');
+        }
     }
     prompt.push_str("\nSessions to place:\n");
     let mut n = 0;
@@ -553,6 +625,8 @@ pub struct Classification {
     pub assign: BTreeMap<usize, Target>,
     /// new-group ref (`N1`) → (label, description)
     pub new: BTreeMap<String, (String, Option<String>)>,
+    /// index into the batch → lane id
+    pub lane: BTreeMap<usize, String>,
 }
 
 fn norm_ref(s: &str) -> String {
@@ -573,6 +647,30 @@ fn resolve_existing(r: &str, refs: &[String], state: &State) -> Option<String> {
         .map(|g| g.id.clone())
 }
 
+/// `S3` (or `3`) → index 2 of a batch of `n`.
+fn session_index(s: &str, n: usize) -> Option<usize> {
+    let s = norm_ref(s);
+    s.strip_prefix('S')
+        .unwrap_or(&s)
+        .parse::<usize>()
+        .ok()
+        .and_then(|i| i.checked_sub(1))
+        .filter(|i| *i < n)
+}
+
+/// `L2` → the second lane's id; a lane id or label is accepted too.
+fn resolve_lane(r: &str, lanes: &[Lane]) -> Option<String> {
+    let n = norm_ref(r);
+    if let Some(i) = n.strip_prefix('L').and_then(|i| i.parse::<usize>().ok()) {
+        return lanes.get(i.checked_sub(1)?).map(|l| l.id.clone());
+    }
+    let t = r.trim().trim_matches('"');
+    lanes
+        .iter()
+        .find(|l| l.id.eq_ignore_ascii_case(t) || l.label.eq_ignore_ascii_case(t))
+        .map(|l| l.id.clone())
+}
+
 /// Parse a classification answer. Anything unusable for a session simply leaves
 /// that session out; `None` means the whole answer is unusable.
 pub fn parse_classification(
@@ -580,9 +678,24 @@ pub fn parse_classification(
     n: usize,
     refs: &[String],
     state: &State,
+    lanes: &[Lane],
 ) -> Option<Classification> {
     let v = extract_json(raw)?;
     let mut out = Classification::default();
+    if let Some(m) = v
+        .get("lane")
+        .or_else(|| v.get("lanes"))
+        .and_then(Value::as_object)
+    {
+        for (k, l) in m {
+            if let (Some(i), Some(id)) = (
+                session_index(k, n),
+                l.as_str().and_then(|l| resolve_lane(l, lanes)),
+            ) {
+                out.lane.insert(i, id);
+            }
+        }
+    }
     if let Some(new) = v.get("new").and_then(Value::as_object) {
         for (k, g) in new {
             let (label, desc) = match g {
@@ -627,15 +740,7 @@ pub fn parse_classification(
         _ => return None,
     }
     for (s, g) in pairs {
-        let s = norm_ref(&s);
-        let Some(i) = s
-            .strip_prefix('S')
-            .unwrap_or(&s)
-            .parse::<usize>()
-            .ok()
-            .and_then(|i| i.checked_sub(1))
-            .filter(|i| *i < n)
-        else {
+        let Some(i) = session_index(&s, n) else {
             continue;
         };
         let gr = norm_ref(&g);
@@ -735,6 +840,8 @@ pub struct PassOpts {
     pub dry_run: bool,
     pub now: i64,
     pub consolidate_every_ms: i64,
+    /// The configured lanes (`grouping.lanes`); empty = lanes off.
+    pub lanes: Vec<Lane>,
 }
 
 fn fallback_group_for(it: &Item) -> (String, String) {
@@ -825,11 +932,17 @@ where
         state.dirty = true;
     }
 
-    // Who needs a group.
+    // Lanes: drop what the pass can't stand behind (config change, gone sessions).
+    lanes::prune(&mut state.lanes, &mut state.lanes_config, &opts.lanes, obs);
+    let default_lane = lanes::default_lane(&opts.lanes).map(|l| l.id.clone());
+
+    // Who needs a group, who needs a lane. Lane rules decide without the model.
     let mut todo: Vec<Item> = Vec::new();
+    let mut need_group: HashSet<String> = HashSet::new();
+    let mut need_lane: HashSet<String> = HashSet::new();
     for it in &obs.items {
-        match state.assignments.get(&it.key()) {
-            Some(a) if a.source == MANUAL => sum.kept += 1,
+        let group = match state.assignments.get(&it.key()) {
+            Some(a) if a.source == MANUAL => false,
             // Parked by repository while the model was down: reclassified, unless the
             // user has since named that group.
             Some(a)
@@ -838,20 +951,52 @@ where
                         && a.source == "fallback"
                         && !state.group(&a.group).is_some_and(|g| g.locked)) =>
             {
-                sum.kept += 1
+                false
             }
-            _ => todo.push(it.clone()),
+            _ => true,
+        };
+        if !group {
+            sum.kept += 1;
+        }
+        let mut lane = default_lane.is_some()
+            && lanes::needs_lane(state.lanes.get(&it.key()), it, opts.allow_llm);
+        if lane && let Some(l) = lanes::by_rules(&opts.lanes, it) {
+            if !opts.dry_run {
+                lanes::assign(&mut state.lanes, it, &l.id, lanes::RULE, now);
+                sum.laned += 1;
+            }
+            lane = false;
+        }
+        if group {
+            need_group.insert(it.key());
+        }
+        if lane {
+            need_lane.insert(it.key());
+        }
+        if group || lane {
+            todo.push(it.clone());
         }
     }
     // Stable order: the prompt (and so the answer) doesn't depend on discovery order.
     todo.sort_by_key(Item::key);
+    let lanes_on: &[Lane] = if need_lane.is_empty() {
+        &[]
+    } else {
+        &opts.lanes
+    };
+    let lane_fallback = |state: &mut State, it: &Item, sum: &mut RunSummary| {
+        if let Some(d) = &default_lane {
+            lanes::assign(&mut state.lanes, it, d, lanes::FALLBACK, now);
+            sum.laned += 1;
+        }
+    };
 
     let mut placed_by_model = 0usize;
     let mut remaining: &[Item] = &todo;
     let mut model_failed = false;
     if opts.allow_llm {
         while !remaining.is_empty() && sum.model_calls + would_call.len() < MAX_CALLS {
-            let (prompt, refs, n) = build_classify_prompt(state, &names, remaining);
+            let (prompt, refs, n) = build_classify_prompt(state, &names, remaining, lanes_on);
             let batch = &remaining[..n];
             remaining = &remaining[n..];
             if opts.dry_run {
@@ -865,7 +1010,7 @@ where
                 sum.model_calls += 1;
                 match ask(&prompt) {
                     Ok(raw) => {
-                        parsed = parse_classification(&raw, n, &refs, state);
+                        parsed = parse_classification(&raw, n, &refs, state, lanes_on);
                         if parsed.is_some() {
                             break;
                         }
@@ -883,15 +1028,22 @@ where
             let Some(c) = parsed else {
                 model_failed = true;
                 for it in batch {
-                    assign_fallback(state, it, now);
-                    sum.classified += 1;
+                    if need_group.contains(&it.key()) {
+                        assign_fallback(state, it, now);
+                        sum.classified += 1;
+                    }
+                    if need_lane.contains(&it.key()) {
+                        lane_fallback(state, it, &mut sum);
+                    }
                 }
                 break;
             };
-            // Materialise the new groups that got members — dedupe by label.
+            // Materialise the new groups that got members needing a group — dedupe by label.
             let mut new_ids: HashMap<String, String> = HashMap::new();
             for (r, (label, desc)) in &c.new {
-                if !c.assign.values().any(|t| *t == Target::New(r.clone())) {
+                if !c.assign.iter().any(|(i, t)| {
+                    *t == Target::New(r.clone()) && need_group.contains(&batch[*i].key())
+                }) {
                     continue;
                 }
                 if let Some(g) = state
@@ -916,19 +1068,31 @@ where
                 new_ids.insert(r.clone(), id);
             }
             for (i, it) in batch.iter().enumerate() {
-                let gid = match c.assign.get(&i) {
-                    Some(Target::Existing(id)) => Some(id.clone()),
-                    Some(Target::New(r)) => new_ids.get(r).cloned(),
-                    None => None,
-                };
-                match gid {
-                    Some(g) => {
-                        assign(state, it, &g, "llm", now);
-                        placed_by_model += 1;
+                if need_group.contains(&it.key()) {
+                    let gid = match c.assign.get(&i) {
+                        Some(Target::Existing(id)) => Some(id.clone()),
+                        Some(Target::New(r)) => new_ids.get(r).cloned(),
+                        None => None,
+                    };
+                    match gid {
+                        Some(g) => {
+                            assign(state, it, &g, "llm", now);
+                            placed_by_model += 1;
+                        }
+                        None => assign_fallback(state, it, now),
                     }
-                    None => assign_fallback(state, it, now),
+                    sum.classified += 1;
                 }
-                sum.classified += 1;
+                if need_lane.contains(&it.key()) {
+                    match c.lane.get(&i) {
+                        Some(l) => {
+                            lanes::assign(&mut state.lanes, it, l, lanes::LLM, now);
+                            sum.laned += 1;
+                            placed_by_model += 1;
+                        }
+                        None => lane_fallback(state, it, &mut sum),
+                    }
+                }
             }
         }
     }
@@ -938,16 +1102,27 @@ where
             continue;
         }
         // A kept-but-fallback session stays where it is rather than churn.
-        if let Some(a) = state.assignments.get(&it.key())
-            && a.fingerprint == it.fingerprint()
+        if need_group.contains(&it.key())
+            && state
+                .assignments
+                .get(&it.key())
+                .is_none_or(|a| a.fingerprint != it.fingerprint())
         {
-            continue;
+            assign_fallback(state, it, now);
+            sum.classified += 1;
         }
-        assign_fallback(state, it, now);
-        sum.classified += 1;
+        if need_lane.contains(&it.key())
+            && !state
+                .lanes
+                .get(&it.key())
+                .is_some_and(|a| a.fingerprint == it.fingerprint() && a.source != lanes::MANUAL)
+        {
+            lane_fallback(state, it, &mut sum);
+        }
     }
     if opts.dry_run {
-        sum.classified = todo.len();
+        sum.classified = need_group.len();
+        sum.laned = need_lane.len();
     }
 
     // Consolidation.
@@ -1281,6 +1456,8 @@ pub struct Report {
     pub groups: Vec<GroupView>,
     /// Live sessions with no group (only with a dry run or an empty state).
     pub ungrouped: Vec<Member>,
+    /// Every configured lane with its members (`grouping.lanes`); empty when lanes are off.
+    pub lanes: Vec<LaneView>,
     /// host → `ok` or why it didn't answer.
     pub hosts: BTreeMap<String, String>,
 }
@@ -1370,6 +1547,7 @@ mod tests {
             display_title: None,
             cwd: Some(cwd.into()),
             title: Some(title.into()),
+            pr: None,
         }
     }
 
@@ -1474,7 +1652,7 @@ mod tests {
                 )
             })
             .collect();
-        let (p, refs, n) = build_classify_prompt(&state, &HashMap::new(), &items);
+        let (p, refs, n) = build_classify_prompt(&state, &HashMap::new(), &items, &[]);
         assert!(p.contains("G1: \"Fleet Board\" — desc"));
         assert!(p.contains("S1: task-0"));
         assert!(p.contains("dir: Code/project"));
@@ -1501,18 +1679,19 @@ mod tests {
         let refs = vec!["g-1".to_string()];
         // Fenced, with prose, lower-case refs, label instead of ref, out of range.
         let raw = "Sure!\n```json\n{\"assign\":{\"s1\":\"g1\",\"S2\":\"Fleet Board\",\"S3\":\"n1\",\"S9\":\"G1\",\"S4\":\"G7\"},\"new\":{\"N1\":{\"label\":\"Team Reviews\"}}}\n```";
-        let c = parse_classification(raw, 4, &refs, &state).unwrap();
+        let c = parse_classification(raw, 4, &refs, &state, &[]).unwrap();
         assert_eq!(c.assign.get(&0), Some(&Target::Existing("g-1".into())));
         assert_eq!(c.assign.get(&1), Some(&Target::Existing("g-1".into())));
         assert_eq!(c.assign.get(&2), Some(&Target::New("N1".into())));
         assert_eq!(c.assign.get(&3), None);
         assert_eq!(c.assign.len(), 3);
         // Array form.
-        let c = parse_classification(r#"{"assign":[{"s":1,"g":"G1"}]}"#, 1, &refs, &state).unwrap();
+        let c = parse_classification(r#"{"assign":[{"s":1,"g":"G1"}]}"#, 1, &refs, &state, &[])
+            .unwrap();
         assert_eq!(c.assign.get(&0), Some(&Target::Existing("g-1".into())));
         // Garbage.
-        assert!(parse_classification("I cannot help with that.", 1, &refs, &state).is_none());
-        assert!(parse_classification("{\"foo\":1}", 1, &refs, &state).is_none());
+        assert!(parse_classification("I cannot help with that.", 1, &refs, &state, &[]).is_none());
+        assert!(parse_classification("{\"foo\":1}", 1, &refs, &state, &[]).is_none());
     }
 
     #[test]
@@ -1533,6 +1712,146 @@ mod tests {
         assert_eq!(groups[0].members.len(), 2);
         assert_eq!(groups[1].label, "Team Reviews");
         assert!(ungrouped.is_empty());
+    }
+
+    fn lane_opts() -> PassOpts {
+        PassOpts {
+            lanes: lanes::default_lanes(),
+            ..opts()
+        }
+    }
+
+    const LANE_ANSWER: &str = r#"{"assign":{"S1":"N1","S2":"N1","S3":"N2"},"new":{"N1":{"label":"Fleet Board"},"N2":{"label":"Team Reviews"}},"lane":{"S1":"L1","S2":"L1","S3":"L2"}}"#;
+
+    #[test]
+    fn one_call_places_groups_and_lanes() {
+        let mut state = State::default();
+        let seen = RefCell::new(String::new());
+        let sum = run_pass(&mut state, &obs(fleet_items()), &lane_opts(), |p| {
+            *seen.borrow_mut() = p.to_string();
+            Ok(LANE_ANSWER.into())
+        });
+        assert_eq!(sum.model_calls, 1);
+        assert_eq!(sum.laned, 3);
+        let p = seen.borrow();
+        assert!(p.contains("L1: \"My work\""), "{p}");
+        assert!(p.contains("L2: \"Reviewing\""));
+        assert!(p.contains("\"lane\""));
+        assert_eq!(state.lanes["laptop/a1"].lane, "mine");
+        assert_eq!(state.lanes["workstation/b1"].lane, "review");
+        assert_eq!(state.lanes["workstation/b1"].source, "llm");
+        // Nothing changed: no call.
+        let sum = run_pass(&mut state, &obs(fleet_items()), &lane_opts(), |_| {
+            panic!("no call expected")
+        });
+        assert_eq!((sum.model_calls, sum.laned), (0, 0));
+    }
+
+    #[test]
+    fn lanes_off_means_no_lane_prompt_and_no_lane_state() {
+        let mut state = State::default();
+        let seen = RefCell::new(String::new());
+        run_pass(&mut state, &obs(fleet_items()), &opts(), |p| {
+            *seen.borrow_mut() = p.to_string();
+            Ok(ANSWER.into())
+        });
+        assert!(!seen.borrow().contains("Lanes:"));
+        assert!(state.lanes.is_empty() && state.lanes_config.is_none());
+    }
+
+    #[test]
+    fn a_rule_places_a_lane_without_the_model() {
+        let mut state = State::default();
+        run_pass(&mut state, &obs(fleet_items()), &lane_opts(), |_| {
+            Ok(LANE_ANSWER.into())
+        });
+        // A review session on someone else's PR shows up; the group is known by label.
+        let mut items = fleet_items();
+        let mut rev = item(
+            "laptop",
+            "a9",
+            "pr-12",
+            "~/Code/project",
+            "Working on PR 12",
+        );
+        rev.pr = Some(PrHint {
+            pr: "acme/app#12".into(),
+            author: "alice".into(),
+            mine: false,
+        });
+        items.push(rev);
+        let seen = RefCell::new(String::new());
+        run_pass(&mut state, &obs(items), &lane_opts(), |p| {
+            *seen.borrow_mut() = p.to_string();
+            Ok(r#"{"assign":{"S1":"Team Reviews"},"new":{}}"#.into())
+        });
+        assert_eq!(state.lanes["laptop/a9"].lane, "review");
+        assert_eq!(state.lanes["laptop/a9"].source, "rule");
+        let p = seen.borrow();
+        assert!(p.contains("PR: acme/app#12 by someone else"), "{p}");
+        assert!(
+            !p.contains("Lanes:"),
+            "no session needed the model for a lane"
+        );
+    }
+
+    #[test]
+    fn a_session_needing_only_a_lane_keeps_its_group() {
+        let mut state = State::default();
+        run_pass(&mut state, &obs(fleet_items()), &opts(), |_| {
+            Ok(ANSWER.into())
+        });
+        let groups = state.assignments.clone();
+        // Lanes turned on later: every session needs a lane, none a group.
+        let sum = run_pass(&mut state, &obs(fleet_items()), &lane_opts(), |_| {
+            Ok(r#"{"assign":{"S1":"N1","S2":"N1","S3":"N1"},"new":{"N1":{"label":"Something Else"}},"lane":{"S1":"L2"}}"#.into())
+        });
+        assert_eq!(state.assignments, groups, "groups untouched");
+        assert!(state.groups.iter().all(|g| g.label != "Something Else"));
+        assert_eq!(sum.classified, 0);
+        assert_eq!(sum.laned, 3);
+        assert_eq!(state.lanes["laptop/a1"].lane, "review");
+        assert_eq!(
+            state.lanes["laptop/a2"].source, "fallback",
+            "left out → default"
+        );
+        assert_eq!(state.lanes["laptop/a2"].lane, "mine");
+    }
+
+    #[test]
+    fn without_the_model_lanes_fall_back_to_the_default_and_pins_hold() {
+        let mut state = State::default();
+        let off = PassOpts {
+            allow_llm: false,
+            ..lane_opts()
+        };
+        run_pass(&mut state, &obs(fleet_items()), &off, |_| {
+            panic!("no model")
+        });
+        assert!(
+            state
+                .lanes
+                .values()
+                .all(|a| a.lane == "mine" && a.source == "fallback")
+        );
+        lanes::set_lane(
+            &mut state.lanes,
+            &off.lanes,
+            "laptop",
+            "a1",
+            Some("review"),
+            NOW,
+        )
+        .unwrap();
+        // The model is back: fallbacks are placed again (the groups too), the pin is not.
+        run_pass(&mut state, &obs(fleet_items()), &lane_opts(), |_| {
+            Ok(r#"{"assign":{},"lane":{"S1":"L1","S2":"L2","S3":"L1"}}"#.into())
+        });
+        assert_eq!(state.lanes["laptop/a1"].lane, "review");
+        assert_eq!(state.lanes["laptop/a1"].source, "manual");
+        assert_eq!(state.lanes["laptop/a2"].lane, "review");
+        assert_eq!(state.lanes["workstation/b1"].lane, "mine");
+        assert_eq!(state.lanes["workstation/b1"].source, "llm");
     }
 
     #[test]

@@ -11,6 +11,7 @@ import { SnoozedSection } from '@/components/SnoozedSection'
 import { NewSessionDrawer } from '@/components/NewSessionDrawer'
 import { MemoRecordFab } from '@/components/MemoRecorder'
 import { FocusMenuItem } from '@/components/FocusToggle'
+import { GroupByMenu } from '@/components/GroupByMenu'
 import { MENU_ITEM, ModuleMenuItems } from '@/components/ModuleNav'
 import { ScreenHeader } from '@/components/ScreenHeader'
 import { SessionListSkeleton } from '@/components/SessionListSkeleton'
@@ -24,12 +25,13 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuSeparator, DropdownMenuT
 import { Input } from '@/components/ui/input'
 import { ViewToggle } from '@/components/ViewToggle'
 import { useFlip } from '@/hooks/useFlip'
-import { useBoardColumns, useGroups, useViewMode } from '@/hooks/useGroups'
+import { useBoardColumns, useGroupBy, useGroups, useViewMode } from '@/hooks/useGroups'
 import { useSettings } from '@/hooks/useSettings'
 import { useNow } from '@/hooks/useNow'
 import { useSessionList } from '@/hooks/useSessionList'
 import { useReadMarks } from '@/hooks/useUnread'
 import { useStackDormant } from '@/hooks/useStackDormant'
+import { effectiveGroupBy, groupByOptions, lanesOf } from '@/lib/groups'
 import { DEFAULT_SELECTION, selectionLabel } from '@/lib/hosts'
 import { pullIntent } from '@/lib/gestures'
 import { allSessions, stackRuns, findStatusFilter } from '@/lib/sessions'
@@ -48,16 +50,24 @@ export function ListScreen() {
   const [mode, setMode] = useViewMode()
   const settings = useSettings()
   const board = mode === 'board'
-  const groups = useGroups(board)
-  const { columns } = useBoardColumns(board, view.sessions, groups.groups, fleet, hostSet, query)
+  // Group by (per view): the List none / topic / lane, the Board topic / lane — on the phone both
+  // draw the grouped list (sections), so empty lanes are left out.
+  const [listBy, setListBy] = useGroupBy('list')
+  const [boardBy, setBoardBy] = useGroupBy('board')
+  const groups = useGroups(board || listBy !== 'none')
+  const hasLanes = lanesOf(groups.groups).length > 0
+  const by = effectiveGroupBy(mode, board ? boardBy : listBy, hasLanes || !groups.loaded)
+  const grouped = by !== 'none'
+  const { columns: allColumns } = useBoardColumns(grouped, view.sessions, groups.groups, fleet, hostSet, query, by === 'lane' ? 'lane' : 'topic')
+  const columns = allColumns.filter((c) => c.sessions.length || c.dormant?.length)
   const rowsRef = useRef<HTMLDivElement>(null)
   // Sessions in view with a reply not yet opened: the header's loudest number.
   const readMarks = useReadMarks()
   const unreadN = unreadCount(view.sessions, readMarks, sessionKey)
-  // A stack shows its inactive members too (the flat list only; the board has its own groups).
-  const stackDormant = useStackDormant(board ? [] : view.sessions.filter((s) => s.stack?.id).map(stackHome))
+  // A stack shows its inactive members too (the flat list only; grouped sections have their own).
+  const stackDormant = useStackDormant(grouped ? [] : view.sessions.filter((s) => s.stack?.id).map(stackHome))
   const entries = stackRuns(view.sessions, new Set(stackDormant.keys()))
-  const inStacks = new Set(board ? [] : entries.flatMap((e) => (e.kind === 'stack' ? (stackDormant.get(e.key) ?? []).map((m) => `${m.host}/${m.id}`) : [])))
+  const inStacks = new Set(grouped ? [] : entries.flatMap((e) => (e.kind === 'stack' ? (stackDormant.get(e.key) ?? []).map((m) => `${m.host}/${m.id}`) : [])))
   useFlip(rowsRef, view.sessions.map((s) => `${s.host}/${s.session_id}`).join(' '))
   // The filter rows live in a drawer under the search field, closed by default: swipe down on
   // the header (or tap the handle) opens it, swipe up closes it. Active filters show on the handle.
@@ -177,6 +187,7 @@ export function ListScreen() {
           ) : null}
         </div>
           <ViewToggle value={mode} onChange={setMode} size="lg" />
+          <GroupByMenu value={by} options={groupByOptions(mode, hasLanes)} onChange={board ? setBoardBy : setListBy} size="lg" className="-ml-1" />
         </div>
 
         <div
@@ -188,7 +199,7 @@ export function ListScreen() {
           <SessionFilters list={list} spread touch />
         </div>
 
-        {board ? <GroupsStatus state={groups} now={now} size="lg" className="mt-1 -mb-1 justify-between" /> : null}
+        {grouped ? <GroupsStatus state={groups} now={now} size="lg" className="mt-1 -mb-1 justify-between" /> : null}
         </div>
         </div>
 
@@ -251,7 +262,7 @@ export function ListScreen() {
 
           {!fleet ? (
             <SessionListSkeleton />
-          ) : board && columns.length > 0 ? (
+          ) : grouped && columns.length > 0 ? (
             <GroupedList columns={columns} now={now} />
           ) : view.sessions.length > 0 ? (
             <div ref={rowsRef} className="flex flex-col gap-2">

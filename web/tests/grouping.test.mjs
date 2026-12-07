@@ -8,7 +8,7 @@ import { createHttpServer } from '../lib/app.mjs';
 import { createFleet } from '../lib/fleet.mjs';
 import { createFleetCli } from '../lib/fleet-cli.mjs';
 import { normalizeConfig } from '../lib/config.mjs';
-import { createGrouper, liveKeys, memberKeys } from '../lib/grouping.mjs';
+import { createGrouper, liveKeys, memberKeys, withPrHints } from '../lib/grouping.mjs';
 import { run } from '../lib/run.mjs';
 
 const HOME = '/home/tester';
@@ -76,7 +76,7 @@ test('grouper: stored groups first, a run feeds the fleet to the CLI and reports
   assert.equal(r.updatedAt, 42);
   assert.deepEqual(
     { ...r.lastRun },
-    { at: 1000, ms: 500, ok: true, reason: 'manual', mode: 'incremental', modelCalls: 1, classified: 2 },
+    { at: 1000, ms: 500, ok: true, reason: 'manual', mode: 'incremental', modelCalls: 1, classified: 2, laned: 0 },
   );
 });
 
@@ -288,16 +288,20 @@ test('fleet-cli groupEdit: flags as --k=v, the CLI error surfaces as refused', a
   await cli.groupEdit({ op: 'move', host: 'laptop', session: 'a1', label: 'New One' });
   await cli.groupEdit({ op: 'create', label: 'Spikes' });
   await cli.groupEdit({ op: 'delete', id: 'g-3' });
+  await cli.groupEdit({ op: 'lane', host: 'laptop', session: 'a1', lane: 'review' });
+  await cli.groupEdit({ op: 'lane', host: 'laptop', session: 'a1', lane: null });
   assert.deepEqual(seen, [
     ['group', '--rename=g-1', '--label=-dash', '--json'],
     ['group', '--move=laptop/a1', '--to=g-2', '--json'],
     ['group', '--move=laptop/a1', '--label=New One', '--json'],
     ['group', '--create', '--label=Spikes', '--json'],
     ['group', '--delete=g-3', '--json'],
+    ['group', '--lane=laptop/a1', '--to=review', '--json'],
+    ['group', '--lane=laptop/a1', '--auto', '--json'],
   ]);
   const failing = createFleetCli({
     run: async () => {
-      throw Object.assign(new Error('Command failed'), { code: 1, stderr: 'Error: no group g-9\n' });
+      throw Object.assign(new Error('Command failed'), { code: 1, stderr: 'warning: grouping.lanes[0]: a lane must be an object\nError: no group g-9\n' });
     },
   });
   await assert.rejects(failing.groupEdit({ op: 'move', host: 'laptop', session: 'a1', to: 'g-9' }), (e) => e.refused && e.message === 'no group g-9');
@@ -309,6 +313,8 @@ test('groupEditOp validates the body', () => {
   assert.deepEqual(groupEditOp({ op: 'move', host: 'laptop', session: '123', label: 'New' }), { op: 'move', host: 'laptop', session: '123', label: 'New' });
   assert.deepEqual(groupEditOp({ op: 'create', label: ' Spikes ', id: 'ignored' }), { op: 'create', label: 'Spikes' });
   assert.deepEqual(groupEditOp({ op: 'delete', id: 'g-3' }), { op: 'delete', id: 'g-3' });
+  assert.deepEqual(groupEditOp({ op: 'lane', host: 'laptop', session: 'a1', lane: 'review' }), { op: 'lane', host: 'laptop', session: 'a1', lane: 'review' });
+  assert.deepEqual(groupEditOp({ op: 'lane', host: 'laptop', session: 'a1', lane: null }), { op: 'lane', host: 'laptop', session: 'a1', lane: null });
   for (const bad of [
     null,
     { op: 'nuke' },
@@ -319,6 +325,8 @@ test('groupEditOp validates the body', () => {
     { op: 'move', host: 'laptop', session: 'a1' },
     { op: 'create' },
     { op: 'delete', id: '' },
+    { op: 'lane', host: 'laptop', session: 'a1' },
+    { op: 'lane', host: 'laptop', session: 'a1', lane: 'Review!' },
   ]) {
     assert.throws(() => groupEditOp(bad), (e) => e.status === 400, JSON.stringify(bad));
   }
@@ -343,4 +351,69 @@ test('grouper: a member\'s `dormant: true` passes through to /api/groups (only w
   const g = createGrouper({ cli, getFleet: async () => FLEET, self: 'laptop', intervalMs: 600000 });
   await g.loadCached();
   assert.deepEqual(g.response().groups[0].members, [{ host: 'laptop', id: 'a1', dormant: true }, { host: 'laptop', id: 'a2' }, { host: 'laptop', id: 'a3' }]);
+});
+
+test('withPrHints: sessions in a linked worktree of a PR carry its author, and whether it is mine', () => {
+  const prs = {
+    user: 'Me',
+    prs: [
+      { owner: 'acme', repo: 'app', number: 12, author: 'alice', headBranch: 'fix-login' },
+      { owner: 'acme', repo: 'app', number: 13, author: 'me', headBranch: 'feat-x' },
+      { owner: 'acme', repo: 'fork', number: 7, author: 'bob', headBranch: 'main' },
+    ],
+  };
+  const s = (id, git) => ({ host: 'laptop', session_id: id, git });
+  const fleet = {
+    hosts: [
+      {
+        name: 'laptop',
+        ok: true,
+        sessions: [
+          s('a', { branch: 'fix-login', linked: true, repo: 'Acme/App' }),
+          s('b', { branch: 'feat-x', linked: true, repo: 'acme/app' }),
+          s('c', { branch: 'fix-login', linked: false, repo: 'acme/app' }),
+          s('d', { branch: 'pr-7', linked: true, repo: 'acme/fork' }),
+          s('e', null),
+        ],
+      },
+    ],
+  };
+  const out = withPrHints(fleet, prs).hosts[0].sessions.map((x) => x.pr ?? null);
+  assert.deepEqual(out, [
+    { pr: 'acme/app#12', author: 'alice', mine: false },
+    { pr: 'acme/app#13', author: 'me', mine: true },
+    null,
+    { pr: 'acme/fork#7', author: 'bob', mine: false },
+    null,
+  ]);
+  assert.equal(withPrHints(fleet, null), fleet, 'no PR list: the body as it was');
+});
+
+test('grouper: lanes are served, the PR list feeds the run, unpinning runs a pass', async () => {
+  const LANES = [
+    { id: 'mine', label: 'My work', description: 'x', default: true, members: [{ host: 'laptop', id: 'a1', source: 'manual', name: 'dropped' }] },
+    { id: 'review', label: 'Reviewing', description: null, default: false, members: [] },
+  ];
+  const cli = fakeCli();
+  cli.groupRun = async ({ fleet }) => (cli.calls.push(['run', fleet]), { ...report([BOARD]), lanes: LANES });
+  cli.groupEdit = async (op) => (cli.calls.push(['edit', op]), { ...report([BOARD]), lanes: LANES });
+  const fleet = { hosts: [{ name: 'laptop', ok: true, sessions: [{ host: 'laptop', session_id: 'a1', git: { branch: 'b', linked: true, repo: 'acme/app' } }] }] };
+  const prs = { user: 'me', prs: [{ owner: 'acme', repo: 'app', number: 1, author: 'alice', headBranch: 'b' }] };
+  const g = createGrouper({ cli, getFleet: async () => fleet, getPrs: async () => prs });
+  const r = await g.runOnce('manual');
+  assert.deepEqual(r.lanes[0], { id: 'mine', label: 'My work', description: 'x', default: true, members: [{ host: 'laptop', id: 'a1', source: 'manual' }] });
+  assert.deepEqual(cli.calls[0][1].hosts[0].sessions[0].pr, { pr: 'acme/app#1', author: 'alice', mine: false });
+
+  // A failing PR list is not a failing pass.
+  const g2 = createGrouper({ cli, getFleet: async () => fleet, getPrs: async () => { throw new Error('gh down'); } });
+  assert.equal((await g2.runOnce('manual')).lastRun.ok, true);
+
+  cli.calls.length = 0;
+  await g.edit({ op: 'lane', host: 'laptop', session: 'a1', lane: 'review' });
+  await new Promise((res) => setImmediate(res));
+  assert.deepEqual(cli.calls.map((c) => c[0]), ['edit'], 'pinning needs no pass');
+  await g.edit({ op: 'lane', host: 'laptop', session: 'a1', lane: null });
+  for (let i = 0; i < 5; i++) await new Promise((res) => setImmediate(res));
+  assert.deepEqual(cli.calls.map((c) => c[0]), ['edit', 'edit', 'run'], 'unpinning runs a pass');
+  assert.deepEqual(createGrouper({ cli: fakeCli(), getFleet: async () => fleet }).response().lanes, []);
 });

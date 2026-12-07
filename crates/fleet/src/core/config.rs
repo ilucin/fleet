@@ -194,6 +194,9 @@ pub struct GroupingConfig {
     pub host: Option<String>,
     /// Minimum minutes between consolidation passes (merge/rename).
     pub consolidate_minutes: Option<f64>,
+    /// The lanes every session is put in (`core::lanes`): absent = the default lanes, `[]` =
+    /// off. Kept raw so a bad lane is skipped with a warning, never failing the config.
+    pub lanes: Option<serde_json::Value>,
 }
 
 impl GroupingConfig {
@@ -207,6 +210,10 @@ impl GroupingConfig {
             .filter(|m| !m.is_empty())
             .unwrap_or("haiku")
             .to_string()
+    }
+    /// The configured lanes, and a warning per part that was left out.
+    pub fn lanes(&self) -> (Vec<crate::core::lanes::Lane>, Vec<String>) {
+        crate::core::lanes::from_config(self.lanes.as_ref())
     }
     pub fn consolidate_every_ms(&self) -> i64 {
         match self.consolidate_minutes {

@@ -1,5 +1,5 @@
 ---
-description: "Smart grouping: `fleet group` sorts the live sessions into stable work-stream groups with a model, or by repository; the one host that runs it for the fleet, `/api/groups`, hand edits from the board, and the Board view of the web UI."
+description: "Smart grouping: `fleet group` sorts the live sessions into stable work-stream groups (topics) with a model, or by repository, and puts each in one of the user's lanes (by rule, model or default) in the same pass; the one host that runs it for the fleet, `/api/groups`, hand edits and lane pins, and the Board and grouped list of the web UI."
 key: group
 import:
   - internal/fleet
@@ -20,7 +20,7 @@ requires:
 - :GroupAssignment: is which :WorkGroup: a :Session: is in: its :GroupMemberKey:, `group`, `fingerprint`, `source` (`llm`, `fallback` or `manual`), `assignedAt` and the `name` it had then.
 
 - :GroupingState: is the file that keeps every :WorkGroup: and :GroupAssignment: of the fleet: `$FLEET_GROUPS_STATE`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/groups.json`, on the machine that runs grouping.
-  - `version` (1), `updatedAt`, `lastConsolidatedAt`, `dirty`, `groups`, `assignments` (keyed by :GroupMemberKey:), `lastRun`.
+  - `version` (1), `updatedAt`, `lastConsolidatedAt`, `dirty`, `groups`, `assignments` (keyed by :GroupMemberKey:), `lastRun`, `lanes` (every :LaneAssignment:, keyed by :GroupMemberKey:) and `lanesConfig` (the hash of the :Lane: list they were made under).
 
 - :GroupingFingerprint: is a hash of what a :Session: looks like to grouping: its `name`, its generated title, its cwd and the first 160 characters of its first prompt.
 
@@ -32,6 +32,17 @@ requires:
 
 - :GroupReport: is the JSON `fleet group --json` prints, a :JsonContract:.
 
+- :Lane: is one kind of work the :User: defines up front in `grouping.lanes` (e.g. `My work`, `Reviewing`): every live :Session: is in exactly one.
+  - `id` (1 to 32 of `a-z`, `0-9`, `-`, `_`, starting with a letter or digit), `label`, `description`, `default` and `rules`.
+  - Exactly one :Lane: is the default lane.
+
+- :LaneRule: is one rule of a :Lane:: an object of the conditions `pr`, `prompt`, `cwd`, `name` and `host`; it matches when every condition it sets does.
+
+- :PrHint: is the pull request a :Session: works on, as the web server that runs grouping tells the pass: `pr: { pr: "<owner>/<repo>#<n>", author, mine }` on its row.
+
+- :LaneAssignment: is which :Lane: a :Session: is in: its :GroupMemberKey:, `lane`, `source` (`manual`, `rule`, `llm` or `fallback`), `fingerprint`, `pr` (`mine`, `others` or absent: its :PrHint: when placed) and `assignedAt`.
+  - A `manual` one is pinned by the :User:.
+
 - :Board: is the :WebUi: view that shows :Session: items as columns of :WorkGroup: items; it is chosen over the session list with the List / Board toggle.
 
 ***functional specs***
@@ -42,6 +53,7 @@ requires:
   - `model` (default `haiku`).
   - `consolidateMinutes` (default 60; values below 1 mean 60): the least time between two consolidations.
   - `host`: the :GroupingHost: (§group.host).
+  - `lanes`: the :Lane: list (§group.lanes-config).
 
 > spec: §group.state-file
 - `fleet group` reads the :GroupingState: and writes it only with `--apply` or a hand edit, through a temporary file and a rename, with mode `0600`.
@@ -83,6 +95,8 @@ requires:
   - Each :Session: is one line `S<n>: <display name> (name: <name>) | dir: <last two cwd segments> | host: <host> | asked: <first 160 characters of the first prompt>`.
   - Sessions are sent in :GroupMemberKey: order; a prompt holds at most 12000 characters, and the rest go to the next call.
   - One pass makes at most 4 model calls, consolidation included; what is left goes to its :RepoGroup:.
+  - A :Session: with a :PrHint: adds ` | PR: <owner>/<repo>#<n> by the developer` or `by someone else` after its host.
+  - When a :Session: of the call needs a :Lane:, the prompt also asks to put every listed :Session: in exactly one lane by the lane descriptions, not by topic, and lists the lanes after the groups as `L<n>: "<label>" — <description>`, the default lane ending in ` (when unsure)`.
 
 > spec: §group.classify-answer
 - The answer is JSON `{ "assign": { "S1": "G1", "S2": "N1" }, "new": { "N1": { "label", "description" } } }`; prose and code fences around it are ignored.
@@ -92,6 +106,7 @@ requires:
   - A description is one line of at most 120 characters.
   - A new group with the label of an existing group is that group; a new group that nobody was put in is not made.
   - A :Session: the answer leaves out goes to its :RepoGroup:.
+  - `lane` (or `lanes`) is `{ "S1": "L2" }`; a lane reference is `L<n>`, a lane id or a label (case-insensitive); anything else leaves that :Session: to the default lane.
 
 > spec: §group.model-failure
 - An unusable answer is tried once more; a failed call is not.
@@ -117,11 +132,47 @@ requires:
   - A `locked` group, or one holding a `manual` assignment, is never merged away; a `locked` group is never renamed.
   - A rename onto another group's label (case-insensitive) is skipped.
 
+> spec: §group.lanes-config
+- `grouping.lanes` is a list of :Lane: objects `{ id, label?, description?, default?, rules? }`; it is read leniently: a bad part is left out with a warning, never failing the :Config:.
+  - Absent or `null`, the lanes are `mine` (`My work`, `The developer's own work: features, fixes, research, tooling, writing.`, the default) and `review` (`Reviewing`, `Reviewing or testing someone else's work: their pull request, branch or change.`, with the rule `{ pr: "others" }`).
+  - `[]` turns lanes off: no :LaneAssignment: is kept and no prompt mentions lanes.
+  - Another value warns `grouping.lanes must be a list, not <value>: using the default lanes`.
+  - A lane with a bad id warns `grouping.lanes[<i>].id: "<id>" must be 1-32 of a-z, 0-9, - and _`; a repeated id warns `grouping.lanes[<i>].id: "<id>" is taken`; past 12 lanes, `grouping.lanes[<i>]: at most 12 lanes`; one that is not an object, `grouping.lanes[<i>]: a lane must be an object`.
+  - `label` is one line, cut to 48 characters, else the id; `description` one line cut to 300 characters, else none.
+  - The default lane is the first with `default: true`, else the first lane.
+
+> spec: §group.lane-rules
+- A :LaneRule:'s conditions, each one line of text, matched without regard to case:
+  - `pr`: `mine`, `others` or `any`: the :Session: has a :PrHint: by the :User:, by someone else, or either; without a :PrHint: it never matches.
+  - `prompt`: the first prompt contains it; `cwd`: the cwd contains it; `name`: the name, generated title or display title contains it; `host`: the :Session:'s :Host: is it.
+- A :Lane: matches when any of its rules matches; a :Session: goes to the first matching :Lane: in config order.
+  - A `pr` other than `mine`, `others` or `any` drops that rule with `grouping.lanes[<i>].rules[<j>].pr: "<pr>" is not mine, others or any`; a rule with no condition, with `grouping.lanes[<i>].rules[<j>]: an empty rule matches nothing`.
+
+> spec: §group.lane-who
+- A :GroupingPass: with lanes on places a :Session: in a :Lane: when it has no :LaneAssignment:, or one that is not `manual` and:
+  - whose `fingerprint` is not the :Session:'s :GroupingFingerprint:;
+  - or whose `pr` is not the class (`mine` or `others`) of the :PrHint: the :Session: has now; a :Session: whose :PrHint: is gone (the pull request left the list) stays;
+  - or, with the model allowed, whose `source` is `fallback`.
+- Before placing, the pass drops every :LaneAssignment: of a :Session: gone from an observed :Host: or of a :Lane: no longer configured; when the :Lane: list changed (`lanesConfig`), it drops all but the `manual` ones.
+
+> spec: §group.lane-place
+- A :Session: to place goes, first that applies:
+  - to the :Lane: its rules pick (§group.lane-rules), as `rule`, with no model call;
+  - to the :Lane: the model picks in the classification call (§group.classify), as `llm`;
+  - to the default lane, as `fallback`: the model is off, its call failed, the call cap left it out, or the answer left it out.
+- A :Session: that needs only a :Lane: is sent in the classification call but keeps its :GroupAssignment:; the groups the answer gives it are ignored, and a new group only it was put in is not made.
+- A :Session: that needs only a :WorkGroup: is not asked a lane: the call carries the lanes only when a :Session: of it needs one.
+
+  ***acceptance tests***
+  - Lanes `mine` and `review` (rule `pr: others`). A new :Session: on someone else's pull request is put in `review` as `rule`; one on the :User:'s own feature work, with the model on, in the :Lane: the model answers; with the model off, in `mine` as `fallback`.
+  - Lanes are turned on for a fleet whose sessions are all grouped: one call asks only their lanes, and every :GroupAssignment: stays as it was.
+
 > spec: §group.empty-groups
 - A :WorkGroup: with no :GroupAssignment: is dropped, unless its source is `manual`.
 
 > spec: §group.run-summary
-- Every pass records `lastRun`: `{ at, ms, mode, ok, modelCalls, classified, kept, pruned, created, merged, renamed, note?, error? }`.
+- Every pass records `lastRun`: `{ at, ms, mode, ok, modelCalls, classified, kept, pruned, created, merged, renamed, laned, note?, error? }`.
+  - `laned`: the :Session: items it put in a :Lane:, by rule, model or default.
   - `mode`: `dry-run` under `-n`; `full` for `--refresh` with model calls; `consolidate` when a consolidation applied.
   - Else `incremental` when the model placed sessions, `fallback` when only :RepoGroup: items placed them, `noop` otherwise.
 
@@ -134,17 +185,19 @@ requires:
 > spec: §group.output
 - `fleet group` without `--json` prints each :WorkGroup: as `<label> (<n>)`, with ` (by repository)` for a `fallback` group, its description, and one line per member: host and name.
   - Then `Ungrouped (<n>)` and its members, when there are any; `no groups` when there is nothing.
-  - Then `<mode>: <c> classified, <k> kept, <m> model call(s), <ms>ms`, plus `, <x> merged, <y> renamed` when any, and the note.
+  - Then, with lanes on, `Lanes: <label> (<n>) · …`, a :Lane:'s count followed by `, <p> pinned` when it has `manual` members.
+  - Then `<mode>: <c> classified, <k> kept, <m> model call(s), <ms>ms`, plus `, <x> merged, <y> renamed` when any, `, <l> put in a lane` when `laned` is above 0, and the note.
   - Then `saved to <path>`, `not saved — --apply writes <path>`, or for `--cached` and edits `state: <path>`.
   - A :Host: that did not answer is named on stderr as `fleet: <host>: <why>`.
 
 > spec: §group.json
-- `fleet group --json` prints the :GroupReport: `{ version, applied, updatedAt, lastRun, groups, ungrouped, hosts }`.
+- `fleet group --json` prints the :GroupReport: `{ version, applied, updatedAt, lastRun, groups, ungrouped, lanes, hosts }`.
   - `version`: 1; `applied`: whether the state was saved; `updatedAt`: ms since the epoch or `null`.
   - `groups`: `[{ id, label, description, source, members: [{ host, id, name?, dormant? }] }]`.
   - Groups are ordered by member count, largest first, then by label; members by name, then id.
   - A member's `name` is its current display name, else the name stored with its assignment.
   - `ungrouped`: live :Session: items with no assignment, as `{ host, id, name }`.
+  - `lanes`: every configured :Lane: in config order, `[{ id, label, description, default, members: [{ host, id, source }] }]`, members by :GroupMemberKey:; `[]` with lanes off.
   - `hosts`: `{ <host>: "ok" | <why> }`; empty for `--cached` and edits.
 
 > spec: §group.edit-rename
@@ -165,10 +218,21 @@ requires:
   - `fleet group --delete <group id>` removes an empty :WorkGroup:.
   - One with sessions fails with `the group still has <n> session(s) — move them out first`.
 
+> spec: §group.edit-lane
+- `fleet group --lane <host/id> --to <lane id>` pins the :Session: to that :Lane: as a `manual` :LaneAssignment: that passes never change.
+  - `--auto` instead of `--to` unpins it: it stays in its :Lane: until the next :GroupingPass: places it again (§group.lane-who); a :Session: that is not pinned is left as it is.
+  - An unknown lane fails with `no lane <id> (one of: <ids, comma-separated>)`; with lanes off it fails with `lanes are off (grouping.lanes is empty)`.
+  - A key without `/` fails with `--lane wants host/sessionId, got "<key>"`.
+  - `--lane` without `--to` or `--auto` fails with `--lane needs --to <lane id> or --auto`; `--to` without `--move` or `--lane` fails with `--to needs --move or --lane`.
+
+  ***acceptance tests***
+  - `laptop/a1` is in `mine` by the model. `fleet group --lane laptop/a1 --to review` puts it in `review` as `manual`; its first prompt changes and the next pass leaves it there. `fleet group --lane laptop/a1 --auto`, and the pass after places it by rule or model again.
+
 > spec: §group.edit-common
 - A hand edit changes only the :GroupingState:: no discovery and no model call; it then prints like `--cached`.
   - With `-n` it prints `dry run: nothing saved` on stderr and saves nothing.
   - A hand edit cannot be combined with `--apply`, `--refresh`, `--consolidate`, `-a`, `--input` or `--cached`.
+  - Every `fleet group` prints a `warning: <problem>` line on stderr per part of `grouping.lanes` it left out (§group.lanes-config).
 
 > spec: §group.host
 - The :GroupingHost: is the :WebServer: with `web.grouping.enabled` `true` whose name is `grouping.host`, or any such server when `grouping.host` is unset.
@@ -177,17 +241,20 @@ requires:
 
 > spec: §group.schedule
 - The :GroupingHost: runs `fleet group --input - --apply --json` with its merged `GET /api/fleet` body on stdin.
+  - Before a run it reads its own cached pull requests (`fleet --local prs --json`, 20 s limit) and adds a :PrHint: to each :Session: in a linked worktree of a listed pull request's repo on its head branch or on `pr-<n>`; `mine` when the author is the list's `user` (case-insensitive).
+  - A failing pull-request read is logged and the run goes on without :PrHint: items.
+  - After an unpinning edit (`op: lane`, `lane: null`) it runs a pass at once, with reason `changes`.
   - First 20 s after start, then every `web.grouping.intervalMinutes`.
   - Every 60 s it checks the warm fleet snapshot; when a live :Session: is in no group and the last run was at least 2 minutes ago, it runs at once.
   - One pass runs at a time; a hand edit waits for a running pass, and a pass waits for a running edit.
   - At start it serves the stored groups (`fleet group --cached --json`) until the first pass.
 
 > spec: §group.api-get
-- `GET /api/groups` answers `{ enabled, host, intervalMinutes, running, updatedAt, lastRun, groups }`.
-  - On the :GroupingHost:, `enabled: true`, `host` its name, `groups` as in the :GroupReport: (members `{ host, id, dormant? }`).
+- `GET /api/groups` answers `{ enabled, host, intervalMinutes, running, updatedAt, lastRun, groups, lanes }`.
+  - On the :GroupingHost:, `enabled: true`, `host` its name, `groups` as in the :GroupReport: (members `{ host, id, dormant? }`), `lanes` as in the :GroupReport: (`[]` with lanes off).
   - `lastRun` adds `reason`: `scheduled`, `changes`, `manual` or `stored`.
   - Elsewhere the request is proxied to the :GroupingHost:; with `?local=1` it never is.
-  - With no :GroupingHost: found, it answers 200 `{ enabled: false, host: null, intervalMinutes: null, running: false, updatedAt: null, lastRun: null, groups: [] }`.
+  - With no :GroupingHost: found, it answers 200 `{ enabled: false, host: null, intervalMinutes: null, running: false, updatedAt: null, lastRun: null, groups: [], lanes: [] }`.
   - A `grouping.host` that is not a :Peer: with a web URL adds `error: grouping.host "<host>" is not a peer with a web URL`.
   - A :GroupingHost: that fails to answer gives the disabled body with its `host` and `error`.
 
@@ -202,15 +269,46 @@ requires:
 
 > spec: §group.api-edit
 - `POST /api/groups/edit` runs a hand edit on the :GroupingHost: and answers its `GET /api/groups` body.
-  - Bodies: `{ op: "rename", id, label }`, `{ op: "move", host, session, to }`, `{ op: "move", host, session, label }`, `{ op: "create", label }`, `{ op: "delete", id }`.
+  - Bodies: `{ op: "rename", id, label }`, `{ op: "move", host, session, to }`, `{ op: "move", host, session, label }`, `{ op: "create", label }`, `{ op: "delete", id }`, `{ op: "lane", host, session, lane }` (`fleet group --lane`: a lane id pins, `null` unpins).
+  - A `lane` must be `null` or match `^[a-z0-9][a-z0-9_-]{0,31}$`: `lane must be a lane id or null`.
   - A label must be 1 to 200 characters after trimming: `label must be 1-200 characters`.
   - A group id must match `^[A-Za-z0-9._:-]{1,120}$` (`invalid group id`, `invalid target group id`); `host` and `session` must be valid (`invalid host`, `invalid session`).
-  - Another `op` answers 400 `op must be "rename", "move", "create" or "delete"`.
+  - Another `op` answers 400 `op must be "rename", "move", "create", "delete" or "lane"`.
   - A refused edit answers 409 `group edit failed: <why>`; another failure 502, a timeout 504.
   - With no :GroupingHost: it answers 501 as `POST /api/groups/run` does.
 
 > spec: §group.health
 - `GET /api/health` carries `grouping: { enabled, host, lastRun }`: `host` is this server's name when it is the :GroupingHost:, else `grouping.host` or `null`.
+
+> spec: §group.group-by
+- Group by picks how a view groups its :Session: items, kept per view in `fleet.groupBy.list` (`none`, `topic` or `lane`; default `none`) and `fleet.groupBy.board` (`topic` or `lane`; default `topic`).
+  - It is a menu beside the List / Board toggle: `None` (`Every session in one list`, the list only), `Topic` (`The smart groups`) and `Lane` (`Your lanes (My work, Reviewing…)`).
+  - `Lane` is offered only while `GET /api/groups` lists lanes; a stored `lane` without lanes shows as the view's default, and before the first answer it stays as stored.
+  - On a phone it is an icon-only button; on a desktop it shows the icon, the choice and a chevron.
+- `/api/groups` is read once when the :WebUi: starts, and then every 30 s (4 s while a pass runs) while any view needs it: the Board, a grouped list, or a :Session: header while lanes exist; one read serves them all.
+
+> spec: §group.grouped-list
+- A list grouped by `topic` shows one collapsible section per :Board: column, in the :Board:'s order; grouped by `lane`, one per lane column (§group.lane-columns), empty lanes left out.
+  - Collapsed sections are remembered in `fleet.groupsCollapsed`; ↑ and ↓ walk the :Session: items in the sections' order and skip collapsed ones.
+
+> spec: §group.lane-columns
+- Grouped by lane, there is one column per :Lane: in config order, then `Unsorted` (`In no lane yet`) for shown :Session: items no lane claims, only when there are some.
+  - On the desktop :Board: every :Lane: has a column, empty or not; lane columns are not renamed, reordered or deleted, and there is no `New group`.
+  - Inside a column, `waiting` :Session: items come first, then the most recently active.
+  - The search, status and host filters apply as on the :Board:.
+- A session stack is never split across lanes: the whole stack goes to its lead's :Lane:, else to the :Lane: most of its shown members are in, else (a tie) to its first such member's.
+  - With two or more members shown, it is one block in the column: the stack's header (its label and stack menu) over its member cards, lead first; it ranks by its most urgent member. A stack with one member shown is a plain card.
+- A :Session: pinned to its :Lane: (`manual`) shows a pin on its card or row, only when grouped by lane.
+
+  ***acceptance tests***
+  - Lanes `My work` and `Reviewing`. A stack whose lead is in `Reviewing` and whose other member is in `My work` shows whole in the `Reviewing` column, as one block, lead first.
+
+> spec: §group.lane-pin-ui
+- On the :Board: grouped by lane, dragging a card onto another lane column pins that :Session: there (`op: lane`); `Unsorted` takes no drops.
+  - A member of a stack is pinned alone, but its card stays with its stack's block.
+- The :Session: header shows its :Lane: as a small chip with a pin when `manual`, while lanes exist (not when embedded); `No lane` in a dashed chip while it has none.
+  - Its menu offers `Auto` (`Let the classifier choose again` when pinned, else `Chosen: <label>`) and every :Lane: with its description; picking a :Lane: pins it there, `Auto` unpins it.
+- A pin or unpin shows at once and is replaced by the server's answer; a failure shows a toast and reads `/api/groups` again.
 
 > spec: §group.board-columns
 - The :Board: puts every shown :Session: in exactly one column: the first :WorkGroup: whose members include its :GroupMemberKey:.

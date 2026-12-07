@@ -124,7 +124,7 @@ import:
   - Ages read `<n>s`, `<n>m`, `<n>h` under 48 hours, else `<n>d`.
 
 > spec: §shell.prefs
-- :ViewerPrefs: written by the shell: `fleet.theme`, `fleet.palette`, `fleet.chatFont`, `fleet.chatHideNotes`, `fleet.sendDelay`, `fleet.view`, `fleet.filter`, `fleet.hostFilter`.
+- :ViewerPrefs: written by the shell: `fleet.theme`, `fleet.palette`, `fleet.chatFont`, `fleet.chatHideNotes`, `fleet.sendDelay`, `fleet.view`, `fleet.groupBy.list`, `fleet.groupBy.board`, `fleet.filter`, `fleet.hostFilter`.
   - Also `fleet.sidebarWidth`, `fleet.flyoutWidth`, `fleet.snapshot`, `fleet.scratchpad`, `fleet.scratchpad.rect` and `fleet.setupSkipped`.
   - A missing or unknown stored value counts as the default.
   - Blocked or full storage never breaks the :WebUi:: the choice holds until the page reloads.
@@ -242,7 +242,7 @@ import:
   - In the :DesktopLayout:, switching to Board closes the open :Session:, and switching to List opens the first one.
 
 > spec: §shell.top-bar
-- The desktop top bar holds `Fleet`, the kind toggle with the status filter, the search with its shortcut, the List / Board toggle and the :HostRail:.
+- The desktop top bar holds `Fleet`, the kind toggle with the status filter, the search with its shortcut, the List / Board toggle, the Group by menu (grouping module) and the :HostRail:.
   - At its right: the work modules, then Focus, Usage limits and Settings, then a round `New session` button.
   - While the :FleetPoll: fails, its freshness text shows in red.
 
@@ -349,7 +349,7 @@ import:
 > spec: §shell.palette-actions
 - The palette's `Actions` offer `New session…`, `List view` or `Board view (grouped)`, `Scratchpad`, the modules (`Pull requests…`, `Bots…`, `Settings…`, …), `Refresh now` and `Keyboard shortcuts`.
   - With a :Session: open: `Review changes (diff)`, `Rename session…`, its stack, `Attach in iTerm` or `Copy attach command`, and its editor link.
-  - On the Board with grouping on: `Regroup now`.
+  - With grouping on and the view grouped (the Board, or a list grouped by topic or lane): `Regroup now`.
   - Then a `Brain` group of up to 300 notes of the first brain, newest first.
   - Then `Filter` (`Show: <status>`) and `Theme` (`Theme: <palette>`, `Mode: system`, `Mode: dark`, `Mode: light`).
   - Each item with a shortcut shows it.

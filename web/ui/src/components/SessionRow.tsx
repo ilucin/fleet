@@ -1,4 +1,4 @@
-import { AlarmClockCheckIcon, AlarmClockIcon, CircleCheckBigIcon, CrownIcon } from 'lucide-react'
+import { AlarmClockCheckIcon, AlarmClockIcon, CircleCheckBigIcon, CrownIcon, PinIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'wouter'
 
@@ -60,6 +60,8 @@ export interface SessionRowProps {
   cursor?: boolean
   /** Shown inside its stack's group (StackGroup): no stack chip of its own. */
   inStack?: boolean
+  /** Grouped by lane: the session is pinned to its lane by hand (a small pin). */
+  pinned?: boolean
 }
 
 /**
@@ -68,7 +70,7 @@ export interface SessionRowProps {
  * stack chip (opens the Stack sheet), Snoozed (until when) chip, the icon-only Back (from a snooze) / Done / Lead chips (each its own hue, explained in a tooltip), the done note in place of the prompt (it ran `fleet done`), job chip (started by a scheduled job), cwd, backend (unless tmux, the default), context, age, then the host bottom right (the title gets the whole first line). The title is editable in place: the pencil on hover
  * (desktop), ⌘E / F2 on the cursor row, or a long press (touch). Clicking the row opens it.
  */
-export function SessionRow({ session: s, now, selected, cursor, inStack }: SessionRowProps) {
+export function SessionRow({ session: s, now, selected, cursor, inStack, pinned }: SessionRowProps) {
   const meta = statusMeta(s.status)
   const { title } = useSessionTitle(s)
   const prompt = sessionSubtitle(s)
@@ -108,6 +110,7 @@ export function SessionRow({ session: s, now, selected, cursor, inStack }: Sessi
           <StatusDot status={s.status} title={statusLabel(s)} />
         )}
         <EditableTitle session={s} scope="row" className={cn('text-[0.9375rem]', unread ? UNREAD_TITLE : READ_TITLE)} />
+        {pinned ? <PinIcon role="img" aria-label="Pinned to this lane" className="size-3 shrink-0 text-dimmer" /> : null}
         <UnreadDot session={s} />
       </div>
       {done?.note ? (

@@ -333,7 +333,7 @@ enum Commands {
         adopt_tmux: bool,
     },
 
-    /// Sort sessions into work-stream groups (the web Board view) — reads sessions, asks `claude -p`, sends nothing
+    /// Sort sessions into work-stream groups and lanes (the web Board view) — reads sessions, asks `claude -p`, sends nothing
     Group {
         /// Every configured host, in parallel
         #[arg(long, short = 'a')]
@@ -362,14 +362,15 @@ enum Commands {
         /// Move a session (`host/sessionId`) to --to <group id>, or to a new group named --label; it stays there
         #[arg(long = "move", value_name = "HOST/ID", conflicts_with_all = ["apply", "refresh", "consolidate", "all_hosts", "input", "cached"])]
         move_session: Option<String>,
-        /// With --move: the target group's id
-        #[arg(
-            long,
-            value_name = "GROUP_ID",
-            requires = "move_session",
-            conflicts_with = "label"
-        )]
+        /// With --move: the target group's id; with --lane: the lane id to pin it to
+        #[arg(long, value_name = "ID", conflicts_with = "label")]
         to: Option<String>,
+        /// Pin a session (`host/sessionId`) to the lane --to, or unpin it with --auto (the next pass places it)
+        #[arg(long = "lane", value_name = "HOST/ID", conflicts_with_all = ["apply", "refresh", "consolidate", "all_hosts", "input", "cached", "rename", "move_session", "create", "delete", "label"])]
+        lane_session: Option<String>,
+        /// With --lane: unpin it, back to automatic placement
+        #[arg(long, requires = "lane_session", conflicts_with = "to")]
+        auto: bool,
         /// With --rename: the new label; with --move: the label of a new group (reused when one has it);
         /// with --create: the new group's label
         #[arg(long)]
@@ -2162,8 +2163,25 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
             label,
             create,
             delete,
+            lane_session,
+            auto,
         } => {
+            if to.is_some() && move_session.is_none() && lane_session.is_none() {
+                return Err(Error::Other("--to needs --move or --lane".into()));
+            }
             let edit = match (rename, move_session) {
+                _ if lane_session.is_some() => Some(group::Edit::Lane {
+                    session: lane_session.unwrap_or_default(),
+                    lane: match (to, auto) {
+                        (Some(l), _) => Some(l),
+                        (None, true) => None,
+                        (None, false) => {
+                            return Err(Error::Other(
+                                "--lane needs --to <lane id> or --auto".into(),
+                            ));
+                        }
+                    },
+                }),
                 _ if create => Some(group::Edit::Create {
                     label: label.unwrap_or_default(),
                 }),

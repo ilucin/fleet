@@ -45,7 +45,7 @@ import { UnreadDot } from '@/components/UnreadMark'
 import { Kbd } from '@/components/ui/kbd'
 import { useFleet } from '@/hooks/useFleet'
 import { focusPaletteLabel, toggleFocus, useFocus } from '@/hooks/useFocus'
-import { useBoardColumns, useGroups, useViewMode } from '@/hooks/useGroups'
+import { useBoardColumns, useCollapsedGroups, useGroupBy, useGroups, useViewMode } from '@/hooks/useGroups'
 import { useNotesHosts, useNotesTree } from '@/hooks/useNotes'
 import { useNow } from '@/hooks/useNow'
 import { usePersistentState } from '@/hooks/usePersistentState'
@@ -57,7 +57,7 @@ import { openTitleEditor, startEditing, useSessionTitle } from '@/hooks/useTitle
 import { useReadMarks } from '@/hooks/useUnread'
 import { editorLabel } from '@/lib/brief'
 import { canAttachInApp, copyWithToast, sessionAttachCommand, sessionAttachLink } from '@/lib/clipboard'
-import { boardOrder, type ViewMode } from '@/lib/groups'
+import { boardOrder, effectiveGroupBy, groupByOptions, lanesOf, listOrder, type ViewMode } from '@/lib/groups'
 import { parseMemosLocation } from '@/lib/memos'
 import { notesHref, parseNotesLocation } from '@/lib/notes'
 import { scratchpad } from '@/lib/scratchpad'
@@ -161,10 +161,24 @@ export function DesktopShell() {
   // Esc work the same way.
   const [mode, setMode] = useViewMode()
   const board = mode === 'board'
-  const groups = useGroups(board)
-  const { columns, moveColumn } = useBoardColumns(board, list.view.sessions, groups.groups, fleet, list.hostSet, list.query)
-  // The cursor walks the sessions in on-screen order: the list, or the board column by column.
-  const ordered = useMemo(() => (board ? boardOrder(columns) : list.view.sessions), [board, columns, list.view.sessions])
+  // Group by (per view): the List none / topic / lane, the Board topic / lane.
+  const [listBy, setListBy] = useGroupBy('list')
+  const [boardBy, setBoardBy] = useGroupBy('board')
+  const groups = useGroups(board || listBy !== 'none')
+  // Until the first answer a stored `lane` stands (no flash back to the default).
+  const hasLanes = lanesOf(groups.groups).length > 0
+  const by = effectiveGroupBy(mode, board ? boardBy : listBy, hasLanes || !groups.loaded)
+  const grouped = by !== 'none'
+  const { columns: allColumns, moveColumn } = useBoardColumns(grouped, list.view.sessions, groups.groups, fleet, list.hostSet, list.query, by === 'lane' ? 'lane' : 'topic')
+  // The board shows every lane (a place to drop onto); the list only those with sessions.
+  const columns = useMemo(() => (board ? allColumns : allColumns.filter((c) => c.sessions.length || c.dormant?.length)), [board, allColumns])
+  const collapse = useCollapsedGroups()
+  const collapsed = collapse[0]
+  // The cursor walks the sessions in on-screen order: the list (its open sections), or the board column by column.
+  const ordered = useMemo(
+    () => (board ? boardOrder(columns) : grouped ? listOrder(columns, collapsed) : list.view.sessions),
+    [board, grouped, columns, collapsed, list.view.sessions],
+  )
 
   const [newOpen, setNewOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -538,7 +552,7 @@ export function DesktopShell() {
         board
           ? { id: 'view', label: 'List view', icon: <ListIcon />, shortcut: shortcutHint('view'), keywords: ['list', 'sidebar'], run: toggleView }
           : { id: 'view', label: 'Board view (grouped)', icon: <KanbanIcon />, shortcut: shortcutHint('view'), keywords: ['board', 'kanban', 'groups'], run: toggleView },
-        ...(board && groups.groups?.enabled
+        ...(grouped && groups.groups?.enabled
           ? [{ id: 'regroup', label: 'Regroup now', icon: <SparklesIcon />, keywords: ['group', 'board'], run: () => void groups.run() }]
           : []),
         ...(selectedSession && selectedKey
@@ -744,7 +758,10 @@ export function DesktopShell() {
             searchRef={searchRef}
             onSearchNav={onSearchNav}
             onNew={() => setNewOpen(true)}
-            groups={board ? groups : undefined}
+            groups={grouped ? groups : undefined}
+            groupBy={by}
+            groupByOptions={groupByOptions(mode, hasLanes)}
+            onGroupBy={board ? setBoardBy : setListBy}
           />
           <div className="flex min-h-0 flex-1">
             {board ? (
@@ -760,6 +777,7 @@ export function DesktopShell() {
                     selectedKey={selectedKey}
                     overlayInset={pane ? flyoutW : 0}
                     onOpen={(s) => openSession(s, false)}
+                    by={by === 'lane' ? 'lane' : 'topic'}
                   />
                 </section>
                 {pane ? (
@@ -818,6 +836,8 @@ export function DesktopShell() {
                     now={now}
                     cursorKey={cursorKey}
                     selectedKey={selectedKey}
+                    columns={grouped ? columns : null}
+                    collapse={collapse}
                   />
                   <div
                     role="separator"

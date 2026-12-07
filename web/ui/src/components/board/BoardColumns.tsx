@@ -1,4 +1,4 @@
-import { useState, type DragEvent } from 'react'
+import { useState, type DragEvent, type ReactNode } from 'react'
 import { LayersIcon, PlusIcon } from 'lucide-react'
 
 import type { Session } from '@/api/types'
@@ -8,7 +8,7 @@ import { InlineEdit, InlineField } from '@/components/InlineEdit'
 import { StatusSummaryDots } from '@/components/board/StatusSummaryDots'
 import { StackColumnMenu } from '@/components/stack/StackColumnMenu'
 import { useRenameStack, useStackLabel } from '@/hooks/useStackLabels'
-import { PENDING_PREFIX, memberId, type BoardColumn, type GroupEdit } from '@/lib/groups'
+import { PENDING_PREFIX, memberId, type BoardColumn, type GroupEdit, type LaneBlock } from '@/lib/groups'
 import { MAX_STACK_LABEL, stackLabelChanged } from '@/lib/stacks'
 import { sessionKey } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
@@ -19,8 +19,8 @@ const GROUP_LABEL_MAX = 48
 /** Our drags carry this type, so text, links or files dragged over the board are ignored. */
 const DRAG_TYPE = 'application/x-fleet-board'
 
-/** A column that is a group: sessions can be dropped on it, it can be renamed through `onEdit` (not Ungrouped, not a session stack — a stack renames through its own route, StackColumnTitle). */
-const isGroup = (c: BoardColumn) => !c.ungrouped && c.source !== 'stack'
+/** A column that is a group: sessions can be dropped on it, it can be renamed through `onEdit` (not Ungrouped, not a session stack — a stack renames through its own route, StackColumnTitle — not a lane). */
+const isGroup = (c: BoardColumn) => !c.ungrouped && c.source !== 'stack' && !c.lane
 
 type Drag = { kind: 'session'; session: Session; from: string } | { kind: 'column'; id: string }
 /** Where the drag would land: a column (a session drop, or a column drop on one of its sides) or the "New group" zone. */
@@ -37,15 +37,22 @@ export interface BoardColumnsProps {
   onEdit: (e: GroupEdit) => void
   /** Move column `id` just before `before` (null: to the end). */
   onMoveColumn: (id: string, before: string | null) => void
+  /**
+   * `lane`: the columns are lanes (laneColumns) — a card dropped on a lane pins it there, any card
+   * (Unsorted's too) can be dragged; no renaming, no column reordering, no "New group".
+   */
+  by?: 'topic' | 'lane'
 }
 
 /**
  * The board's Kanban columns. Drag a card onto another column to move the session there (or
  * onto "New group" to start one), drag a column's header to reorder the columns, click a
  * column's name to rename it (a stack column renames the stack). "+ New group" at the end makes an empty column (a group of the
- * user's: it stays until "Delete group"). Ungrouped takes no drops and stays last.
+ * user's: it stays until "Delete group"). Ungrouped takes no drops and stays last. Grouped by lane
+ * (`by="lane"`): lanes in config order, a session stack as one block inside its lane.
  */
-export function BoardColumns({ columns, now, cursorKey, selectedKey, onOpen, editable, onEdit, onMoveColumn }: BoardColumnsProps) {
+export function BoardColumns({ columns, now, cursorKey, selectedKey, onOpen, editable, onEdit, onMoveColumn, by = 'topic' }: BoardColumnsProps) {
+  const lanes = by === 'lane'
   const [drag, setDrag] = useState<Drag | null>(null)
   const [over, setOver] = useState<Over | null>(null)
   /** A session dropped on "New group", waiting for the group's name. */
@@ -68,7 +75,7 @@ export function BoardColumns({ columns, now, cursorKey, selectedKey, onOpen, edi
   /** Can the current drag land on column `c`, and where? */
   const target = (e: DragEvent, c: BoardColumn): Over | null => {
     if (!drag || !ours(e)) return null
-    if (drag.kind === 'session') return isGroup(c) && c.id !== drag.from ? { id: c.id } : null
+    if (drag.kind === 'session') return (lanes ? !!c.lane : isGroup(c)) && c.id !== drag.from ? { id: c.id } : null
     if (c.id === drag.id) return null
     if (c.ungrouped) return { id: c.id, side: 'before' }
     const r = e.currentTarget.getBoundingClientRect()
@@ -90,7 +97,8 @@ export function BoardColumns({ columns, now, cursorKey, selectedKey, onOpen, edi
     if (!t || !drag) return
     e.preventDefault()
     if (drag.kind === 'session') {
-      onEdit({ op: 'move', host: drag.session.host, session: memberId(drag.session), to: c.id })
+      if (c.lane) onEdit({ op: 'lane', host: drag.session.host, session: memberId(drag.session), lane: c.lane })
+      else onEdit({ op: 'move', host: drag.session.host, session: memberId(drag.session), to: c.id })
     } else {
       // "After c" is "before the next column" (the dragged one left out).
       const rest = columns.filter((x) => x.id !== drag.id)
@@ -101,14 +109,14 @@ export function BoardColumns({ columns, now, cursorKey, selectedKey, onOpen, edi
     end()
   }
 
-  const showNew = editable && drag?.kind !== 'column'
+  const showNew = editable && !lanes && drag?.kind !== 'column'
 
   return (
     <>
       {columns.map((c) => {
         const hit = over && over.id === c.id ? over : null
         const side = hit && 'side' in hit ? hit.side : undefined
-        const canDragColumn = !c.ungrouped && renaming !== c.id
+        const canDragColumn = !c.ungrouped && !c.lane && renaming !== c.id
         return (
           <section
             key={c.id}
@@ -157,7 +165,7 @@ export function BoardColumns({ columns, now, cursorKey, selectedKey, onOpen, edi
               {c.sessions.length === 0 && !c.dormant?.length ? (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-3 text-xs text-dimmer">
                   <span>Drag sessions here</span>
-                  {!c.id.startsWith(PENDING_PREFIX) ? (
+                  {isGroup(c) && !c.id.startsWith(PENDING_PREFIX) ? (
                     <button
                       type="button"
                       onClick={() => onEdit({ op: 'delete', id: c.id })}
@@ -168,22 +176,32 @@ export function BoardColumns({ columns, now, cursorKey, selectedKey, onOpen, edi
                   ) : null}
                 </div>
               ) : null}
-              {c.sessions.map((s) => {
-                const key = sessionKey(s)
-                return (
-                  <BoardCard
-                    key={key}
-                    session={s}
-                    now={now}
-                    selected={key === selectedKey}
-                    cursor={key === cursorKey && key !== selectedKey}
-                    onOpen={onOpen}
-                    drag={
-                      editable && isGroup(c)
-                        ? { dragging: drag?.kind === 'session' && sessionKey(drag.session) === key, onStart: (e) => start(e, { kind: 'session', session: s, from: c.id }), onEnd: end }
-                        : undefined
-                    }
-                  />
+              {(c.blocks ?? c.sessions.map((s): LaneBlock => ({ kind: 'session', session: s }))).map((b) => {
+                const card = (s: Session) => {
+                  const key = sessionKey(s)
+                  return (
+                    <BoardCard
+                      key={key}
+                      session={s}
+                      now={now}
+                      selected={key === selectedKey}
+                      cursor={key === cursorKey && key !== selectedKey}
+                      onOpen={onOpen}
+                      pinned={lanes && !!c.pinned?.has(key)}
+                      drag={
+                        lanes || (editable && isGroup(c))
+                          ? { dragging: drag?.kind === 'session' && sessionKey(drag.session) === key, onStart: (e) => start(e, { kind: 'session', session: s, from: c.id }), onEnd: end }
+                          : undefined
+                      }
+                    />
+                  )
+                }
+                return b.kind === 'stack' ? (
+                  <StackBlock key={b.key} block={b}>
+                    {b.sessions.map(card)}
+                  </StackBlock>
+                ) : (
+                  card(b.session)
                 )
               })}
               {c.dormant?.map((m) => <DormantCard key={`${m.host}/${m.id}`} member={m} now={now} desktop />)}
@@ -243,6 +261,23 @@ export function BoardColumns({ columns, now, cursorKey, selectedKey, onOpen, edi
         </section>
       ) : null}
     </>
+  )
+}
+
+/** A session stack inside a lane column: its header (layers icon, label, count, ⋯) over its member cards, lead first. */
+function StackBlock({ block: b, children }: { block: Extract<LaneBlock, { kind: 'stack' }>; children: ReactNode }) {
+  const { label } = useStackLabel(b.stack.host, b.stack.id, b.label)
+  return (
+    <div role="group" aria-label={`Session stack ${label}`} className="flex flex-col gap-1.5 rounded-xl border border-primary/25 bg-primary/[0.03] p-1">
+      <div className="flex min-w-0 items-center gap-1.5 pl-1.5">
+        <LayersIcon aria-hidden className="size-3 shrink-0 text-primary" />
+        <span className="min-w-0 flex-1 truncate text-[0.6875rem] font-medium text-primary">{label}</span>
+        <StatusSummaryDots summary={b.summary} />
+        <span className="text-[0.6875rem] text-dimmer tabular-nums">{b.sessions.length}</span>
+        <StackColumnMenu stack={b.stack} label={b.label} sessions={b.sessions} className="size-6" />
+      </div>
+      {children}
+    </div>
   )
 }
 
