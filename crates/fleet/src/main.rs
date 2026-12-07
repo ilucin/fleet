@@ -381,6 +381,10 @@ enum Commands {
         /// Delete an empty group (by id)
         #[arg(long, value_name = "GROUP_ID", conflicts_with_all = ["apply", "refresh", "consolidate", "all_hosts", "input", "cached", "rename", "move_session", "label"])]
         delete: Option<String>,
+        /// Lanes switched off (the web's `lanes` feature): no lane work and no lanes in the
+        /// report; the stored lane assignments and pins are kept for when lanes are back on
+        #[arg(long)]
+        no_lanes: bool,
     },
 
     /// A session's brief: what it is doing, what it produced, its todos (read, edit, regenerate, open)
@@ -2165,6 +2169,7 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
             delete,
             lane_session,
             auto,
+            no_lanes,
         } => {
             if to.is_some() && move_session.is_none() && lane_session.is_none() {
                 return Err(Error::Other("--to needs --move or --lane".into()));
@@ -2215,6 +2220,7 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 cached,
                 input,
                 dry_run: cli.dry_run,
+                no_lanes,
                 edit,
             })?
         }

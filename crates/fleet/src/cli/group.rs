@@ -28,6 +28,9 @@ pub struct GroupOpts {
     pub cached: bool,
     pub input: Option<String>,
     pub dry_run: bool,
+    /// `--no-lanes`: the Lanes feature is switched off — no lane work, the stored lanes kept,
+    /// none reported.
+    pub no_lanes: bool,
     /// `--rename` / `--move`: edit the stored groups instead of running a pass.
     pub edit: Option<Edit>,
 }
@@ -213,7 +216,11 @@ fn split_key(session: &str, flag: &str) -> std::result::Result<(String, String),
 pub fn run(o: GroupOpts) -> Result<()> {
     let path = grouping::state_path();
     let mut state = State::load_from(&path);
-    let (lanes, warnings) = config::get().grouping.lanes();
+    let (lanes, warnings) = if o.no_lanes {
+        (Vec::new(), Vec::new())
+    } else {
+        config::get().grouping.lanes()
+    };
     for w in &warnings {
         eprintln!("{} {w}", "warning:".yellow());
     }
@@ -227,6 +234,9 @@ pub fn run(o: GroupOpts) -> Result<()> {
             Edit::Move { session, to } => split_key(session, "--move")
                 .and_then(|(host, id)| grouping::move_session(&mut state, &host, &id, to, now))
                 .map(drop),
+            Edit::Lane { .. } if o.no_lanes => {
+                Err("lanes are switched off (web.features.lanes)".into())
+            }
             Edit::Lane { session, lane } => split_key(session, "--lane").and_then(|(host, id)| {
                 lanes::set_lane(&mut state.lanes, &lanes, &host, &id, lane.as_deref(), now)
                     .map(|()| state.updated_at = Some(now))
@@ -272,6 +282,7 @@ pub fn run(o: GroupOpts) -> Result<()> {
         now: chrono::Utc::now().timestamp_millis(),
         consolidate_every_ms: cfg.consolidate_every_ms(),
         lanes: lanes.clone(),
+        lanes_paused: o.no_lanes,
     };
     let model = cfg.model();
     let started = Instant::now();

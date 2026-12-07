@@ -34,6 +34,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           // Before the switches, the Inbox was always listed and VS Code always offered.
           inbox: featureActive(features, 'inbox', true),
           code: featureActive(features, 'code', true),
+          // Lanes came before their switch: an older server has them on.
+          lanes: featureActive(features, 'lanes', true),
           focusHost: typeof data?.focus?.host === 'string' ? data.focus.host : null,
           setup: parseSetup(data?.setup),
           loaded: true,

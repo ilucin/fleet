@@ -707,7 +707,7 @@ export interface FeatureSetting {
   value: string | number | null
 }
 
-export type FeatureId = 'inbox' | 'operator' | 'code' | 'dictation' | 'memos' | 'brain' | 'focus' | 'beads'
+export type FeatureId = 'inbox' | 'operator' | 'code' | 'dictation' | 'memos' | 'brain' | 'focus' | 'beads' | 'lanes'
 
 /** GET /api/features. `restart`: the server can restart itself to apply a switch. */
 export interface FeaturesResponse {
@@ -1080,6 +1080,11 @@ export interface GroupsResponse {
   groups: SessionGroup[]
   /** The lanes, in the configured order. Absent or empty: lanes are off (older server / not configured). */
   lanes?: SessionLane[]
+  /**
+   * False: the Lanes feature is switched off (web.features.lanes) on this server or on the grouping
+   * host — `lanes` is then empty and lane edits are refused. Absent (older server): on.
+   */
+  lanesEnabled?: boolean
   error?: string
 }
 
@@ -1132,6 +1137,8 @@ export interface LaneConfig {
 export interface LanesSettings {
   /** The grouping host, whose config holds the lanes. */
   host: string
+  /** False: the Lanes feature is switched off (a PUT is refused). Absent (older server): on. */
+  enabled?: boolean
   /** False: `grouping.lanes` is absent and the default lanes apply. */
   configured: boolean
   /** The lanes as the grouping pass reads them; [] = lanes off. */

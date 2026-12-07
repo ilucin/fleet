@@ -479,6 +479,75 @@ fn group_falls_back_persists_with_apply_and_reads_back_cached() {
     assert_eq!(std::fs::read_to_string(&state).unwrap(), before);
 }
 
+// `fleet group --no-lanes` (the web's Lanes feature switched off): no lanes reported, no lane
+// edits, and the stored lanes come back once the flag is gone.
+#[test]
+fn group_no_lanes_keeps_the_stored_lanes() {
+    let env = common::Env::new();
+    env.write_config(&serde_json::json!({
+        "version": 1, "self": "laptop", "grouping": { "enabled": false }
+    }));
+    let state = env.path("state/groups.json");
+    let input = env.path("sessions.json");
+    std::fs::write(
+        &input,
+        serde_json::json!({ "hosts": [{ "name": "laptop", "ok": true, "sessions": [
+            { "session_id": "a1", "name": "a1", "cwd": "~/Code/project" },
+            { "session_id": "a2", "name": "a2", "cwd": "~/Code/project" }
+        ] }] })
+        .to_string(),
+    )
+    .unwrap();
+    let group = |args: &[&str]| {
+        env.cmd()
+            .env("FLEET_GROUPS_STATE", &state)
+            .arg("group")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let json = |out: std::process::Output| {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).expect("json")
+    };
+    let inp = input.to_str().unwrap();
+    let lane_of = |v: &serde_json::Value, id: &str| {
+        v["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| {
+                l["members"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["id"] == id)
+            })
+            .map(|l| l["id"].as_str().unwrap().to_string())
+    };
+
+    let v = json(group(&["--input", inp, "--apply", "--json"]));
+    assert_eq!(lane_of(&v, "a1").as_deref(), Some("mine"));
+    json(group(&["--lane", "laptop/a1", "--to", "review", "--json"]));
+
+    let v = json(group(&["--input", inp, "--apply", "--json", "--no-lanes"]));
+    assert_eq!(v["lanes"], serde_json::json!([]));
+    assert_eq!(v["lastRun"]["laned"], 0);
+    let v = json(group(&["--cached", "--json", "--no-lanes"]));
+    assert_eq!(v["lanes"], serde_json::json!([]));
+    let out = group(&["--lane", "laptop/a2", "--to", "review", "--no-lanes"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("lanes are switched off"));
+
+    let v = json(group(&["--cached", "--json"]));
+    assert_eq!(lane_of(&v, "a1").as_deref(), Some("review"), "the pin held");
+    assert_eq!(lane_of(&v, "a2").as_deref(), Some("mine"));
+}
+
 // `fleet group` after a reboot: a session dormant in this machine's snapshot keeps its
 // group (not pruned) and is flagged `dormant: true`; one gone for good is pruned.
 #[test]

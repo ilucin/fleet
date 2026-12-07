@@ -19,7 +19,7 @@ import {
   streamFromPeer as defaultStreamFromPeer,
 } from './peers.mjs';
 import { createSnapshot } from './snapshot.mjs';
-import { DISABLED_GROUPS } from './grouping.mjs';
+import { DISABLED_GROUPS, LANES_OFF } from './grouping.mjs';
 import { DEFAULT_LANES, checkLanes, readLanes } from './lanes.mjs';
 import { checkInboxSettings, hasInboxToken, INBOX_TOKEN_HINT } from './inbox.mjs';
 import { DEFAULT_CONNECTION_KEEP, DEFAULT_MODELS, noSpawnMessage, normalizeConfig, slackSpawn, spawnRoots } from './config.mjs';
@@ -850,7 +850,18 @@ export function createApi({
     return discovered.name ? { kind: 'peer', name: discovered.name, url: config.peers[discovered.name] } : { kind: 'none' };
   }
 
+  // The Lanes feature on this server (web.features.lanes). Off: no lanes in what it serves and no
+  // lane edits through it, whatever the grouping host does; the grouping host's own switch decides
+  // whether the pass places lanes at all (lib/grouping.mjs).
+  const lanesOn = featureOn(config.features, 'lanes');
+  const gateLanes = (body) => (lanesOn || !body || typeof body !== 'object' || Array.isArray(body) ? body : { ...body, lanes: [], lanesEnabled: false });
+
   async function handleGroups(req, url, action) {
+    const { status, body } = await groupsAnswer(req, url, action);
+    return { status, body: gateLanes(body) };
+  }
+
+  async function groupsAnswer(req, url, action) {
     const target = await groupsTarget(url);
     if (action === 'get') {
       if (target.kind === 'self') return { status: 200, body: grouper.response() };
@@ -1377,17 +1388,18 @@ export function createApi({
   /** POST /api/groups/edit — rename a group / move a session, on the grouping host. */
   async function handleGroupEdit(req, url) {
     const op = groupEditOp(await readJsonBody(req));
+    if (op.op === 'lane' && !lanesOn) throw new HttpError(LANES_OFF, 409);
     const target = await groupsTarget(url);
     if (target.kind === 'self') {
       try {
-        return { status: 200, body: await grouper.edit(op) };
+        return { status: 200, body: gateLanes(await grouper.edit(op)) };
       } catch (err) {
         throw new HttpError(`group edit failed: ${err?.message ?? err}`, err?.refused ? 409 : err?.timedOut ? 504 : 502);
       }
     }
     if (target.kind === 'peer') {
       const r = await proxyToPeer(target.url, { method: 'POST', pathname: '/api/groups/edit', body: JSON.stringify(op), timeoutMs: peerProxyTimeoutMs });
-      return { status: r.status, body: r.body };
+      return { status: r.status, body: gateLanes(r.body) };
     }
     throw new HttpError(target.error ?? 'smart grouping is not enabled on this fleet (web.grouping.enabled)', 501);
   }
@@ -1398,21 +1410,24 @@ export function createApi({
    * default lanes apply); PUT `{ lanes }` (a list, `[]` = off, `null` = the defaults) checks it as
    * the CLI reads it (400 `{ error, errors: [{ path, message }] }`), writes it with
    * `fleet config set` and runs a pass, which places every session not pinned again.
+   * `enabled`: the Lanes feature (here and on the grouping host); switched off, a PUT is refused
+   * (409) and the config is left as it is, for when lanes are switched on again.
    */
   function lanesView() {
     const raw = rawConfig();
     const { configured, lanes, warnings } = readLanes(raw?.grouping?.lanes);
-    return { host: config.self, configured, lanes, defaults: DEFAULT_LANES, warnings };
+    return { host: config.self, enabled: lanesOn, configured, lanes, defaults: DEFAULT_LANES, warnings };
   }
 
   async function handleLanes(req, url) {
     const put = req.method === 'PUT';
+    if (put && !lanesOn) throw new HttpError(LANES_OFF, 409);
     const target = await groupsTarget(url);
     if (target.kind === 'peer') {
       const body = put ? JSON.stringify(await readJsonBody(req)) : undefined;
       const r = await proxyToPeer(target.url, { method: req.method, pathname: '/api/groups/lanes', ...(put ? { body } : {}), timeoutMs: peerProxyTimeoutMs });
       if (r.status === 404) throw new HttpError(`${target.name} has no lanes settings — update fleet there`, 502);
-      return { status: r.status, body: r.body };
+      return { status: r.status, body: !lanesOn && r.body && typeof r.body === 'object' ? { ...r.body, enabled: false } : r.body };
     }
     if (target.kind !== 'self') throw new HttpError(target.error ?? 'smart grouping is not enabled on this fleet (web.grouping.enabled)', 501);
     if (put) {

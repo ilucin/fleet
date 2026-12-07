@@ -217,9 +217,11 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
    * (`/api/fleet` body) on stdin. Reads sessions and calls `claude -p`; never sends
    * anything to a session. Resolves the parsed report (docs/cli.md → `fleet group`).
    */
-  async function groupRun({ fleet, refresh = false, consolidate = false, timeoutMs: t = 5 * 60 * 1000 } = {}) {
+  async function groupRun({ fleet, refresh = false, consolidate = false, lanes = true, timeoutMs: t = 5 * 60 * 1000 } = {}) {
     const args = ['group', '--input', '-', '--apply', '--json'];
     if (refresh) args.push('--refresh');
+    // The Lanes feature switched off: no lane work, the stored lanes kept for when it is back.
+    if (!lanes) args.push('--no-lanes');
     if (consolidate) args.push('--consolidate');
     let stdout;
     try {
@@ -231,10 +233,10 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
   }
 
   /** The stored groups (`fleet group --cached --json`): no discovery, no model call. */
-  async function groupCached({ timeoutMs: t = 10 * 1000 } = {}) {
+  async function groupCached({ lanes = true, timeoutMs: t = 10 * 1000 } = {}) {
     let stdout;
     try {
-      ({ stdout } = await run(bin, ['group', '--cached', '--json'], { timeout: t, env: { ...process.env, NO_COLOR: '1' } }));
+      ({ stdout } = await run(bin, ['group', '--cached', '--json', ...(lanes ? [] : ['--no-lanes'])], { timeout: t, env: { ...process.env, NO_COLOR: '1' } }));
     } catch (err) {
       throw wrap(err, 'fleet group --cached', t);
     }

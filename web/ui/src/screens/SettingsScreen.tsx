@@ -46,6 +46,7 @@ import { useIsDesktop } from '@/hooks/useMediaQuery'
 import { useNow } from '@/hooks/useNow'
 import { usePrefs } from '@/hooks/usePrefs'
 import { useSessionList } from '@/hooks/useSessionList'
+import { useSettings } from '@/hooks/useSettings'
 import { useSwipeBack } from '@/hooks/useSwipeBack'
 import { useTheme, type ThemeChoice } from '@/hooks/useTheme'
 import { WEEKDAYS } from '@/lib/inbox'
@@ -77,6 +78,12 @@ const SECTIONS: { id: SectionId; label: string; hint: string; icon: ReactNode }[
   { id: 'status', label: 'Status', hint: 'Hosts and diagnostics', icon: <ActivityIcon /> },
 ]
 
+/** The sections this server offers: Lanes only while the Lanes feature is active. */
+function useSections() {
+  const { lanes } = useSettings()
+  return lanes ? SECTIONS : SECTIONS.filter((s) => s.id !== 'lanes')
+}
+
 /**
  * `#/settings[/<section>]`: one sub-page per section (`SECTIONS`). General is the viewer's own
  * preferences (localStorage); Models, Start directories, Git repos and Inbox are stored in the
@@ -88,8 +95,9 @@ export function SettingsScreen({ layout = 'screen' }: { layout?: 'screen' | 'pan
   const pane = layout === 'pane'
   const [, navigate] = useLocation()
   const [, params] = useRoute('/settings/:section')
-  const active = SECTIONS.find((s) => s.id === params?.section) ?? null
-  const current = active ?? (pane ? SECTIONS[0] : null)
+  const sections = useSections()
+  const active = sections.find((s) => s.id === params?.section) ?? null
+  const current = active ?? (pane ? sections[0] : null)
 
   const back = () => {
     if (!pane && active) navigate('/settings')
@@ -121,7 +129,7 @@ export function SettingsScreen({ layout = 'screen' }: { layout?: 'screen' | 'pan
         </header>
         <div className="flex min-h-0 flex-1">
           <nav aria-label="Settings sections" className="w-52 shrink-0 overflow-y-auto border-r p-2">
-            {SECTIONS.map((s) => (
+            {sections.map((s) => (
               <a
                 key={s.id}
                 href={`#/settings/${s.id}`}
@@ -159,10 +167,11 @@ export function SettingsScreen({ layout = 'screen' }: { layout?: 'screen' | 'pan
 
 /** Mobile `#/settings`: one row per section. */
 function SectionList() {
+  const sections = useSections()
   return (
     <nav aria-label="Settings sections" className="mx-auto w-full max-w-lg px-4 pt-2 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
       <div className="divide-y divide-border/60">
-        {SECTIONS.map((s) => (
+        {sections.map((s) => (
           <a key={s.id} href={`#/settings/${s.id}`} className="flex min-h-14 items-center gap-3 py-2 [&>svg:first-child]:size-5 [&>svg:first-child]:text-dimmer">
             {s.icon}
             <span className="min-w-0 flex-1">

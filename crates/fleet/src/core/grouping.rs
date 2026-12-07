@@ -842,6 +842,10 @@ pub struct PassOpts {
     pub consolidate_every_ms: i64,
     /// The configured lanes (`grouping.lanes`); empty = lanes off.
     pub lanes: Vec<Lane>,
+    /// The Lanes feature is switched off (`fleet group --no-lanes`): no lane work at all, and
+    /// the stored lane assignments and pins are kept as they are, for when it is switched on.
+    /// `lanes` is then empty.
+    pub lanes_paused: bool,
 }
 
 fn fallback_group_for(it: &Item) -> (String, String) {
@@ -932,8 +936,11 @@ where
         state.dirty = true;
     }
 
-    // Lanes: drop what the pass can't stand behind (config change, gone sessions).
-    lanes::prune(&mut state.lanes, &mut state.lanes_config, &opts.lanes, obs);
+    // Lanes: drop what the pass can't stand behind (config change, gone sessions). Switched
+    // off, the stored lanes stay untouched (pruned when the feature is back on).
+    if !opts.lanes_paused {
+        lanes::prune(&mut state.lanes, &mut state.lanes_config, &opts.lanes, obs);
+    }
     let default_lane = lanes::default_lane(&opts.lanes).map(|l| l.id.clone());
 
     // Who needs a group, who needs a lane. Lane rules decide without the model.
@@ -1757,6 +1764,57 @@ mod tests {
         });
         assert!(!seen.borrow().contains("Lanes:"));
         assert!(state.lanes.is_empty() && state.lanes_config.is_none());
+    }
+
+    #[test]
+    fn lanes_switched_off_do_no_lane_work_and_keep_the_stored_lanes() {
+        let mut state = State::default();
+        run_pass(&mut state, &obs(fleet_items()), &lane_opts(), |_| {
+            Ok(LANE_ANSWER.into())
+        });
+        lanes::set_lane(
+            &mut state.lanes,
+            &lanes::default_lanes(),
+            "laptop",
+            "a1",
+            Some("review"),
+            NOW,
+        )
+        .unwrap();
+        let kept = (state.lanes.clone(), state.lanes_config.clone());
+        // Switched off, with a new session and one gone: no lane prompt, nothing laned, nothing pruned.
+        let mut items = fleet_items();
+        items.remove(1);
+        items.push(item(
+            "laptop",
+            "a9",
+            "new-work",
+            "~/Code/other",
+            "brand new work",
+        ));
+        let paused = PassOpts {
+            lanes_paused: true,
+            ..opts()
+        };
+        let seen = RefCell::new(String::new());
+        let sum = run_pass(&mut state, &obs(items), &paused, |p| {
+            *seen.borrow_mut() = p.to_string();
+            Ok(r#"{"assign":{"S1":"N1"},"new":{"N1":{"label":"Other Work"}}}"#.into())
+        });
+        assert_eq!(sum.laned, 0);
+        let p = seen.borrow();
+        assert!(!p.contains("Lanes:") && !p.contains("\"lane\""), "{p}");
+        assert_eq!((state.lanes.clone(), state.lanes_config.clone()), kept);
+        // Back on: the pin and the other assignments are still there; a2 (back, its group
+        // dropped while it was gone) needs a group but not a lane.
+        run_pass(&mut state, &obs(fleet_items()), &lane_opts(), |p| {
+            assert!(!p.contains("\"lane\""), "{p}");
+            Ok(r#"{"assign":{"S1":"N1"},"new":{"N1":{"label":"Group Api"}}}"#.into())
+        });
+        assert_eq!(state.lanes["laptop/a2"].lane, "mine");
+        assert_eq!(state.lanes["laptop/a1"].lane, "review");
+        assert_eq!(state.lanes["laptop/a1"].source, "manual");
+        assert_eq!(state.lanes["workstation/b1"].lane, "review");
     }
 
     #[test]

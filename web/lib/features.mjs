@@ -81,6 +81,12 @@ export const FEATURES = [
     summary: 'The beads (bd) issues a session works on, in its details.',
     requires: ['bd on this host'],
   },
+  {
+    id: 'lanes',
+    label: 'Lanes',
+    summary: 'Every session sorted into one of your lanes (My work, Reviewing…): Group by Lane on the Board and List, a lane picker in the session header, Settings → Lanes.',
+    requires: ['smart grouping (web.grouping.enabled on the grouping host): its switch decides whether the grouping pass places lanes for the whole fleet'],
+  },
 ];
 
 export const FEATURE_IDS = FEATURES.map((f) => f.id);

@@ -8,7 +8,8 @@ import { createHttpServer } from '../lib/app.mjs';
 import { createFleet } from '../lib/fleet.mjs';
 import { createFleetCli } from '../lib/fleet-cli.mjs';
 import { normalizeConfig } from '../lib/config.mjs';
-import { createGrouper, liveKeys, memberKeys, withPrHints } from '../lib/grouping.mjs';
+import { featureOn } from '../lib/features.mjs';
+import { LANES_OFF, createGrouper, liveKeys, memberKeys, withPrHints } from '../lib/grouping.mjs';
 import { DEFAULT_LANES, checkLanes, readLanes } from '../lib/lanes.mjs';
 import { run } from '../lib/run.mjs';
 
@@ -162,7 +163,7 @@ function listen(server) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
 }
 
-async function startPair(t, { workstationGrouping = {}, laptopFile = {} } = {}) {
+async function startPair(t, { workstationGrouping = {}, laptopFile = {}, features = {} } = {}) {
   const hosts = {
     laptop: [{ session_id: 'a1', name: 'board', status: 'idle', backend: 'tmux' }],
     workstation: [{ session_id: 'b1', name: 'review', status: 'idle', backend: 'tmux' }],
@@ -192,7 +193,7 @@ async function startPair(t, { workstationGrouping = {}, laptopFile = {} } = {}) 
     const raw = {
       self: name,
       hosts: { laptop: { web: urls.laptop }, workstation: { web: urls.workstation } },
-      web: name === 'laptop' ? { grouping: { enabled: true } } : {},
+      web: { ...(name === 'laptop' ? { grouping: { enabled: true } } : {}), ...(features[name] ? { features: features[name] } : {}) },
       ...(name === 'workstation' ? { grouping: workstationGrouping } : {}),
     };
     const config = normalizeConfig(raw, { env: {}, home: HOME });
@@ -200,7 +201,7 @@ async function startPair(t, { workstationGrouping = {}, laptopFile = {} } = {}) 
     const fleet = createFleet({ cli, self: name });
     let api = null;
     const grouper = config.grouping.enabled
-      ? createGrouper({ cli: groupCli, getFleet: () => api.buildFleet(), peekFleet: () => api.peekFleet(), self: name })
+      ? createGrouper({ cli: groupCli, getFleet: () => api.buildFleet(), peekFleet: () => api.peekFleet(), self: name, lanes: featureOn(config.features, 'lanes') })
       : null;
     const own = name === 'laptop' ? { cli: configCli, readConfigFile: () => file } : {};
     api = createApi({ config, fleet, backend: {}, transcripts: {}, spawner: {}, grouper, warmFleet: false, ...own });
@@ -434,6 +435,82 @@ test('grouper: lanes are served, the PR list feeds the run, unpinning runs a pas
   for (let i = 0; i < 5; i++) await new Promise((res) => setImmediate(res));
   assert.deepEqual(cli.calls.map((c) => c[0]), ['edit', 'edit', 'run'], 'unpinning runs a pass');
   assert.deepEqual(createGrouper({ cli: fakeCli(), getFleet: async () => fleet }).response().lanes, []);
+});
+
+test('grouper: the Lanes feature switched off — the pass runs --no-lanes, no PR list, no lanes served, lane edits refused', async () => {
+  const LANES = [{ id: 'mine', label: 'My work', description: null, default: true, members: [{ host: 'laptop', id: 'a1', source: 'manual' }] }];
+  const cli = fakeCli();
+  const runs = [];
+  const cached = [];
+  cli.groupRun = async (o) => (runs.push(o), { ...report([BOARD]), lanes: LANES });
+  cli.groupCached = async (o) => (cached.push(o), { ...report([BOARD]), lanes: LANES });
+  let prsAsked = 0;
+  const g = createGrouper({ cli, getFleet: async () => FLEET, getPrs: async () => (prsAsked++, { prs: [] }), lanes: false });
+  await g.loadCached();
+  assert.deepEqual(cached, [{ lanes: false }]);
+  const r = await g.runOnce('manual');
+  assert.equal(runs[0].lanes, false);
+  assert.equal(prsAsked, 0, 'the PR list only feeds lane rules');
+  assert.deepEqual(r.lanes, []);
+  assert.equal(r.lanesEnabled, false);
+  assert.deepEqual(r.groups.map((x) => x.id), ['g-1'], 'topic groups as before');
+  await assert.rejects(g.edit({ op: 'lane', host: 'laptop', session: 'a1', lane: 'mine' }), (err) => err.refused === true && err.message === LANES_OFF);
+  assert.equal((await g.edit({ op: 'rename', id: 'g-1', label: 'X' })).lanesEnabled, false);
+
+  // On (the default): the lanes and the flag.
+  const on = createGrouper({ cli, getFleet: async () => FLEET });
+  const r2 = await on.runOnce('manual');
+  assert.equal(r2.lanesEnabled, true);
+  assert.equal(r2.lanes.length, 1);
+  assert.equal(runs.at(-1).lanes, undefined);
+});
+
+test('fleet-cli: groupRun / groupCached pass --no-lanes only when lanes are off', async () => {
+  const seen = [];
+  const cli = createFleetCli({ run: async (_bin, args) => (seen.push(args), { stdout: '{}', stderr: '' }) });
+  await cli.groupRun({ fleet: FLEET });
+  await cli.groupRun({ fleet: FLEET, lanes: false });
+  await cli.groupCached();
+  await cli.groupCached({ lanes: false });
+  assert.deepEqual(seen.map((a) => a.includes('--no-lanes')), [false, true, false, true]);
+});
+
+test('/api/groups with the Lanes feature off on the grouping host: no lanes anywhere, lane edits and lane writes refused, config kept', async (t) => {
+  const { urls, configCli, file } = await startPair(t, { workstationGrouping: { host: 'laptop' }, laptopFile: { self: 'laptop', grouping: { lanes: THREE } }, features: { laptop: { lanes: false } } });
+  for (const host of ['laptop', 'workstation']) {
+    const r = await get(`${urls[host]}/api/groups`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.lanes, []);
+    assert.equal(r.body.lanesEnabled, false);
+    const edit = await post(`${urls[host]}/api/groups/edit`, { op: 'lane', host: 'laptop', session: 'a1', lane: 'work' });
+    assert.equal(edit.status, 409, host);
+    assert.match(edit.body.error, /lanes are switched off \(web\.features\.lanes\)/);
+    assert.equal((await put(`${urls[host]}/api/groups/lanes`, { lanes: [] })).status, 409);
+  }
+  const view = await get(`${urls.workstation}/api/groups/lanes`);
+  assert.equal(view.status, 200);
+  assert.equal(view.body.enabled, false);
+  assert.deepEqual(view.body.lanes.map((l) => l.id), ['fleet', 'review', 'work'], 'the lanes config is still there');
+  assert.deepEqual(configCli.sets, []);
+  assert.deepEqual(file.grouping.lanes, THREE);
+  // Other edits still work.
+  assert.equal((await post(`${urls.workstation}/api/groups/edit`, { op: 'rename', id: 'g-1', label: 'Board UI' })).status, 200);
+});
+
+test('/api/groups with the Lanes feature off on a peer only: that server serves no lanes, the grouping host still does', async (t) => {
+  const LANES = [{ id: 'mine', label: 'My work', description: null, default: true, members: [] }];
+  const { urls, groupCli } = await startPair(t, { workstationGrouping: { host: 'laptop' }, features: { workstation: { lanes: false } } });
+  groupCli.groupRun = async () => ({ ...report([BOARD]), lanes: LANES });
+  await post(`${urls.laptop}/api/groups/run`, {});
+  const own = await get(`${urls.laptop}/api/groups`);
+  assert.equal(own.body.lanesEnabled, true);
+  assert.equal(own.body.lanes.length, 1);
+  const peer = await get(`${urls.workstation}/api/groups`);
+  assert.deepEqual(peer.body.lanes, []);
+  assert.equal(peer.body.lanesEnabled, false);
+  assert.equal((await post(`${urls.workstation}/api/groups/edit`, { op: 'lane', host: 'laptop', session: 'a1', lane: 'mine' })).status, 409);
+  assert.equal((await get(`${urls.workstation}/api/groups/lanes`)).body.enabled, false);
+  assert.equal((await get(`${urls.laptop}/api/groups/lanes`)).body.enabled, true);
 });
 
 // --- Settings → Lanes: grouping.lanes on the grouping host -------------------------------

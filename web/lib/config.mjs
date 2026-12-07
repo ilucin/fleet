@@ -4,7 +4,7 @@
 // Shape (v1) — see config.example.json and plain/internal/core/config.plain:
 //   { version, self, defaultHost, hosts: { name: { ssh, web, editorSsh } },
 //     web: { port, bind, dir, ui, editor, editorSsh, quickReplies, models: [ { id, label } ],
-//            features: { inbox, operator, code, dictation, memos, brain, focus, beads },  (switches; absent = on)
+//            features: { inbox, operator, code, dictation, memos, brain, focus, beads, lanes },  (switches; absent = on)
 //            autoName: { enabled, intervalMinutes },
 //            grouping: { enabled, intervalMinutes }, uploads: { dir, maxMB, retentionDays },
 //            memos: { dir, audioDir, model, vocabulary },

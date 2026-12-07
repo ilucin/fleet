@@ -82,6 +82,9 @@ export function withPrHints(fleet, prs) {
   };
 }
 
+/** Why a lane edit is refused while the Lanes feature is switched off. */
+export const LANES_OFF = 'lanes are switched off (web.features.lanes)';
+
 export const DISABLED_GROUPS = Object.freeze({
   enabled: false,
   host: null,
@@ -102,6 +105,8 @@ export const DISABLED_GROUPS = Object.freeze({
  *   getPrs       () => Promise<`fleet prs --json` body|null> — this host's cached PR list, for
  *                the lane rules on pull requests (absent or failing: sessions carry no `pr`)
  *   self         this host's name (the `host` field of the response)
+ *   lanes        the Lanes feature (`web.features.lanes`): false → the pass runs `--no-lanes` (no
+ *                lane work, the stored lanes kept), the response has no lanes, lane edits are refused
  *   intervalMs   scheduled run period; checkMs: the "new sessions?" check period
  *   minGapMs     no change-triggered run sooner than this after the last run
  */
@@ -111,6 +116,7 @@ export function createGrouper({
   peekFleet = () => null,
   getPrs = null,
   self = 'local',
+  lanes = true,
   intervalMs = 10 * 60 * 1000,
   initialDelayMs = 20 * 1000,
   checkMs = 60 * 1000,
@@ -133,7 +139,7 @@ export function createGrouper({
   async function loadCached() {
     if (typeof cli.groupCached !== 'function') return;
     try {
-      const r = await cli.groupCached();
+      const r = await cli.groupCached(lanes ? {} : { lanes: false });
       if (!report) report = r;
       if (!lastRun && r?.lastRun) lastRun = { ...r.lastRun, reason: 'stored' };
     } catch (err) {
@@ -148,7 +154,7 @@ export function createGrouper({
       const at = now();
       try {
         let fleet = await getFleet();
-        if (getPrs) {
+        if (getPrs && lanes) {
           const prs = await Promise.resolve()
             .then(getPrs)
             .catch((err) => {
@@ -157,7 +163,7 @@ export function createGrouper({
             });
           fleet = withPrHints(fleet, prs);
         }
-        const r = await cli.groupRun({ fleet, refresh });
+        const r = await cli.groupRun({ fleet, refresh, ...(lanes ? {} : { lanes: false }) });
         report = r;
         const s = r?.lastRun ?? {};
         lastRun = {
@@ -194,6 +200,7 @@ export function createGrouper({
    */
   function edit(op) {
     if (typeof cli.groupEdit !== 'function') return Promise.reject(new Error('group edits are not available'));
+    if (op.op === 'lane' && !lanes) return Promise.reject(Object.assign(new Error(LANES_OFF), { refused: true }));
     const job = (async () => {
       await editing;
       await inFlight;
@@ -257,7 +264,8 @@ export function createGrouper({
       updatedAt: report?.updatedAt ?? null,
       lastRun,
       groups: publicGroups(report),
-      lanes: publicLanes(report),
+      lanes: lanes ? publicLanes(report) : [],
+      lanesEnabled: lanes,
     };
   }
 

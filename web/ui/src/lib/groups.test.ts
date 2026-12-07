@@ -12,6 +12,7 @@ import {
   boardOrder,
   effectiveGroupBy,
   effectiveGroups,
+  gateLanes,
   groupByOptions,
   laneColumns,
   laneOf,
@@ -507,6 +508,17 @@ describe('group by', () => {
     expect(effectiveGroupBy('board', 'lane', true)).toBe('lane')
     expect(effectiveGroupBy('list', 'topic', false)).toBe('topic')
     expect(effectiveGroupBy('board', 'none', true)).toBe('topic')
+  })
+  test('gateLanes: the Lanes feature off (here or on the grouping host) drops the lanes, so Group by offers no Lane', () => {
+    const resp = { enabled: true, host: 'laptop', intervalMinutes: 10, running: false, updatedAt: 1, lastRun: null, groups: [], lanes: [lane('mine', [['laptop', 'a']])] } as GroupsResponse
+    expect(gateLanes(resp, true)).toBe(resp)
+    expect(lanesOf(gateLanes(resp, false))).toEqual([])
+    expect(lanesOf(gateLanes({ ...resp, lanesEnabled: false }, true))).toEqual([])
+    expect(gateLanes(null, false)).toBeNull()
+    const off = lanesOf(gateLanes(resp, false)).length > 0
+    expect(groupByOptions('board', off)).toEqual(['topic'])
+    expect(effectiveGroupBy('board', 'lane', off)).toBe('topic')
+    expect(effectiveGroupBy('list', 'lane', off)).toBe('none')
   })
   test('listOrder: collapsed sections are skipped', () => {
     const cols = laneColumns([s({ session_id: 'a' }), s({ session_id: 'b' })], [lane('mine', [['laptop', 'a']]), lane('review', [['laptop', 'b']])])

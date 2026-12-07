@@ -138,6 +138,8 @@ const grouper = config.grouping.enabled
       // Cached (`fleet prs` refreshes on its own schedule): never a GitHub round-trip per pass.
       getPrs: () => cli.prs({ refresh: false, timeoutMs: 20 * 1000 }),
       self: config.self,
+      // web.features.lanes: false → no lane work in the pass, no lanes served (the stored ones kept).
+      lanes: featureOn(config.features, 'lanes'),
       intervalMs: config.grouping.intervalMinutes * 60 * 1000,
       log,
     })

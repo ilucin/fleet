@@ -346,6 +346,15 @@ function applyLaneEdit(resp: GroupsResponse, edit: Extract<GroupEdit, { op: 'lan
 
 // --- lanes ------------------------------------------------------------------
 
+/**
+ * `resp` as the app sees it: without lanes while the Lanes feature is off — switched off on this
+ * server (`on` false) or on the grouping host (`lanesEnabled: false`). Every lane UI then hides.
+ */
+export function gateLanes(resp: GroupsResponse | null, on: boolean): GroupsResponse | null {
+  if (!resp || (on && resp.lanesEnabled !== false) || !resp.lanes?.length) return resp
+  return { ...resp, lanes: [] }
+}
+
 /** The lanes of `resp`, in config order; empty = lanes are off (older server / not configured). */
 export function lanesOf(resp: GroupsResponse | null | undefined): SessionLane[] {
   return Array.isArray(resp?.lanes) ? resp.lanes : []

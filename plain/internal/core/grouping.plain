@@ -1,5 +1,5 @@
 ---
-description: "Smart grouping: `fleet group` sorts the live sessions into stable work-stream groups (topics) with a model, or by repository, and puts each in one of the user's lanes (by rule, model or default) in the same pass; the one host that runs it for the fleet, `/api/groups`, hand edits and lane pins, Settings → Lanes, and the Board and grouped list of the web UI."
+description: "Smart grouping: `fleet group` sorts the live sessions into stable work-stream groups (topics) with a model, or by repository, and puts each in one of the user's lanes (by rule, model or default) in the same pass, unless the `lanes` feature is switched off; the one host that runs it for the fleet, `/api/groups`, hand edits and lane pins, Settings → Lanes, and the Board and grouped list of the web UI."
 key: group
 import:
   - internal/fleet
@@ -135,11 +135,22 @@ requires:
 > spec: §group.lanes-config
 - `grouping.lanes` is a list of :Lane: objects `{ id, label?, description?, default?, rules? }`; it is read leniently: a bad part is left out with a warning, never failing the :Config:.
   - Absent or `null`, the lanes are `mine` (`My work`, `The developer's own work: features, fixes, research, tooling, writing.`, the default) and `review` (`Reviewing`, `Reviewing or testing someone else's work: their pull request, branch or change.`, with the rule `{ pr: "others" }`).
-  - `[]` turns lanes off: no :LaneAssignment: is kept and no prompt mentions lanes.
+  - `[]` turns lanes off: no :LaneAssignment: is kept and no prompt mentions lanes. The `lanes` optional feature switched off is another thing: the lanes config and every :LaneAssignment: are kept (§group.lanes-feature).
   - Another value warns `grouping.lanes must be a list, not <value>: using the default lanes`.
   - A lane with a bad id warns `grouping.lanes[<i>].id: "<id>" must be 1-32 of a-z, 0-9, - and _`; a repeated id warns `grouping.lanes[<i>].id: "<id>" is taken`; past 12 lanes, `grouping.lanes[<i>]: at most 12 lanes`; one that is not an object, `grouping.lanes[<i>]: a lane must be an object`.
   - `label` is one line, cut to 48 characters, else the id; `description` one line cut to 300 characters, else none.
   - The default lane is the first with `default: true`, else the first lane.
+
+> spec: §group.lanes-feature
+- Lanes are the optional feature `lanes` (its switch `web.features.lanes`, absent meaning on); the switch of the :GroupingHost: decides whether the :GroupingPass: places lanes for the whole fleet.
+  - Switched off there, the :GroupingHost: runs every pass and reads the stored groups with `--no-lanes` and reads no pull requests for :PrHint: items.
+  - `fleet group --no-lanes` does no lane work: no prompt mentions lanes, no :Session: is put in a :Lane:, `laned` is 0, and its :GroupReport: has `lanes: []`.
+  - It leaves `lanes` and `lanesConfig` of the :GroupingState: as they are, pins included, and drops none for gone :Session: items or a changed lane list; the first pass with lanes on again prunes and places as usual (§group.lane-who).
+  - The lanes config (`grouping.lanes`) is never written by the switch.
+- Any :WebServer: whose own `lanes` switch is off serves no lanes and takes no lane edits, whatever the :GroupingHost: does (§group.api-get, §group.api-edit, §group.api-lanes).
+
+  ***acceptance tests***
+  - `laptop/a1` is pinned to `review` and `laptop/a2` is in `mine`. A pass with `--no-lanes` while `laptop/a2` is gone and a new `laptop/a9` shows up asks the model about groups only and keeps both assignments; with lanes on again, `laptop/a1` is still pinned to `review` and `laptop/a2`, back, is still in `mine`.
 
 > spec: §group.lane-rules
 - A :LaneRule:'s conditions, each one line of text, matched without regard to case:
@@ -181,6 +192,7 @@ requires:
   - `--refresh` forgets every group and assignment first.
   - `-n` builds the prompts and calls no model, noting `dry run: <n> session(s) to classify, would make <m> model call(s) (<c> prompt chars)`; it never saves.
   - `--cached` prints the stored groups without discovery or a model call; it cannot be combined with `--apply`, `--refresh`, `--consolidate`, `-a` or `--input`.
+  - `--no-lanes`, with a pass, `--cached` or an edit, is the `lanes` feature switched off (§group.lanes-feature).
 
 > spec: §group.output
 - `fleet group` without `--json` prints each :WorkGroup: as `<label> (<n>)`, with ` (by repository)` for a `fallback` group, its description, and one line per member: host and name.
@@ -197,7 +209,7 @@ requires:
   - Groups are ordered by member count, largest first, then by label; members by name, then id.
   - A member's `name` is its current display name, else the name stored with its assignment.
   - `ungrouped`: live :Session: items with no assignment, as `{ host, id, name }`.
-  - `lanes`: every configured :Lane: in config order, `[{ id, label, description, default, members: [{ host, id, source }] }]`, members by :GroupMemberKey:; `[]` with lanes off.
+  - `lanes`: every configured :Lane: in config order, `[{ id, label, description, default, members: [{ host, id, source }] }]`, members by :GroupMemberKey:; `[]` with lanes off or with `--no-lanes`.
   - `hosts`: `{ <host>: "ok" | <why> }`; empty for `--cached` and edits.
 
 > spec: §group.edit-rename
@@ -221,7 +233,7 @@ requires:
 > spec: §group.edit-lane
 - `fleet group --lane <host/id> --to <lane id>` pins the :Session: to that :Lane: as a `manual` :LaneAssignment: that passes never change.
   - `--auto` instead of `--to` unpins it: it stays in its :Lane: until the next :GroupingPass: places it again (§group.lane-who); a :Session: that is not pinned is left as it is.
-  - An unknown lane fails with `no lane <id> (one of: <ids, comma-separated>)`; with lanes off it fails with `lanes are off (grouping.lanes is empty)`.
+  - An unknown lane fails with `no lane <id> (one of: <ids, comma-separated>)`; with lanes off it fails with `lanes are off (grouping.lanes is empty)`; with `--no-lanes`, `lanes are switched off (web.features.lanes)`.
   - A key without `/` fails with `--lane wants host/sessionId, got "<key>"`.
   - `--lane` without `--to` or `--auto` fails with `--lane needs --to <lane id> or --auto`; `--to` without `--move` or `--lane` fails with `--to needs --move or --lane`.
 
@@ -232,7 +244,7 @@ requires:
 - A hand edit changes only the :GroupingState:: no discovery and no model call; it then prints like `--cached`.
   - With `-n` it prints `dry run: nothing saved` on stderr and saves nothing.
   - A hand edit cannot be combined with `--apply`, `--refresh`, `--consolidate`, `-a`, `--input` or `--cached`.
-  - Every `fleet group` prints a `warning: <problem>` line on stderr per part of `grouping.lanes` it left out (§group.lanes-config).
+  - Every `fleet group` without `--no-lanes` prints a `warning: <problem>` line on stderr per part of `grouping.lanes` it left out (§group.lanes-config).
 
 > spec: §group.host
 - The :GroupingHost: is the :WebServer: with `web.grouping.enabled` `true` whose name is `grouping.host`, or any such server when `grouping.host` is unset.
@@ -250,8 +262,9 @@ requires:
   - At start it serves the stored groups (`fleet group --cached --json`) until the first pass.
 
 > spec: §group.api-get
-- `GET /api/groups` answers `{ enabled, host, intervalMinutes, running, updatedAt, lastRun, groups, lanes }`.
-  - On the :GroupingHost:, `enabled: true`, `host` its name, `groups` as in the :GroupReport: (members `{ host, id, dormant? }`), `lanes` as in the :GroupReport: (`[]` with lanes off).
+- `GET /api/groups` answers `{ enabled, host, intervalMinutes, running, updatedAt, lastRun, groups, lanes, lanesEnabled? }`.
+  - On the :GroupingHost:, `enabled: true`, `host` its name, `groups` as in the :GroupReport: (members `{ host, id, dormant? }`), `lanes` as in the :GroupReport: (`[]` with lanes off), and `lanesEnabled` its `lanes` switch.
+  - A :WebServer: whose `lanes` switch is off answers, here and from `POST /api/groups/run` and `POST /api/groups/edit`, with `lanes: []` and `lanesEnabled: false`, proxied or not.
   - `lastRun` adds `reason`: `scheduled`, `changes`, `manual` or `stored`.
   - Elsewhere the request is proxied to the :GroupingHost:; with `?local=1` it never is.
   - With no :GroupingHost: found, it answers 200 `{ enabled: false, host: null, intervalMinutes: null, running: false, updatedAt: null, lastRun: null, groups: [], lanes: [] }`.
@@ -275,16 +288,18 @@ requires:
   - A group id must match `^[A-Za-z0-9._:-]{1,120}$` (`invalid group id`, `invalid target group id`); `host` and `session` must be valid (`invalid host`, `invalid session`).
   - Another `op` answers 400 `op must be "rename", "move", "create", "delete" or "lane"`.
   - A refused edit answers 409 `group edit failed: <why>`; another failure 502, a timeout 504.
+  - An `op: lane` on a :WebServer: whose `lanes` switch is off answers 409 `lanes are switched off (web.features.lanes)` without running or proxying it; the :GroupingHost: answers the same when its own switch is off.
   - With no :GroupingHost: it answers 501 as `POST /api/groups/run` does.
 
 > spec: §group.api-lanes
-- `GET /api/groups/lanes` answers `{ host, configured, lanes, defaults, warnings }` from the :GroupingHost:'s :Config:: `lanes` as the pass reads `grouping.lanes` (§group.lanes-config), each `{ id, label, description, default, rules }`; `configured: false` when the key is absent or `null`; `defaults` the default lanes; `warnings` the parts left out.
+- `GET /api/groups/lanes` answers `{ host, enabled, configured, lanes, defaults, warnings }` from the :GroupingHost:'s :Config:: `lanes` as the pass reads `grouping.lanes` (§group.lanes-config), each `{ id, label, description, default, rules }`; `configured: false` when the key is absent or `null`; `defaults` the default lanes; `warnings` the parts left out; `enabled` the :GroupingHost:'s `lanes` switch, `false` also when the answering server's own switch is off.
 - `PUT /api/groups/lanes` with `{ lanes }` writes `grouping.lanes` through `fleet config set` (the rest of the :Config: is kept) and answers as `GET`; `null` goes back to the default lanes and `[]` turns lanes off.
   - A body without `lanes` answers 400 `body must be { lanes }`; a `lanes` that is neither a list nor `null`, 400 `lanes: lanes must be a list or null`.
   - It refuses what §group.lanes-config and §group.lane-rules would leave out or cut: a bad or repeated id, more than 12 lanes, a lane that is not an object, a blank label (`a lane needs a label`), a label over 48 or a description over 300 characters, more than one `default: true` (`lanes: only one lane can be the default`), a rule that is not an object, a `pr` other than `mine`, `others` or `any`, an empty rule, or a rule text over 200 characters.
   - A refusal answers 400 with `error` (the first problem) and `errors`: every problem as `{ path, message }`, `path` like `lanes[1].rules[0].pr` and `message` starting `<path>: `.
   - Text is stored as one line; a `pr` in lower case. A lane is stored as `{ id, label, description?, default?, rules? }`, `default: true` only on the default lane (the marked one, else the first), `rules` only when it has some.
   - After a write it runs a pass with reason `changes`, after the running one if there is one, so every :Session: that is not pinned is placed again (§group.lane-who) and pins on a :Lane: no longer configured are dropped.
+  - With the `lanes` switch off on the answering server or on the :GroupingHost:, a `PUT` answers 409 `lanes are switched off (web.features.lanes)` and writes nothing.
   - Elsewhere the request is proxied to the :GroupingHost:; one that has no such route answers 502 `<host> has no lanes settings — update fleet there`. With no :GroupingHost: it answers 501 as `POST /api/groups/run` does.
 
   ***acceptance tests***
@@ -296,7 +311,8 @@ requires:
 > spec: §group.group-by
 - Group by picks how a view groups its :Session: items, kept per view in `fleet.groupBy.list` (`none`, `topic` or `lane`; default `none`) and `fleet.groupBy.board` (`topic` or `lane`; default `topic`).
   - It is a menu beside the List / Board toggle: `None` (`Every session in one list`, the list only), `Topic` (`The smart groups`) and `Lane` (`Your lanes (My work, Reviewing…)`).
-  - `Lane` is offered only while `GET /api/groups` lists lanes; a stored `lane` without lanes shows as the view's default, and before the first answer it stays as stored.
+  - `Lane` is offered only while `GET /api/groups` lists lanes and the `lanes` optional feature is active on the server the :WebUi: loaded from and `lanesEnabled` is not `false`; a stored `lane` without lanes shows as the view's default, and before the first answer and the settings it stays as stored.
+  - With the `lanes` feature off, the :WebUi: shows no lane anywhere: no `Lane` choice, no lane columns or sections, no lane drop targets, no lane chip in the :Session: header and no Settings → Lanes.
   - On a phone it is an icon-only button; on a desktop it shows the icon, the choice and a chevron.
 - `/api/groups` is read once when the :WebUi: starts, and then every 30 s (4 s while a pass runs) while any view needs it: the Board, a grouped list, or a :Session: header while lanes exist; one read serves them all.
 

@@ -41,6 +41,7 @@ exported_concepts:
   - `brain`, `Brain`: needs `web.brain.root`, else `brain_root` from `~/.brainrc`.
   - `focus`, `Focus mode`: needs `web.focus.host` and the `web.focus.start` and `web.focus.stop` commands; optional `web.focus.status`.
   - `beads`, `Beads`: needs `bd` on this host.
+  - `lanes`, `Lanes`: smart grouping on the grouping host, whose switch decides for the whole fleet (the grouping module's §group.lanes-feature).
 
 > spec: §feat.registry-settings
 - The :FeatureSetting: items of each :OptionalFeature: are these, in this order (kind, then placeholder where one is set).
@@ -49,14 +50,14 @@ exported_concepts:
   - `memos`: `web.memos.dir` (`path`, `~/.local/share/fleet/memos`).
   - `brain`: `web.brain.root` (`path`, `brain_root from ~/.brainrc`), `web.brain.name` (`text`, `Brain`).
   - `focus`: `web.focus.host` (`host`), `web.focus.start` (`command`, `shortcuts run 'Focus On'`), `web.focus.stop` (`command`, `shortcuts run 'Focus Off'`), `web.focus.status` (`command`, `optional`), `web.focus.minutes` (`number`, `60`).
-  - `operator`, `dictation` and `beads` have none.
+  - `operator`, `dictation`, `beads` and `lanes` have none.
 
 > spec: §feat.switches
 - `web.features` is an object of :FeatureSwitch: values, one per :OptionalFeature: id.
   - Absent `web.features`, or an absent id, means on.
   - The old id `notes` is read as `brain`; when both `notes` and `brain` are set, `brain` wins.
   - A value that is not an object fails the :Config: with `config.web.features must be an object { <feature>: true | false }`.
-  - An unknown id fails it with `config.web.features.<key>: unknown feature (known: inbox, operator, code, dictation, memos, brain, focus, beads)`.
+  - An unknown id fails it with `config.web.features.<key>: unknown feature (known: inbox, operator, code, dictation, memos, brain, focus, beads, lanes)`.
   - A value that is not a boolean fails it with `config.web.features.<key> must be true or false`.
 
 > spec: §feat.off-normalized
@@ -65,6 +66,7 @@ exported_concepts:
   - `brain`: no brain folder; `focus`: no focus host and no commands.
   - `code`: VS Code is not served; `operator`, `memos`, `beads`: the server builds none of them.
   - `dictation`: the :WebUi: offers no microphone; the server keeps its transcription route.
+  - `lanes`: the server serves no lanes and takes no lane edits; on the grouping host the pass does no lane work. The lanes config and the stored lane assignments are kept.
 
   ***acceptance tests***
   - A :Config: with `inbox.host` `laptop` on `laptop`, `web.notes.root` `/notes` and `web.features` `{ "inbox": false, "notes": false }`: the server reads the switches as `{ inbox: false, brain: false }`, runs no inbox, reads `inbox.host` as unset and has no brain folder.
@@ -79,6 +81,7 @@ exported_concepts:
   - `brain`: `web.brain.root` without a brain folder.
   - `focus`: `web.focus.host` without a focus host; when the focus host is this :Host: and `web.focus.start` or `web.focus.stop` is unset, `web.focus.start and web.focus.stop (the commands, on this host)`.
   - `beads`: `bd on this host` when the server runs no beads reader; `web.beads.enabled (it is false)` when its reader reads nothing.
+  - `lanes`: none.
   - `code`: `web.code (it is off)` when its switch is on but `web.code` is `false` or `{ "enabled": false }`; else `` VS Code (its `code` CLI) on this host `` when the server finds no VS Code CLI (`web.code.cli`, Remote-SSH's, the app's, or `code` on `PATH`).
 
 > spec: §feat.state
@@ -175,6 +178,6 @@ exported_concepts:
   - Otherwise it shows `Restart it to apply.`.
 
 > spec: §feat.ui-active
-- The :WebUi: offers an :OptionalFeature:'s entry points only while its :FeaturesView: entry is `active`: the Inbox screen and shortcut, the Voice operator, VS Code links, Voice memos and the dictation microphone.
+- The :WebUi: offers an :OptionalFeature:'s entry points only while its :FeaturesView: entry is `active`: the Inbox screen and shortcut, the Voice operator, VS Code links, Voice memos, the dictation microphone and every lane surface (Group by Lane, the lane picker, lane drop targets, Settings → Lanes).
   - The dictation microphone also needs the server's transcription on.
-  - A server that sends no `features` (an older one) leaves the Inbox and VS Code offered, and the others as that server's own flags say.
+  - A server that sends no `features` (an older one) leaves the Inbox, VS Code and lanes offered, and the others as that server's own flags say.
