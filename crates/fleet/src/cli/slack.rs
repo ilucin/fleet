@@ -595,7 +595,8 @@ fn guard_decision(
 /// `fleet slack guard` (also `fleet veranda guard`): a Claude Code PreToolUse hook (matcher
 /// `AskUserQuestion`). It denies the prompt while the session is linked to Slack and tells it to
 /// ask in the thread — or, with a `veranda` section in the config, while it is linked to a
-/// Veranda room, and tells it to ask there. Fails open: no web server, no bridge or bad input lets
+/// Veranda room, and tells it to ask there; with a `productiveChat` section, the same for a
+/// session connected to a Productive chat. Fails open: no web server, no bridge or bad input lets
 /// the call through — a hook must never wedge a session.
 pub fn guard() -> Result<()> {
     use std::io::Read;
@@ -611,9 +612,16 @@ pub fn guard() -> Result<()> {
         status.starts_with('2').then_some(v)
     };
     let now = chrono::Utc::now().timestamp_millis();
-    let out = guard_decision(&input, links, now).or_else(|| {
-        crate::cli::veranda::guard_decision(&input, crate::cli::veranda::guard_links, now)
-    });
+    let out = guard_decision(&input, links, now)
+        .or_else(|| {
+            crate::cli::veranda::guard_decision(&input, crate::cli::veranda::guard_links, now)
+        })
+        .or_else(|| {
+            crate::cli::productive_chat::guard_decision(
+                &input,
+                crate::cli::productive_chat::guard_links,
+            )
+        });
     if let Some(out) = out {
         println!("{out}");
     }

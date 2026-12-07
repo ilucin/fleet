@@ -50,6 +50,7 @@ import { TOKEN_NAMES, createSlackApi, createSlackBridge, createSlackDownload, cr
 import { createVerandaBridge, createVerandaClient } from './lib/veranda.mjs';
 import { createGithubBridge } from './lib/github.mjs';
 import { createProductiveApi, createProductiveBridge } from './lib/productive.mjs';
+import { createProductiveChatBridge, createRuntimeApi } from './lib/productive-chat.mjs';
 import { fetchPeerHost, proxyToPeer, setPeerConnects, setPeerProxies, setPeerTokens, streamToPeer } from './lib/peers.mjs';
 import { createRelay } from './lib/relay.mjs';
 import { createDormant } from './lib/dormant.mjs';
@@ -483,6 +484,37 @@ const productive = config.productive.enabled
       log,
     })
   : null;
+// Productive chat connections: the bridge runs on the `productiveChat.host` server only, as the
+// Productive agent whose runtime token this host holds; it long-polls Productive (outbound only).
+const productiveChat = config.productiveChat.enabled
+  ? createProductiveChatBridge({
+      settings: config.productiveChat,
+      self: config.self,
+      runtime: createRuntimeApi({
+        base: config.productiveChat.url,
+        token: createSecret({ file: config.productiveChat.tokenFile, service: config.productiveChat.keychain, run, minLength: 16, log }),
+      }),
+      listSessions: linkedSessions,
+      send: sendToLinked,
+      spawn: async (body) => {
+        const loopback = loopbackFor(config.bind);
+        const base = `http://${loopback.includes(':') ? `[${loopback}]` : loopback}:${config.port}`;
+        const r = await proxyToPeer(base, {
+          method: 'POST',
+          pathname: `/api/hosts/${encodeURIComponent(config.self)}/spawn`,
+          body: JSON.stringify({ ...body, ctx: 'auto' }),
+          timeoutMs: 120000,
+        });
+        if (r.status !== 200) throw spawnFailure(r, `HTTP ${r.status} from spawn`);
+        return r.body;
+      },
+      sleep: sleepLinked,
+      restore: restoreLinked,
+      defaultKeep: () => config.connections?.keep ?? 0,
+      file: path.join(fleetStateDir(process.env), 'productive-chat-links.json'),
+      log,
+    })
+  : null;
 // Prompt queue: messages typed while a session works go in one per run, once it is idle again.
 const queue = createPromptQueue({
   file: path.join(fleetStateDir(process.env), 'prompt-queue.json'),
@@ -612,6 +644,7 @@ async function connectedHere() {
     [config.slack, '/api/slack', () => slack?.list()],
     [config.github, '/api/github', () => github?.status()],
     [config.productive, '/api/productive', () => productive?.status()],
+    [config.productiveChat, '/api/productive-chat', () => productiveChat?.status()],
   ];
   const ids = new Set();
   for (const [cfg, pathname, here] of kinds) {
@@ -743,6 +776,7 @@ const handleApi = createApi({
   veranda,
   github,
   productive,
+  productiveChat,
   queue,
   name: NAME,
   version: VERSION,
@@ -856,7 +890,7 @@ servers[0].listen(config.port, addresses[0], () => {
     log(`[fleet-web] inbox: served by ${config.inbox.host}`);
   }
   queue.start();
-  if (slack || github || productive || veranda) {
+  if (slack || github || productive || productiveChat || veranda) {
     // slack.owner / slack.spawn / github.spawn: live from the config file (`fleet config set`), no restart.
     const reloadSlack = createSlackSettingsReloader({ config, log });
     setInterval(() => {
@@ -878,6 +912,13 @@ servers[0].listen(config.port, addresses[0], () => {
     log(`[fleet-web] productive connections on (inbox of this host's Productive account; mentions start sessions: ${config.productive.spawn ? (from.length ? `${from.length} people` : 'nobody') : 'off'})`);
   } else if (config.productive.host) {
     log(`[fleet-web] productive connections: served by ${config.productive.host}`);
+  }
+  if (productiveChat) {
+    productiveChat.start();
+    const sp = config.productiveChat.spawn;
+    log(`[fleet-web] productive chat connections on (long-polling ${config.productiveChat.url} as the agent of this host's runtime token; wakes start sessions: ${sp ? (sp.from.length ? sp.from.join(', ') : 'whoever Productive lets wake the agent') : 'off'})`);
+  } else if (config.productiveChat.host) {
+    log(`[fleet-web] productive chat connections: served by ${config.productiveChat.host}`);
   }
   loadMonitor.start();
   if (config.usage.enabled) log(`[fleet-web] subscription fallback on (${Object.entries(config.usage.fallback).filter(([, t]) => t).map(([f, t]) => `${f}→${t}`).join(', ')}; session ${config.usage.limits.session}%, weekly ${config.usage.limits.weekly}%)`);
@@ -973,6 +1014,7 @@ function shutdown(signal) {
   veranda?.stop();
   github?.stop();
   productive?.stop();
+  productiveChat?.stop();
   stacks.stop();
   operator?.stop();
   archTalks?.closeAll();

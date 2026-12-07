@@ -9,6 +9,7 @@ pub mod hosts;
 pub mod init;
 pub mod jobs;
 pub mod productive;
+pub mod productive_chat;
 pub mod prs;
 pub mod render;
 pub mod repos;

@@ -53,6 +53,7 @@ import { validJobName } from './jobs.mjs';
 import { MAX_FIRST, MAX_TASK, MODES, SlackError, isPersonTarget, linkMinutes, parseSlackUrl, validLinkId } from './slack.mjs';
 import { GithubError, validLinkId as validGithubLinkId } from './github.mjs';
 import { ProductiveError, validLinkId as validProductiveLinkId } from './productive.mjs';
+import { ProductiveChatError, validLinkId as validChatLinkId } from './productive-chat.mjs';
 import { MAX_REPLY_BODY, VerandaError } from './veranda.mjs';
 import { BUSY_MARK, DEFAULTS as LOAD_DEFAULTS, MAX_OVERRIDE_MINUTES, loadSettings } from './load.mjs';
 import { DEFAULTS as USAGE_DEFAULTS, MAX_OVERRIDE_MINUTES as USAGE_MAX_OVERRIDE, USAGE_MARK, usagePatch, usageSettings, usageStored } from './usage.mjs';
@@ -203,6 +204,7 @@ const VERANDA_ACTIONS = new Set(['link', 'unlink', 'extend', 'keep', 'reply', 'h
 const VERANDA_FROM_PANE = new Set(['reply', 'history', 'poll', 'polls', 'poll-close', 'poll-vote']);
 const GITHUB_UNLINK_ROUTE = /^\/api\/github\/links\/([^/]+)\/(unlink|keep)$/;
 const PRODUCTIVE_UNLINK_ROUTE = /^\/api\/productive\/links\/([^/]+)\/(unlink|keep)$/;
+const PRODUCTIVE_CHAT_LINK_ROUTE = /^\/api\/productive-chat\/links\/([^/]+)\/(unlink|keep)$/;
 /** `fleet slack history | thread | file`: the linked session reads its conversation (read-only). */
 const SLACK_READS = new Set(['history', 'thread', 'file']);
 const SLACK_ACTIONS = new Set(['/api/slack/link', '/api/slack/reply', '/api/slack/react', ...[...SLACK_READS].map((a) => `/api/slack/${a}`)]);
@@ -342,6 +344,7 @@ export function createApi({
   veranda = null,
   github = null,
   productive = null,
+  productiveChat = null,
   groupingDiscoveryMs = 5 * 60 * 1000,
   name = 'fleet-web',
   version = '0.0.0',
@@ -1117,6 +1120,7 @@ export function createApi({
           ...allBridges(),
           ...followBridges(config.github),
           ...followBridges(config.productive),
+          ...followBridges(config.productiveChat),
           config.veranda?.configured ? config.veranda.host : null,
         ].filter(Boolean),
       ),
@@ -1309,6 +1313,36 @@ export function createApi({
           return { status: 200, body: await productive.link({ url: taskUrl, session, pane, tmuxSession, task, keep, host }) };
         } catch (err) {
           if (err instanceof ProductiveError) throw new HttpError(err.message, err.status);
+          if (err?.status && err.status >= 400 && err.status < 600) throw new HttpError(err.message, 502);
+          throw err;
+        }
+      },
+    });
+  }
+
+  /**
+   * Productive chat connections (lib/productive-chat.mjs), on the `productiveChat.host` server,
+   * routed like the Productive ones: GET status, POST reply (to the bridge of the session's host),
+   * POST links/:id/unlink and …/keep.
+   */
+  async function handleProductiveChat(req, url, action, id = null) {
+    return handleFollow(req, url, action, id, {
+      label: 'Productive chat',
+      cfg: config.productiveChat,
+      here: async (act, linkId, body) => {
+        if (!productiveChat) return { status: 409, body: { error: 'Productive chat connections are off on this server (FLEET_WEB_PRODUCTIVE_CHAT)' } };
+        try {
+          if (act === 'status') return { status: 200, body: await productiveChat.status() };
+          if (act === 'unlink' || act === 'keep') {
+            if (!validChatLinkId(linkId)) throw new HttpError('connection must look like cl-xxxxxx', 400);
+            return { status: 200, body: act === 'unlink' ? await productiveChat.unlink(linkId) : await productiveChat.setKeep(linkId, body?.keep ?? null) };
+          }
+          const host = linkHost(body?.host);
+          const { session, pane, tmuxSession, link, body: text } = body ?? {};
+          if (link != null && !validChatLinkId(link)) throw new HttpError('connection must look like cl-xxxxxx', 400);
+          return { status: 200, body: await productiveChat.reply({ link, session, pane, tmuxSession, body: text, host }) };
+        } catch (err) {
+          if (err instanceof ProductiveChatError) throw new HttpError(err.message, err.status);
           if (err?.status && err.status >= 400 && err.status < 600) throw new HttpError(err.message, 502);
           throw err;
         }
@@ -2084,6 +2118,22 @@ export function createApi({
     if (pu) {
       if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
       return handleProductive(req, url, pu[2], decodeURIComponent(pu[1]));
+    }
+
+    if (url.pathname === '/api/productive-chat') {
+      if (req.method !== 'GET') throw new HttpError('method not allowed', 405);
+      return handleProductiveChat(req, url, 'status');
+    }
+
+    if (url.pathname === '/api/productive-chat/reply') {
+      if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
+      return handleProductiveChat(req, url, 'reply');
+    }
+
+    const pcu = PRODUCTIVE_CHAT_LINK_ROUTE.exec(url.pathname);
+    if (pcu) {
+      if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
+      return handleProductiveChat(req, url, pcu[2], decodeURIComponent(pcu[1]));
     }
 
     if (url.pathname === '/api/veranda') {

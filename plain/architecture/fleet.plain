@@ -117,13 +117,13 @@ boundaries: [crates/*, crates/fleet/src/*, web/*, "!web/tests", "!web/bin", "!we
   - Auto-naming, brief generation, stack sync, grouping, host load and relief, usage alerts and restore on boot, each on its own interval.
 
 - :Bridges: is a component "Connections" in :WebServer:.
-  - code: web/lib/slack.mjs, web/lib/github.mjs, web/lib/productive.mjs, web/lib/agent-talk
-  - A session follows a Slack thread, a pull request or a Productive task: what happens there is typed into it, and it answers there.
+  - code: web/lib/slack.mjs, web/lib/github.mjs, web/lib/productive.mjs, web/lib/productive-chat.mjs, web/lib/agent-talk
+  - A session follows a Slack thread, a pull request, a Productive task or a Productive chat (as its agent): what happens there is typed into it, and it answers there.
 
 - :BridgePollers: is a job "Connection pollers" in :Bridges:.
-  - code: web/lib/slack.mjs, web/lib/github.mjs, web/lib/productive.mjs
-  - tech: in-process timers on the bridge host
-  - Poll Slack, GitHub and Productive for new events on the connected threads, pull requests and tasks, and put idle connected sessions to sleep.
+  - code: web/lib/slack.mjs, web/lib/github.mjs, web/lib/productive.mjs, web/lib/productive-chat.mjs
+  - tech: in-process timers on the bridge host; an HTTP long-poll for Productive chat
+  - Poll Slack, GitHub and Productive for new events on the connected threads, pull requests, tasks and chats, and put idle connected sessions to sleep.
 
 - :Review: is a component "Diff reviewer and maps" in :WebServer:.
   - code: web/lib/diff.mjs, web/lib/reviews.mjs, web/lib/review-prs.mjs, web/lib/pr-notes.mjs, web/lib/pr-state.mjs, web/lib/asks.mjs, web/lib/spec-map.mjs, web/lib/spec-map-annotations.mjs, web/lib/architectures.mjs, web/lib/arch-talk.mjs
@@ -251,9 +251,15 @@ boundaries: [crates/*, crates/fleet/src/*, web/*, "!web/tests", "!web/bin", "!we
   - evidence: web/lib/productive.mjs
   - tags: nocontract
 
+- :Bridges: calls :Api: — the wakes of a Productive chat agent (long-poll, ack) and its chat messages and thinking indicator
+  - via: Productive external agent runtime API and REST API
+  - contract: none
+  - evidence: web/lib/productive-chat.mjs
+  - tags: nocontract
+
 - :Bridges: uses :WebSessions: — types what happens in a connected thread, pull request or task into its session
 
-- :Cli: calls :WebApi: — `fleet slack`, `fleet github` and `fleet productive` (connect, reply) through this machine's server
+- :Cli: calls :WebApi: — `fleet slack`, `fleet github`, `fleet productive` and `fleet productive-chat` (connect, reply) through this machine's server
   - via: HTTP to loopback (curl)
   - contract: none
   - evidence: crates/fleet/src/cli/slack.rs

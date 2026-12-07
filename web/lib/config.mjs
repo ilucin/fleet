@@ -420,6 +420,32 @@ export function productiveSpawn(raw) {
 }
 
 /**
+ * `productiveChat.spawn`: a wake for a chat no session follows starts a session connected to it
+ * (lib/productive-chat.mjs). `{ dir?, model?, harness?, keep?, task?, from? }`; `from`: Productive
+ * person ids or "anyone" — unset or empty: anyone Productive lets wake the agent (its invokers).
+ * Unset (or `{}`) is on with the defaults; `false` is off.
+ */
+export function productiveChatSpawn(raw) {
+  if (raw === false) return null;
+  if (raw == null) raw = {};
+  if (!isObject(raw)) throw new Error('config.productiveChat.spawn must be an object { dir, model, harness, keep, task, from }, or false');
+  let from = [];
+  if (raw.from != null) {
+    if (raw.from === 'anyone') from = ['anyone'];
+    else if (Array.isArray(raw.from) && raw.from.every((u) => (typeof u === 'string' || Number.isSafeInteger(u)) && /^(\d+|anyone)$/.test(String(u).trim()))) from = raw.from.map((u) => String(u).trim());
+    else throw new Error('config.productiveChat.spawn.from must be "anyone" or a list of Productive person ids');
+  }
+  let g;
+  try {
+    const { repos: _repos, ...rest } = githubSpawn({ ...raw, from: [], repos: null });
+    g = rest;
+  } catch (err) {
+    throw new Error(err.message.replace('config.github.spawn', 'config.productiveChat.spawn'));
+  }
+  return { ...g, from };
+}
+
+/**
  * `veranda` (opt-in): `{ host, socket, url, defaultMinutes?, notices? }`. `host` runs the bridge (the
  * others proxy /api/veranda there); `socket` is Veranda's bot API unix socket on that host; `url`
  * is where guests open Veranda (printed with the passphrase). Absent → `{ configured: false }`.
@@ -933,6 +959,27 @@ export function normalizeConfig(
   if (productive.enabled && !productive.org) throw new Error('config.productive.org is required on the bridge host (the organization id)');
   if (env.FLEET_WEB_PRODUCTIVE != null && env.FLEET_WEB_PRODUCTIVE !== '' && /^(0|false|off|no)$/i.test(env.FLEET_WEB_PRODUCTIVE)) productive.enabled = false;
 
+  // productiveChat: Productive chat connections (lib/productive-chat.mjs). One host runs the bridge
+  // (`productiveChat.host`) as the Productive agent whose runtime token it holds (`keychain`: a
+  // Keychain service, default PRODUCTIVE_AGENT_RUNTIME_TOKEN; or `tokenFile`), long-polling `url`
+  // (the Productive API, default https://api.productive.io). FLEET_WEB_PRODUCTIVE_CHAT=0 turns it off here.
+  const pcr = raw.productiveChat == null ? {} : raw.productiveChat;
+  if (!isObject(pcr)) throw new Error('config.productiveChat must be an object { host, url, keychain, tokenFile, spawn }');
+  if (pcr.host != null && (typeof pcr.host !== 'string' || !pcr.host.trim())) throw new Error('config.productiveChat.host must be a host name');
+  if (pcr.url != null && (typeof pcr.url !== 'string' || !/^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(pcr.url.trim()))) throw new Error('config.productiveChat.url must be an http(s) URL (the Productive API, like https://api.productive.io)');
+  for (const k of ['keychain', 'tokenFile']) {
+    if (pcr[k] != null && (typeof pcr[k] !== 'string' || !pcr[k].trim())) throw new Error(`config.productiveChat.${k} must be a non-empty string`);
+  }
+  const productiveChat = {
+    host: pcr.host == null ? null : pcr.host.trim(),
+    url: pcr.url == null ? 'https://api.productive.io' : pcr.url.trim().replace(/\/+$/, ''),
+    keychain: pcr.tokenFile ? (pcr.keychain?.trim() ?? null) : (pcr.keychain?.trim() ?? 'PRODUCTIVE_AGENT_RUNTIME_TOKEN'),
+    tokenFile: pcr.tokenFile ? expandHome(pcr.tokenFile.trim(), home) : null,
+    spawn: productiveChatSpawn(pcr.spawn),
+  };
+  productiveChat.enabled = productiveChat.host != null && productiveChat.host === self.trim();
+  if (env.FLEET_WEB_PRODUCTIVE_CHAT != null && env.FLEET_WEB_PRODUCTIVE_CHAT !== '' && /^(0|false|off|no)$/i.test(env.FLEET_WEB_PRODUCTIVE_CHAT)) productiveChat.enabled = false;
+
   // web.uploads: where dropped/pasted files are stored (lib/uploads.mjs).
   const wu = web.uploads == null ? {} : web.uploads;
   if (!isObject(wu)) throw new Error('config.web.uploads must be an object { dir, maxMB, retentionDays }');
@@ -1196,6 +1243,7 @@ export function normalizeConfig(
     connections,
     github,
     productive,
+    productiveChat,
     uploads,
     files,
     brain,
@@ -1302,7 +1350,7 @@ export function createSlackSettingsReloader({ config, env = process.env, home = 
       return false;
     }
     seen = m;
-    const snap = () => JSON.stringify([config.slack.owners, config.slack.spawn, config.github?.spawn ?? null, config.productive?.spawn ?? null, config.connections ?? null]);
+    const snap = () => JSON.stringify([config.slack.owners, config.slack.spawn, config.github?.spawn ?? null, config.productive?.spawn ?? null, config.productiveChat?.spawn ?? null, config.connections ?? null]);
     const before = snap();
     config.slack.owner = fresh.slack.owner;
     config.slack.owners = fresh.slack.owners;
@@ -1311,6 +1359,8 @@ export function createSlackSettingsReloader({ config, env = process.env, home = 
     if (config.github && fresh.github) config.github.spawn = fresh.github.spawn;
     // productive.spawn as well (read on every mention).
     if (config.productive && fresh.productive) config.productive.spawn = fresh.productive.spawn;
+    // productiveChat.spawn too (read on every wake for a chat no session follows).
+    if (config.productiveChat && fresh.productiveChat) config.productiveChat.spawn = fresh.productiveChat.spawn;
     // connections.keep: every bridge reads it whenever a session's idle time is checked.
     if (fresh.connections) config.connections = fresh.connections;
     return snap() !== before;

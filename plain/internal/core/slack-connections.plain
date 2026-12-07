@@ -118,7 +118,7 @@ exported_concepts:
 
 > spec: §slack.live-settings
 - While any :Bridge: runs, its :WebServer: checks the :Config: file every 5 seconds and, when it changed, takes these values at once:
-  - `slack.owner`, `slack.owners`, `slack.spawn`, `github.spawn`, `productive.spawn` and `connections`.
+  - `slack.owner`, `slack.owners`, `slack.spawn`, `github.spawn`, `productive.spawn`, `productiveChat.spawn` and `connections`.
   - A file that no longer parses keeps the old values; the next change is tried again.
   - The other keys of `slack`, `github` and `productive` (`host`, `bridges`, accounts) are read at start only.
 

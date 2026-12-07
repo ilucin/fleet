@@ -59,7 +59,7 @@ fn link_line(l: &Value) -> String {
     )
 }
 
-fn minutes(m: i64) -> String {
+pub(crate) fn minutes(m: i64) -> String {
     match m {
         m if m % 1440 == 0 => format!("{}d", m / 1440),
         m if m % 60 == 0 => format!("{}h", m / 60),
@@ -68,7 +68,7 @@ fn minutes(m: i64) -> String {
 }
 
 /// The session a command is about: `--session <target>`, else the one it runs in ($TMUX_PANE).
-fn target(body: &mut Value, session: Option<&str>) -> Result<()> {
+pub(crate) fn target(body: &mut Value, session: Option<&str>) -> Result<()> {
     match session {
         Some(q) => {
             let s = discovery::resolve(q).map_err(Error::Other)?;
