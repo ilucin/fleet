@@ -173,7 +173,7 @@ export function NotesScreen({ layout = 'screen', searchRef }: NotesScreenProps) 
 
   const notice = !hosts.length ? (
     <Empty title="No notes configured">
-      Point a host at your brain, a folder of markdown notes: <code className="font-mono">fleet config set web.brain.root '"~/notes"'</code> (or Settings → Features), then restart its web server.
+      Point a host at your brain, a folder of markdown notes: <code className="font-mono">fleet config set web.brain.root '"~/notes"'</code> (or Settings → Brain), then restart its web server.
     </Empty>
   ) : error && !tree ? (
     <Empty title="Brain unavailable">{error}</Empty>

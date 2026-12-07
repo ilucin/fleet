@@ -19,7 +19,7 @@ export interface SettingsState {
   voice: boolean
   /** Dictation is on: the composer's and new-session prompt's mic (voice && the `dictation` feature). */
   dictation: boolean
-  /** The optional features (Settings → Features); `active` = it runs on this server. */
+  /** The optional features (Settings, Features group: a page each); `active` = it runs on this server. */
   features: Feature[]
   /** This server reads replies aloud (POST /api/speak) and runs the voice operator. */
   speak: boolean

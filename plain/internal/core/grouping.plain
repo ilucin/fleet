@@ -312,7 +312,7 @@ requires:
 - Group by picks how a view groups its :Session: items, kept per view in `fleet.groupBy.list` (`none`, `topic` or `lane`; default `none`) and `fleet.groupBy.board` (`topic` or `lane`; default `topic`).
   - It is a menu beside the List / Board toggle: `None` (`Every session in one list`, the list only), `Topic` (`The smart groups`) and `Lane` (`Your lanes (My work, Reviewing…)`).
   - `Lane` is offered only while `GET /api/groups` lists lanes and the `lanes` optional feature is active on the server the :WebUi: loaded from and `lanesEnabled` is not `false`; a stored `lane` without lanes shows as the view's default, and before the first answer and the settings it stays as stored.
-  - With the `lanes` feature off, the :WebUi: shows no lane anywhere: no `Lane` choice, no lane columns or sections, no lane drop targets, no lane chip in the :Session: header and no Settings → Lanes.
+  - With the `lanes` feature off, the :WebUi: shows no lane anywhere: no `Lane` choice, no lane columns or sections, no lane drop targets, no lane chip in the :Session: header; Settings → Lanes keeps the lanes editor below the switch, dimmed (§feat.ui-config).
   - On a phone it is an icon-only button; on a desktop it shows the icon, the choice and a chevron.
 - `/api/groups` is read once when the :WebUi: starts, and then every 30 s (4 s while a pass runs) while any view needs it: the Board, a grouped list, or a :Session: header while lanes exist; one read serves them all.
 
@@ -341,7 +341,7 @@ requires:
 - A pin or unpin shows at once and is replaced by the server's answer; a failure shows a toast and reads `/api/groups` again.
 
 > spec: §group.lanes-settings
-- Settings → Lanes in the :WebUi: edits `grouping.lanes` through `/api/groups/lanes` (§group.api-lanes), naming the :GroupingHost: whose :Config: it saves to; with the default lanes in use it says `These are the default lanes: nothing is configured yet.`.
+- Settings → Lanes in the :WebUi:, below the `lanes` feature's switch (§feat.ui-page), edits `grouping.lanes` through `/api/groups/lanes` (§group.api-lanes), naming the :GroupingHost: whose :Config: it saves to; with the default lanes in use it says `These are the default lanes: nothing is configured yet.`.
   - Each :Lane: in order is a card: a star that marks the default lane (exactly one; removing the default lane makes the first lane left the default), the label, its id, move up, move down and remove; then the description (a hint for the model, with a count up to 300) and the rules.
   - A rule is one or more conditions joined by `and`, each a field (`Pull request by` with `me`, `someone else` or `anyone`; `First prompt has`; `Directory has`; `Name has`; `Host is`) and its value; `Add rule` and `and…` add them.
   - A lane added here gets its id from its label on save: lower case, `a-z`, `0-9` and `-`, at most 32, `lane` when nothing is left, `-2`, `-3`… when taken; an existing lane keeps its id when renamed, so its pins stay.

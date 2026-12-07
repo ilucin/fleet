@@ -24,7 +24,7 @@ export interface Module {
   hint?: ShortcutAction
   /** `work`: the modules you work in; `utility`: the helper screens (usage, settings). */
   group: 'work' | 'utility'
-  /** An experimental optional feature (Settings → Features): marked Beta wherever it is listed. */
+  /** An experimental optional feature (Settings → Features group): marked Beta wherever it is listed. */
   beta?: boolean
 }
 
@@ -32,7 +32,7 @@ export interface Module {
  * The app's modules — the screens and panels next to the session list — in one order, for every
  * place that lists them: the desktop sidebar's module row, the collapsed rail, the mobile ⋯ menu.
  * Modules this server doesn't offer (no notes, an optional feature switched off or missing what it
- * needs — Settings → Features) are left out.
+ * needs — Settings, Features group) are left out.
  */
 function useModules(): Module[] {
   const notesHosts = useNotesHosts()
@@ -95,7 +95,7 @@ export function ModuleButtons({
   )
 }
 
-/** The Beta mark of an experimental optional feature (nav menus, the palette, Settings → Features). */
+/** The Beta mark of an experimental optional feature (nav menus, the palette, Settings → <feature>). */
 export function BetaBadge({ className }: { className?: string }) {
   return (
     <Badge variant="outline" className={cn('h-4 px-1.5 text-[0.625rem] font-semibold tracking-wide text-dimmer uppercase', className)}>

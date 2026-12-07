@@ -3,10 +3,15 @@ import { UsageFallbackPanel } from '@/components/UsageFallbackPanel'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ActivityIcon,
+  AudioLinesIcon,
   BotIcon,
+  BrainIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  CircleDotIcon,
+  CodeIcon,
   Columns3Icon,
+  FocusIcon,
   FolderOpenIcon,
   GaugeIcon,
   HourglassIcon,
@@ -15,7 +20,9 @@ import {
   KeyboardIcon,
   BoxesIcon,
   LayersIcon,
+  ListTodoIcon,
   MessageSquareIcon,
+  MicIcon,
   MonitorIcon,
   MoonIcon,
   PaletteIcon,
@@ -23,12 +30,13 @@ import {
   SunIcon,
   XIcon,
 } from 'lucide-react'
-import { useLocation, useRoute } from 'wouter'
+import { Redirect, useLocation, useRoute } from 'wouter'
 
 import { api } from '@/api/client'
-import type { InboxSettings, InboxUsage, InboxUsageSpan, InboxUsageTotals } from '@/api/types'
-import { FeaturesEditor } from '@/components/FeaturesEditor'
+import type { Feature, FeatureId, InboxSettings, InboxUsage, InboxUsageSpan, InboxUsageTotals } from '@/api/types'
+import { FeaturePage, FeatureStateDot } from '@/components/FeaturePage'
 import { LanesEditor } from '@/components/LanesEditor'
+import { BetaBadge } from '@/components/ModuleNav'
 import { ModelsEditor } from '@/components/ModelsEditor'
 import { ReposEditor } from '@/components/ReposEditor'
 import { ArchitecturesEditor } from '@/components/ArchitecturesEditor'
@@ -41,6 +49,7 @@ import { Kbd } from '@/components/ui/kbd'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { FeaturesProvider, useFeatures, useFeaturesStore } from '@/hooks/useFeatures'
 import { useInbox } from '@/hooks/useInbox'
 import { useIsDesktop } from '@/hooks/useMediaQuery'
 import { useNow } from '@/hooks/useNow'
@@ -53,51 +62,95 @@ import { WEEKDAYS } from '@/lib/inbox'
 import { SEND_DELAYS, SEND_DELAY_LABELS } from '@/lib/outbox'
 import { PALETTES, parsePalette } from '@/lib/palettes'
 import { TEXT_SIZES, TEXT_SIZE_LABELS } from '@/lib/prefs'
+import { settingsRoute, type SectionId } from '@/lib/settingsNav'
 import { shortcutHint, showShortcuts } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 
 const segItem =
   'h-9 flex-1 gap-1.5 rounded-md px-3 text-[0.8125rem] text-muted-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-sm dark:data-[state=on]:bg-accent'
 
-type SectionId = 'general' | 'features' | 'models' | 'start-dirs' | 'repos' | 'architectures' | 'stacks' | 'lanes' | 'inbox' | 'slack' | 'load' | 'usage' | 'status'
-
-/** Settings' sub-pages, in nav order: `#/settings/<id>`. */
+/** Settings' own sub-pages (not an optional feature), in nav order: `#/settings/<id>`. */
 const SECTIONS: { id: SectionId; label: string; hint: string; icon: ReactNode }[] = [
   { id: 'general', label: 'General', hint: 'Text size, theme, chat — this browser', icon: <PaletteIcon /> },
-  { id: 'features', label: 'Features', hint: 'Optional features: what each is for, on or off, what it needs', icon: <PuzzleIcon /> },
   { id: 'models', label: 'Models', hint: 'Default model and effort per harness', icon: <BotIcon /> },
   { id: 'start-dirs', label: 'Start directories', hint: 'Where new sessions can start', icon: <FolderOpenIcon /> },
   { id: 'repos', label: 'Git repos', hint: 'Repos fleet keeps in sync', icon: <GitBranchIcon /> },
   { id: 'architectures', label: 'Architectures', hint: 'Architecture maps: repos and build commands', icon: <BoxesIcon /> },
   { id: 'stacks', label: 'Session stacks', hint: 'The lead prompt and sibling reports', icon: <LayersIcon /> },
-  { id: 'lanes', label: 'Lanes', hint: 'The kinds of work every session is sorted into', icon: <Columns3Icon /> },
-  { id: 'inbox', label: 'Inbox', hint: 'Scan schedule, model, rules and usage', icon: <InboxIcon /> },
   { id: 'slack', label: 'Slack', hint: 'Sessions started from a mention', icon: <MessageSquareIcon /> },
   { id: 'load', label: 'Host load', hint: 'Busy hosts, what uses them, when new sessions wait', icon: <GaugeIcon /> },
   { id: 'usage', label: 'Usage limits', hint: 'Subscriptions at their limit, the fallback agent', icon: <HourglassIcon /> },
   { id: 'status', label: 'Status', hint: 'Hosts and diagnostics', icon: <ActivityIcon /> },
 ]
 
-/** The sections this server offers: Lanes only while the Lanes feature is active. */
-function useSections() {
-  const { lanes } = useSettings()
-  return lanes ? SECTIONS : SECTIONS.filter((s) => s.id !== 'lanes')
+/** The nav icon of each optional feature (one the UI does not know yet: a puzzle piece). */
+const FEATURE_ICONS: Partial<Record<FeatureId, ReactNode>> = {
+  inbox: <InboxIcon />,
+  operator: <AudioLinesIcon />,
+  code: <CodeIcon />,
+  dictation: <MicIcon />,
+  memos: <CircleDotIcon />,
+  brain: <BrainIcon />,
+  focus: <FocusIcon />,
+  beads: <ListTodoIcon />,
+  lanes: <Columns3Icon />,
+}
+
+/** One row of Settings' nav: a section, or an optional feature with its on/off mark. */
+interface NavEntry {
+  id: string
+  label: string
+  hint: string
+  icon: ReactNode
+  feature?: Feature
 }
 
 /**
- * `#/settings[/<section>]`: one sub-page per section (`SECTIONS`). General is the viewer's own
- * preferences (localStorage); Models, Start directories, Git repos and Inbox are stored in the
- * hosts' configs. `screen` = the mobile page: `#/settings` lists the sections, a section opens as
- * its own page (back / swipe back to the list). `pane` = the desktop main pane: the sections in a
- * side nav next to the open one (General by default; ✕ / Esc back to `#/`).
+ * Settings' nav: its own sections, then the Features group, one page per optional feature of the
+ * server the UI loaded from (registry order; what `GET /api/features` answered, else
+ * `/api/settings`' copy), each marked on or off.
+ */
+function useNav(): { sections: NavEntry[]; features: NavEntry[]; loaded: boolean } {
+  const store = useFeatures()
+  const settings = useSettings()
+  const list = store?.data?.features ?? settings.features
+  return {
+    sections: SECTIONS,
+    // The feature list is known (an older server may send none).
+    loaded: Boolean(store?.data || store?.error || settings.loaded),
+    features: list.map((f) => ({ id: f.id, label: f.label, hint: f.summary, icon: FEATURE_ICONS[f.id] ?? <PuzzleIcon />, feature: f })),
+  }
+}
+
+/**
+ * `#/settings[/<id>]`: one sub-page per section (`SECTIONS`) and per optional feature (its switch,
+ * then its configuration). General is the viewer's own preferences (localStorage); the rest are
+ * stored in the hosts' configs. `#/settings/features` (the old Features page) goes to the first
+ * feature. `screen` = the mobile page: `#/settings` lists the sections and the features, one opens
+ * as its own page (back / swipe back to the list). `pane` = the desktop main pane: the nav beside
+ * the open page (General by default; ✕ / Esc back to `#/`).
  */
 export function SettingsScreen({ layout = 'screen' }: { layout?: 'screen' | 'pane' }) {
+  const store = useFeaturesStore()
+  return (
+    <FeaturesProvider value={store}>
+      <SettingsBody layout={layout} />
+    </FeaturesProvider>
+  )
+}
+
+function SettingsBody({ layout }: { layout: 'screen' | 'pane' }) {
   const pane = layout === 'pane'
   const [, navigate] = useLocation()
   const [, params] = useRoute('/settings/:section')
-  const sections = useSections()
-  const active = sections.find((s) => s.id === params?.section) ?? null
-  const current = active ?? (pane ? sections[0] : null)
+  const nav = useNav()
+  const route = settingsRoute(
+    params?.section,
+    nav.features.map((f) => f.id),
+  )
+  const entries = [...nav.sections, ...nav.features]
+  const active = route && route.kind !== 'redirect' ? (entries.find((e) => e.id === route.id) ?? null) : null
+  const current = active ?? (pane ? nav.sections[0] : null)
 
   const back = () => {
     if (!pane && active) navigate('/settings')
@@ -107,9 +160,15 @@ export function SettingsScreen({ layout = 'screen' }: { layout?: 'screen' | 'pan
   const screenRef = useRef<HTMLDivElement>(null)
   useSwipeBack(screenRef, back, !pane)
 
-  const body = current ? (
+  if (route?.kind === 'redirect' && nav.loaded) return <Redirect to={route.to} replace />
+  // A feature page (or the old Features page) opened before the features are known: wait for them.
+  const waiting = !nav.loaded && !!params?.section && route?.kind !== 'section'
+
+  const body = waiting ? (
+    <p className="mx-auto w-full max-w-lg px-4 py-3 text-sm text-dimmer">Loading…</p>
+  ) : current ? (
     <div className="mx-auto w-full max-w-lg px-4 pt-2 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:max-w-2xl">
-      <SectionBody id={current.id} />
+      {current.feature ? <FeatureBody key={current.id} id={current.feature.id} /> : <SectionBody key={current.id} id={current.id as SectionId} />}
     </div>
   ) : (
     <SectionList />
@@ -129,20 +188,19 @@ export function SettingsScreen({ layout = 'screen' }: { layout?: 'screen' | 'pan
         </header>
         <div className="flex min-h-0 flex-1">
           <nav aria-label="Settings sections" className="w-52 shrink-0 overflow-y-auto border-r p-2">
-            {sections.map((s) => (
-              <a
-                key={s.id}
-                href={`#/settings/${s.id}`}
-                aria-current={s.id === current?.id ? 'page' : undefined}
-                className={cn(
-                  'flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground [&_svg]:size-4 [&_svg]:shrink-0',
-                  s.id === current?.id && 'bg-muted font-medium text-foreground',
-                )}
-              >
-                {s.icon}
-                <span className="truncate">{s.label}</span>
-              </a>
+            {nav.sections.map((s) => (
+              <PaneNavLink key={s.id} entry={s} current={s.id === current?.id} />
             ))}
+            {nav.features.length ? (
+              <div role="group" aria-labelledby="settings-nav-features" className="mt-3">
+                <h2 id="settings-nav-features" className="px-2.5 pt-1 pb-1 text-[0.6875rem] font-semibold tracking-wider text-dimmer uppercase">
+                  Features
+                </h2>
+                {nav.features.map((s) => (
+                  <PaneNavLink key={s.id} entry={s} current={s.id === current?.id} />
+                ))}
+              </div>
+            ) : null}
           </nav>
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">{body}</div>
         </div>
@@ -165,37 +223,90 @@ export function SettingsScreen({ layout = 'screen' }: { layout?: 'screen' | 'pan
   )
 }
 
-/** Mobile `#/settings`: one row per section. */
+/** A desktop nav row; a feature's carries its on/off mark (this visit's switch, else the server's). */
+function PaneNavLink({ entry: s, current }: { entry: NavEntry; current: boolean }) {
+  const store = useFeatures()
+  return (
+    <a
+      href={`#/settings/${s.id}`}
+      aria-current={current ? 'page' : undefined}
+      data-nav-feature={s.feature?.id}
+      className={cn(
+        'flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground [&_svg]:size-4 [&_svg]:shrink-0',
+        current && 'bg-muted font-medium text-foreground',
+      )}
+    >
+      {s.icon}
+      <span className="min-w-0 flex-1 truncate">{s.label}</span>
+      {s.feature ? <FeatureStateDot feature={s.feature} saved={store?.saved[s.feature.id]} /> : null}
+    </a>
+  )
+}
+
+/** Mobile `#/settings`: one row per section, then the Features group, one row per feature with its state. */
 function SectionList() {
-  const sections = useSections()
+  const nav = useNav()
+  const store = useFeatures()
+  const row = (s: NavEntry) => (
+    <a
+      key={s.id}
+      href={`#/settings/${s.id}`}
+      data-nav-feature={s.feature?.id}
+      className="flex min-h-14 items-center gap-3 py-2 [&>svg:first-child]:size-5 [&>svg:first-child]:text-dimmer"
+    >
+      {s.icon}
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2 text-sm">
+          {s.label}
+          {s.feature?.beta ? <BetaBadge /> : null}
+        </span>
+        <span className="block truncate text-xs text-dimmer">{s.hint}</span>
+      </span>
+      {s.feature ? <FeatureStateDot feature={s.feature} saved={store?.saved[s.feature.id]} /> : null}
+      <ChevronRightIcon className="size-4 shrink-0 text-dimmer" />
+    </a>
+  )
   return (
     <nav aria-label="Settings sections" className="mx-auto w-full max-w-lg px-4 pt-2 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
-      <div className="divide-y divide-border/60">
-        {sections.map((s) => (
-          <a key={s.id} href={`#/settings/${s.id}`} className="flex min-h-14 items-center gap-3 py-2 [&>svg:first-child]:size-5 [&>svg:first-child]:text-dimmer">
-            {s.icon}
-            <span className="min-w-0 flex-1">
-              <span className="block text-sm">{s.label}</span>
-              <span className="block truncate text-xs text-dimmer">{s.hint}</span>
-            </span>
-            <ChevronRightIcon className="size-4 shrink-0 text-dimmer" />
-          </a>
-        ))}
-      </div>
+      <div className="divide-y divide-border/60">{nav.sections.map(row)}</div>
+      {nav.features.length ? (
+        <div role="group" aria-labelledby="settings-list-features" className="pt-4">
+          <h2 id="settings-list-features" className="pt-1 pb-1 text-[0.6875rem] font-semibold tracking-wider text-dimmer uppercase">
+            Features
+          </h2>
+          <div className="divide-y divide-border/60">{nav.features.map(row)}</div>
+        </div>
+      ) : null}
     </nav>
   )
+}
+
+/** A feature's page: its switch on top, then what configures it beyond its config keys. */
+function FeatureBody({ id }: { id: FeatureId }) {
+  switch (id) {
+    case 'inbox':
+      return (
+        <FeaturePage id={id}>
+          <InboxSchedule />
+        </FeaturePage>
+      )
+    case 'lanes':
+      return (
+        <FeaturePage id={id}>
+          <Section title="Lanes">
+            <LanesEditor />
+          </Section>
+        </FeaturePage>
+      )
+    default:
+      return <FeaturePage id={id} />
+  }
 }
 
 function SectionBody({ id }: { id: SectionId }) {
   switch (id) {
     case 'general':
       return <GeneralSettings />
-    case 'features':
-      return (
-        <Section title="Features">
-          <FeaturesEditor />
-        </Section>
-      )
     case 'models':
       return (
         <Section title="Default model & effort">
@@ -226,14 +337,6 @@ function SectionBody({ id }: { id: SectionId }) {
           <StackSettingsEditor />
         </Section>
       )
-    case 'lanes':
-      return (
-        <Section title="Lanes">
-          <LanesEditor />
-        </Section>
-      )
-    case 'inbox':
-      return <InboxSchedule />
     case 'slack':
       return (
         <Section title="Sessions from Slack">
@@ -406,7 +509,7 @@ const BRIEF_EVERY = [15, 30, 45, 60, 120] as const
 const INBOX_MODELS = ['haiku', 'sonnet', 'opus'] as const
 const HOURS = Array.from({ length: 25 }, (_, h) => h)
 
-/** Settings → Inbox: what the Slack & email scan does and when, its model, and what the inbox spends (saved in the inbox host's config, live at once). */
+/** Settings → Inbox, under its switch: what the Slack & email scan does and when, its model, and what the inbox spends (saved in the inbox host's config, live at once). */
 function InboxSchedule() {
   const { data, reload } = useInbox()
   const [saving, setSaving] = useState(false)
@@ -414,7 +517,7 @@ function InboxSchedule() {
   const cur = data?.enabled ? data.settings : undefined
   if (!cur) {
     return (
-      <Section title="Inbox">
+      <Section title="Schedule">
         <p className="py-3 text-sm text-dimmer">{data ? 'The inbox is not set up on this fleet.' : 'Loading…'}</p>
       </Section>
     )

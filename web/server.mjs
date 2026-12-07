@@ -186,7 +186,7 @@ const stacks = createStacks({
 // Its Slack poller reads Slack as the user (FLEET_INBOX_SLACK_TOKEN, env or Keychain) — only when
 // the token is there at start; without it the connector scan reads Slack too.
 // It runs only with a token for at least one source (Slack, Productive, GitHub): without one,
-// Settings → Features says what it needs.
+// its page in Settings says what it needs.
 const inboxSlackToken = config.inbox.enabled ? await createKeySource({ name: SLACK_USER_TOKEN_NAME, run })() : null;
 const inboxSlackApi = inboxSlackToken ? createSlackApi({ getToken: async () => inboxSlackToken }) : null;
 const inboxTokenSources = config.inbox.enabled
@@ -710,7 +710,7 @@ const handleApi = createApi({
   inbox,
   inboxTokens: inboxTokenSources,
   reloadSpawnSettings,
-  // Settings → Features: VS Code in Fleet lacks its CLI on this host.
+  // Settings → VS Code in Fleet: it lacks its CLI on this host.
   codeCli: () => findCodeCli({ explicit: config.code.cli }),
   slack,
   veranda,

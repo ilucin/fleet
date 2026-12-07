@@ -1,5 +1,5 @@
 ---
-description: "The optional-features mechanism: the feature registry, the `web.features.<id>` switches, what each feature still lacks on a host, the features routes and Settings → Features in the web UI."
+description: "The optional-features mechanism: the feature registry, the `web.features.<id>` switches, what each feature still lacks on a host, the features routes and the feature pages of Settings in the web UI."
 key: feat
 import:
   - internal/fleet
@@ -12,7 +12,7 @@ exported_concepts:
 
 ***definitions***
 
-- :FeatureSetting: is one :Config: key that Settings → Features edits for one optional feature: `{ key, label, kind, placeholder?, hint? }`.
+- :FeatureSetting: is one :Config: key that a feature's page in Settings edits for one optional feature: `{ key, label, kind, placeholder?, hint? }`.
   - `key`: a dotted :Config: key such as `web.focus.host`.
   - `kind`: `host`, `text`, `path`, `command` or `number`.
 
@@ -20,7 +20,7 @@ exported_concepts:
   - `id`: its stable name; `label`: its name in the :WebUi:; `summary`: one sentence on what it is for.
   - `requires`: what it needs, as the :User: would set it up, as lines of text.
   - `beta`: `true` for an experimental one.
-  - `settings`: the :FeatureSetting: items Settings → Features edits for it (none for some).
+  - `settings`: the :FeatureSetting: items its page in Settings edits (none for some).
 
 - :FeatureSwitch: is the :Config: key `web.features.<id>` of one :Host:: `true` or `false` for one :OptionalFeature:, absent meaning on. The :WebServer: reads it when it starts.
 
@@ -149,35 +149,46 @@ exported_concepts:
 > spec: §feat.restart-applies
 - A :FeatureSwitch: or :FeatureSetting: written from the :HttpApi: changes only the :Config: file; the :WebServer: applies it when it next starts.
 
-> spec: §feat.ui-cards
-- Settings → Features in the :WebUi: shows one card per :OptionalFeature: of the server it loaded from, in registry order, under the line `Optional parts of Fleet on <host>. Each runs when it is switched on and has what it needs.`.
-  - A card shows the label, a `Beta` badge for a beta one, a state word, the summary and a switch.
+> spec: §feat.ui-nav
+- Settings' `Features` group (§shell.settings-sections) lists each :OptionalFeature: by its label with a mark of its state word (§feat.ui-page): a filled green dot for `On`, a filled amber dot for `Needs setup` or a switch flipped in this visit, a hollow dot for `Off`.
+  - The mark names the state word on hover and to a screen reader; on a phone the row also carries a `Beta` badge for a beta feature.
+  - A switch flipped on a feature's page updates its mark at once.
+
+> spec: §feat.ui-page
+- A feature's page in Settings starts with a card: the label, a `Beta` badge for a beta one, a state word, the summary, a switch and the line `On <host>; it runs when it is switched on and has what it needs.`.
   - The state word is `Off` when not `enabled`, `Needs setup` when not `ready`, else `On`.
   - A switch flipped in this visit shows `On after a restart` or `Off after a restart` while it differs from what the server runs.
   - Flipping a switch calls §feat.switch-route; a failure shows its message.
+  - A feature with neither :FeatureSetting: items nor an editor of its own shows only the card.
 
 > spec: §feat.ui-needs
-- A card lists what its :OptionalFeature: needs, as monospace lines.
+- The card lists what its :OptionalFeature: needs, as monospace lines.
   - Switched on and `enabled`: `Still needs:` with its `missing` lines, hidden when empty.
   - Otherwise: `Needs:` with its `requires` lines.
 
+> spec: §feat.ui-config
+- Below the card comes the feature's configuration: its :FeatureSetting: fields (§feat.ui-setup), then its own editor where its module has one: the Inbox's settings (§inbox.settings-screen) and the lanes editor (§group.lanes-settings).
+  - While the switch is off, as the :User: last left it in this visit or else as the server runs it, the configuration stays in place, dimmed and inert, under the line `<label> is off. Switch it on to change its settings.`.
+
 > spec: §feat.ui-setup
-- While a card's switch is on, the card shows a field per :FeatureSetting: with its label, key, hint and a Save button.
+- The page shows a field per :FeatureSetting: with its label, key, hint and a Save button.
   - A `host` field is a select of the :Config:'s hosts and `Not set`; the other kinds are text fields with the placeholder shown dimmed.
   - `command` and `path` fields use a monospace font; a `number` field brings up a numeric keypad.
   - Save is enabled while a trimmed field differs from its stored value; it sends only the changed keys, an emptied one as `null`, through §feat.settings-route.
   - After a save the fields show the answered values and `Saved`; a failure shows its message.
 
   ***acceptance tests***
-  - The :User: switches on `Focus mode`, picks `laptop` as Host, types `shortcuts run 'Focus On'` as Start command and presses Save: one request carries both keys, and the card shows `Saved`.
+  - The :User: opens Settings → Focus mode, switches it on, picks `laptop` as Host, types `shortcuts run 'Focus On'` as Start command and presses Save: one request carries both keys, and the page shows `Saved`.
+  - With `web.features.focus` `false`, Settings → Focus mode shows the switch off, the mark hollow and the fields dimmed and not editable.
 
 > spec: §feat.ui-restart
-- After a switch flip or a settings save in this visit, Settings → Features shows `Saved. The server reads features when it starts.`.
+- After a switch flip or a settings save in this visit, every feature page shows `Saved. The server reads features when it starts.` under its card.
   - When the server can restart itself, a `Restart now` button restarts it through the host-load module's restart route, waits until `GET /api/features` answers again, then reloads the page.
   - It waits at most a minute, then shows `the server did not come back within a minute — reload the page`.
   - Otherwise it shows `Restart it to apply.`.
 
 > spec: §feat.ui-active
-- The :WebUi: offers an :OptionalFeature:'s entry points only while its :FeaturesView: entry is `active`: the Inbox screen and shortcut, the Voice operator, VS Code links, Meetings, the dictation microphone and every lane surface (Group by Lane, the lane picker, lane drop targets, Settings → Lanes).
+- The :WebUi: offers an :OptionalFeature:'s entry points only while its :FeaturesView: entry is `active`: the Inbox screen and shortcut, the Voice operator, VS Code links, Meetings, the dictation microphone and every lane surface (Group by Lane, the lane picker, lane drop targets).
+  - Settings keeps every feature's page, active or not (§feat.ui-nav).
   - The dictation microphone also needs the server's transcription on.
   - A server that sends no `features` (an older one) leaves the Inbox, VS Code and lanes offered, and the others as that server's own flags say.

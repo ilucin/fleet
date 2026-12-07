@@ -224,7 +224,7 @@ export interface LinkFollowBody {
 export const api = {
   health: (o: Opts = {}) => request<Health>('/api/health', o),
   settings: (o: Opts = {}) => request<Settings>('/api/settings', o),
-  /** This server's optional features (Settings → Features). */
+  /** This server's optional features (Settings, Features group). */
   features: (o: Opts = {}) => request<FeaturesResponse>('/api/features', o),
   /** Flip one feature's switch in this server's config; it applies when the server restarts. */
   /** Write a feature's settings (`values`: config key → value, null clears); applies after a restart. */

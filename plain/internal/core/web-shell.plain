@@ -372,15 +372,17 @@ import:
   - Its place and size are kept in `fleet.scratchpad.rect`.
 
 > spec: §shell.settings-sections
-- Settings has these sections, in order: General, Features, Models, Start directories, Git repos, Architectures, Session stacks, Lanes, Inbox, Slack, Host load, Usage limits, Status.
-  - Their routes: `general`, `features`, `models`, `start-dirs`, `repos`, `architectures`, `stacks`, `lanes`, `inbox`, `slack`, `load`, `usage`, `status`.
-  - Lanes is listed only while the `lanes` optional feature is active on the server the :WebUi: loaded from.
+- Settings has these sections, in order: General, Models, Start directories, Git repos, Architectures, Session stacks, Slack, Host load, Usage limits, Status.
+  - Their routes: `general`, `models`, `start-dirs`, `repos`, `architectures`, `stacks`, `slack`, `load`, `usage`, `status`.
+  - Below them, a group headed `Features` has one page per optional feature of the server the :WebUi: loaded from, in the feature registry's order, routed by its `id` and listed whether it is on or off (§feat.ui-nav).
+  - The old routes still land: `features` opens the first feature's page, replacing the history entry; `inbox` and `lanes` are those features' ids.
   - Each section other than General and Status belongs to its module.
 
 > spec: §shell.settings-nav
-- On a phone, `#/settings` lists the sections with a hint each; a section opens as its own screen titled with its name.
+- On a phone, `#/settings` lists the sections with a hint each, then the `Features` group with each feature's summary as its hint; a section or a feature opens as its own screen titled with its name.
   - Back from a section goes to `#/settings`; from the list it goes back in history, or to `#/` when there is none.
-  - On a desktop, Settings opens in the pane with the sections beside it, General by default; ✕ or Esc goes to `#/`.
+  - On a desktop, Settings opens in the pane with the sections and the `Features` group beside it, General by default; ✕ or Esc goes to `#/`.
+  - A feature's route opened before the features have loaded shows `Loading…` until they have.
   - An unknown section shows the list on a phone and General on a desktop.
 
 > spec: §shell.settings-general

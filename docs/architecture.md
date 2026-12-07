@@ -202,7 +202,7 @@ table with spec counts is in [plain/README.md](../plain/README.md).
 | HTTP API rules: errors, health, settings, `/api/fleet` snapshot, static UI, `fleet web` | `core/web-api` |
 | Listen addresses, Host/Origin guard, token auth, file sandbox | `core/web-access` |
 | Embed view (`#/embed`, sessions labelled `embed`) | `core/embed` |
-| Optional-feature registry, Settings → Features | `features/features` |
+| Optional-feature registry, Settings' feature pages | `features/features` |
 | Voice operator, voice mode, `/api/speak` | `features/operator` |
 | Dictation, `/api/transcribe` | `features/dictation` |
 | Voice memos | `features/memos` |

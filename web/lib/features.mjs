@@ -1,14 +1,15 @@
 // Optional features: the parts of Fleet a host can do without, in one registry. Each has a switch
 // (config `web.features.<id>`: true / false; absent = on, the behaviour before the switch existed)
 // and requirements (keys, config, binaries). A feature is active when it is switched on and its
-// requirements are met; Settings → Features lists them all, says what each one is for and what
-// it still needs. The CLI owns the config: a switch is written with `fleet config set` and the web
-// server reads it when it starts (a restart applies it).
+// requirements are met; Settings lists them all in its Features group, a page each with the switch
+// on top, what the feature is for, what it still needs and its settings. The CLI owns the config:
+// a switch is written with `fleet config set` and the web server reads it when it starts (a
+// restart applies it).
 
 /**
  * The registry, in the order Settings lists it. `requires` is what the feature needs, as the user
  * would set it up (shown while it is missing); `beta`: still experimental; `settings`: the config
- * keys Settings → Features edits for it (kind: host | text | path | command | number).
+ * keys its Settings page edits (kind: host | text | path | command | number).
  * @typedef {{ key: string, label: string, kind: 'host' | 'text' | 'path' | 'command' | 'number', placeholder?: string, hint?: string }} FeatureSetting
  * @type {{ id: string, label: string, summary: string, requires: string[], beta?: boolean, settings?: FeatureSetting[] }[]}
  */
@@ -84,7 +85,7 @@ export const FEATURES = [
   {
     id: 'lanes',
     label: 'Lanes',
-    summary: 'Every session sorted into one of your lanes (My work, Reviewing…): Group by Lane on the Board and List, a lane picker in the session header, Settings → Lanes.',
+    summary: 'Every session sorted into one of your lanes (My work, Reviewing…): Group by Lane on the Board and List, a lane picker in the session header, and the lanes editor in Settings.',
     requires: ['smart grouping (web.grouping.enabled on the grouping host): its switch decides whether the grouping pass places lanes for the whole fleet'],
   },
 ];
@@ -138,7 +139,7 @@ export function settingValue(raw, key) {
 }
 
 /**
- * A Settings → Features save: `values` = { <key>: value | null } for one feature's settings → the
+ * A feature page's settings save: `values` = { <key>: value | null } for one feature's settings → the
  * writes `{ ok: [[key, value], …] }` or `{ error }`. Text is trimmed and '' clears a key (null);
  * a number must be a whole number. The full config check runs after (normalizeConfig).
  */

@@ -675,7 +675,7 @@ export interface SetupProblem {
   path?: string
 }
 
-/** One optional feature (Settings → Features): its switch, what it needs, whether it runs here. */
+/** One optional feature (its page in Settings' Features group): its switch, what it needs, whether it runs here. */
 export interface Feature {
   id: FeatureId
   label: string
@@ -695,7 +695,7 @@ export interface Feature {
   settings?: FeatureSetting[]
 }
 
-/** One config key a feature can be set up with from Settings → Features. */
+/** One config key a feature can be set up with from its Settings page. */
 export interface FeatureSetting {
   /** Dotted config key, e.g. `web.focus.start`. */
   key: string

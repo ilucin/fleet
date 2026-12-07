@@ -188,7 +188,7 @@ exported_concepts:
   - Each recording not yet saved shows `Saving…`, `Recording interrupted — saving` or `Not saved yet` with its length; a failed one has `Retry now` and `Discard` (`Discard this recording?`).
   - Each :Memo: row shows its title, when, length and word count, and opens `#/memos/<id>`.
   - No memos: `No memos yet. Tap record when a conversation is worth keeping.`; below the list: `Saved as markdown in <dir>`.
-  - With memos off (§memos.availability) it shows why instead of the record button: switched off by `web.features.memos` (turn them on in Settings → Features), else no transcription key (`OPENAI_SPEECH_TO_TEXT_API_KEY`, or `ELEVENLABS_API_KEY` with `web.voice.provider: "elevenlabs"`).
+  - With memos off (§memos.availability) it shows why instead of the record button: switched off by `web.features.memos` (turn them on on its page in Settings), else no transcription key (`OPENAI_SPEECH_TO_TEXT_API_KEY`, or `ELEVENLABS_API_KEY` with `web.voice.provider: "elevenlabs"`).
 
 > spec: §memos.detail
 - `#/memos/<id>` shows the :Memo:'s title, editable up to 100 characters, its when, length and word count, and the transcript as markdown.

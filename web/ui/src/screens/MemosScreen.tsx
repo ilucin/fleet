@@ -94,7 +94,11 @@ function MemosHome() {
         <p className="rounded-xl border border-status-waiting/40 p-3 text-sm text-muted-foreground">
           {memosOffCause(settings.features) === 'switch' ? (
             <>
-              Voice memos are switched off on this server (<span className="font-mono">web.features.memos</span>). Turn them on in Settings → Features.
+              Voice memos are switched off on this server (<span className="font-mono">web.features.memos</span>). Turn them on in{' '}
+              <a href="#/settings/memos" className="text-primary hover:underline">
+                Settings → Voice memos
+              </a>
+              .
             </>
           ) : (
             <>

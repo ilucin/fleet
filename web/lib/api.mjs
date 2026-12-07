@@ -265,7 +265,7 @@ export const DEFAULT_QUICK_REPLIES = [
  *   reloadSpawnSettings () => re-read config.ghIdentities / config.usage when the file changed
  *               (lib/config.mjs createSpawnSettingsReloader); absent: the start-time values
  *   codeCli     () => the VS Code CLI this host would run (lib/code.mjs findCodeCli), or null;
- *               absent: not checked (Settings → Features does not report a missing CLI)
+ *               absent: not checked (its Settings page does not report a missing CLI)
  *   warmFleet   keep the merged /api/fleet warm in the background (lib/snapshot.mjs)
  *   loadMonitor lib/load.mjs#createLoadMonitor when `resources.enabled` (GET /api/load, `load` on this host)
  *   name, version, startedAt   for /api/health
@@ -1624,7 +1624,7 @@ export function createApi({
     }
   }
 
-  /** The config file as written (Settings → Features: what is set, checked before a write). */
+  /** The config file as written (the feature pages in Settings: what is set, checked before a write). */
   function rawConfig() {
     if (readConfigFile) return readConfigFile() ?? {};
     if (!config.configFile) return {};

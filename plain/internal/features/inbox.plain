@@ -306,7 +306,7 @@ requires:
 - The Inbox is listed with a `Beta` badge in the module menu and as `Inbox… (beta)` in the command palette, and opens with the shortcut mod+shift+I, while its :FeaturesView: entry is `active`.
 
 > spec: §inbox.settings-screen
-- Settings → Inbox edits the :InboxSettings: through §inbox.settings-route, each change saved at once; it shows `The inbox is not set up on this fleet.` when the Inbox does not run.
+- Settings → Inbox, below the `inbox` feature's switch and its `inbox.host` field (§feat.ui-page), edits the :InboxSettings: through §inbox.settings-route, each change saved at once; it shows `The inbox is not set up on this fleet.` when the Inbox does not run.
   - `Slack`, only with the :SlackPoller:: check every 2, 5, 10 or 30 minutes; the model (`haiku`, `sonnet`, `opus`); `Your rules`.
   - `Slack & email scan` (`Email scan` with the poller): the `comms` switch; every 15m, 30m, 1h, 2h or 4h; the hours between; the days, Monday first, at least one; the model; the rules.
   - The rules box shows the built-in rules until the :User: saves their own; `Reset to default` stores `null`.
