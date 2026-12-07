@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef } from 'react'
-import { AudioLinesIcon, ChevronRightIcon, ChevronsUpIcon, ClipboardIcon, ClockIcon, HandIcon, Loader2Icon, MessageSquareDashedIcon, SquareSlashIcon, TerminalIcon } from 'lucide-react'
+import { AlarmClockIcon, AudioLinesIcon, ChevronRightIcon, ChevronsUpIcon, ClipboardIcon, ClockIcon, HandIcon, Loader2Icon, MessageSquareDashedIcon, SquareSlashIcon, TerminalIcon } from 'lucide-react'
 
 import type { Message, SessionDone } from '@/api/types'
 import { DoneCard } from '@/components/session/DoneCard'
@@ -85,6 +85,29 @@ function UserText({ text }: { text: string }) {
   )
 }
 
+/** A scheduled task's prompt (CronCreate, /loop): one collapsed line, the prompt on demand. */
+function ScheduledRow({ m, text, caption }: { m: Message; text: string; caption: string }) {
+  const queued = m.queued === true
+  const first = text.split('\n', 1)[0]
+  return (
+    <details className="group w-full rounded-lg border border-dashed border-border/80 bg-muted/40 text-[0.8125rem]" data-queued={queued || undefined}>
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 px-2.5 py-1.5 text-[0.75rem] text-muted-foreground select-none [&::-webkit-details-marker]:hidden">
+        <ChevronRightIcon className="size-3 shrink-0 transition-transform group-open:rotate-90" />
+        <AlarmClockIcon className="size-3.5 shrink-0 text-status-waiting/90" />
+        <span className="shrink-0 font-medium text-foreground/80">Scheduled task</span>
+        {m.schedule ? <span className="min-w-0 truncate">· {m.schedule}</span> : null}
+        <span className="hidden min-w-0 flex-1 truncate text-dimmer sm:inline">· {first}</span>
+        <span className="ml-auto shrink-0 pl-2 text-[0.625rem] text-dimmer tabular-nums" title={queued ? 'Claude runs it when it finishes the current step' : undefined}>
+          {queued ? 'Queued' : caption}
+        </span>
+      </summary>
+      <div className="max-h-80 overflow-y-auto border-t border-border/60 px-2.5 py-2 whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+        <Linkified text={text} />
+      </div>
+    </details>
+  )
+}
+
 /** A slash command, skill or `!` shell command, as a chip. */
 function CommandChip({ name, shell }: { name: string; shell: boolean }) {
   const Icon = shell ? TerminalIcon : SquareSlashIcon
@@ -131,6 +154,7 @@ const Bubble = memo(function Bubble({ m, caption, actions }: { m: Message; capti
       </div>
     )
   }
+  if (kind === 'scheduled') return <ScheduledRow m={m} text={text} caption={caption} />
   if (kind === 'system') {
     return <div className="max-w-[92%] self-center text-center text-[0.6875rem] text-dimmer [overflow-wrap:anywhere]">{text}</div>
   }

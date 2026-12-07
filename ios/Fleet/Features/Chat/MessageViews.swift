@@ -37,6 +37,8 @@ struct MessageView: View {
                     .background(Theme.muted, in: Capsule())
                     .frame(maxWidth: .infinity)
             }
+        case "scheduled":
+            ScheduledRow(message: message, caption: caption)
         case "system":
             Text(message.text)
                 .font(.caption2)
@@ -74,6 +76,36 @@ struct MessageView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+}
+
+/// A scheduled task's prompt (CronCreate, /loop): one collapsed line, the prompt on demand.
+private struct ScheduledRow: View {
+    var message: Message
+    var caption: String
+    @State private var open = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $open) {
+            Text(message.text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 4)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "alarm").foregroundStyle(Theme.waiting.opacity(0.9))
+                Text("Scheduled task").fontWeight(.medium)
+                if let s = message.schedule { Text("· \(s)").foregroundStyle(.secondary).lineLimit(1) }
+                Spacer(minLength: 4)
+                Text(message.queued == true ? "Queued" : caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            .font(.caption)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Theme.muted.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
     }
 }
 
@@ -576,7 +608,7 @@ enum ChatFormat {
     static func sameGroup(_ a: Message, _ b: Message?) -> Bool {
         guard let b else { return false }
         let ka = a.kind ?? a.role ?? "assistant", kb = b.kind ?? b.role ?? "assistant"
-        guard ka == kb, ka != "command", ka != "system", let ta = a.ts, let tb = b.ts, ta > 0, tb > 0 else { return false }
+        guard ka == kb, ka != "command", ka != "system", ka != "scheduled", let ta = a.ts, let tb = b.ts, ta > 0, tb > 0 else { return false }
         return abs(tb - ta) <= 120_000
     }
 

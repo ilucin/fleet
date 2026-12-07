@@ -39,7 +39,7 @@ export function sameGroup(a: Message | undefined, b: Message | undefined): boole
   if (!a || !b) return false
   const ka = msgKind(a)
   if (ka !== msgKind(b)) return false
-  if (ka === 'command' || ka === 'system') return false
+  if (ka === 'command' || ka === 'system' || ka === 'scheduled') return false
   const ta = Number(a.ts)
   const tb = Number(b.ts)
   if (!Number.isFinite(ta) || !Number.isFinite(tb) || ta <= 0 || tb <= 0) return false

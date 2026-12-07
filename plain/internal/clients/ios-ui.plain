@@ -177,12 +177,13 @@ exported_concepts:
   - `command` with arguments: a user bubble headed by a chip with the command name (`shell` for `!`, whose arguments show as code).
   - `command` without arguments: a centred chip with its text, else its name.
   - `system`: small centred text.
+  - `scheduled`: a collapsed dashed row `Scheduled task · <schedule>` with its time, or `Queued` while it waits; opening it shows the prompt.
   - `question`: a question card (§iosui.question-card).
 
 > spec: §iosui.message-captions
 - A message's caption is its time: `%H:%M` today, weekday and time within the last 6 days, else day, month and time.
   - A burst of messages of one kind within 2 minutes of each other shows one caption, under its last message.
-  - Commands and system messages never share a caption.
+  - Commands, system and scheduled messages never share a caption.
 
 > spec: §iosui.user-text
 - A user prompt shows its text with bare URLs and existing files linked (§iosui.file-links), and nothing else interpreted.

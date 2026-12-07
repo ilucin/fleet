@@ -862,7 +862,7 @@ export interface PeekResponse {
 }
 
 export type MessageRole = 'user' | 'assistant' | 'system'
-export type MessageKind = 'user' | 'assistant' | 'command' | 'system' | 'question'
+export type MessageKind = 'user' | 'assistant' | 'command' | 'system' | 'question' | 'scheduled'
 
 /** One question of Claude's AskUserQuestion prompt. */
 export interface Question {
@@ -900,7 +900,9 @@ export interface Message {
   answers?: (string | null)[]
   /** kind 'question': dismissed (Esc, "Chat about this", interrupted). */
   declined?: boolean
-  /** kind 'user': typed while Claude works, still in its queue (always last). */
+  /** kind 'scheduled': when the task runs, in words (`every hour at :13`, `loop wake-up`). */
+  schedule?: string
+  /** kind 'user' / 'scheduled': typed (or fired) while Claude works, still in its queue (always last). */
   queued?: boolean
 }
 

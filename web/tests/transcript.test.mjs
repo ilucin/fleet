@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyUserText, createTranscriptReader, encodeCwd, transcriptPath, parseCodexTranscript, parsePiTranscript, parseTranscript } from '../lib/transcript.mjs';
+import { classifyUserText, createTranscriptReader, describeCron, encodeCwd, transcriptPath, parseCodexTranscript, parsePiTranscript, parseTranscript } from '../lib/transcript.mjs';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -221,6 +221,47 @@ test('parseTranscript drops a queued prompt once it arrives, though the FIFO deq
       ['assistant', 'Noted.', false],
     ],
   );
+});
+
+test('parseTranscript shows a scheduled task as one scheduled message, never a stuck queued prompt', () => {
+  const q = (operation, content) => line({ type: 'queue-operation', operation, timestamp: '2026-01-01T00:00:00Z', ...(content == null ? {} : { content }) });
+  const tick = 'Monitor tick: check the runs';
+  const fire = (id) => line({ type: 'system', subtype: 'scheduled_task_fire', uuid: id, cron: '13 * * * *', prompt: tick, timestamp: '2026-01-01T00:00:00Z' });
+  const wake = (id, source = 'schedule_wakeup') =>
+    line({ type: 'user', isMeta: true, wakeupSource: source, scheduledFireId: id, turnOrigin: 'scheduled', timestamp: '2026-01-01T00:00:01Z', message: { role: 'user', content: tick } });
+  const jsonl = [
+    user('Start'),
+    asst([{ type: 'tool_use', id: 'c1', name: 'CronCreate', input: { cron: '13 * * * *', prompt: tick } }], { stop: 'tool_use' }),
+    // A task notification and the tick enqueue together; the dequeue takes the notification.
+    q('enqueue', '<task-notification><summary>bg done</summary></task-notification>'),
+    q('enqueue', tick),
+    q('dequeue'),
+    fire('f1'),
+    wake('f1'),
+    q('remove', '<task-notification><summary>bg done</summary></task-notification>'),
+    asst([{ type: 'text', text: 'All quiet.' }]),
+    q('enqueue', tick),
+  ].join('\n');
+  const out = parseTranscript(jsonl);
+  assert.deepEqual(
+    out.map((m) => [m.kind, m.schedule ?? null, m.queued ?? false]),
+    [
+      ['user', null, false],
+      ['scheduled', 'every hour at :13', false],
+      ['assistant', null, false],
+      ['scheduled', 'every hour at :13', true],
+    ],
+  );
+  assert.equal(out[1].text, tick);
+  assert.equal(parseTranscript([user('Go'), wake('x', 'loop_wakeup')].join('\n'))[1].schedule, 'loop wake-up');
+});
+
+test('describeCron words the common cron shapes and keeps the rest as cron', () => {
+  assert.equal(describeCron('13 * * * *'), 'every hour at :13');
+  assert.equal(describeCron('13 1-23/2 * * *'), 'every 2 hours at :13');
+  assert.equal(describeCron('37 5,17 * * *'), 'daily at 05:37, 17:37');
+  assert.equal(describeCron('*/5 * * * *'), 'every 5 minutes');
+  assert.equal(describeCron('0 9 * * 1-5'), 'cron 0 9 * * 1-5');
 });
 
 test('the reader grows the tail when huge tool results leave too few messages for the limit', async () => {

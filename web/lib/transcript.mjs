@@ -117,6 +117,26 @@ export function classifyUserText(raw) {
 }
 
 /**
+ * A cron expression as words, for the common shapes (`13 * * * *` → `every hour at :13`); any
+ * other expression comes back as `cron <expr>`. Times are the host's local time, like cron's.
+ */
+export function describeCron(expr) {
+  const f = String(expr ?? '').trim().split(/\s+/);
+  if (f.length !== 5) return expr ? `cron ${expr}` : null;
+  const [m, h, dom, mon, dow] = f;
+  const num = (v) => /^\d+$/.test(v);
+  const pad = (v) => v.padStart(2, '0');
+  if (dom === '*' && mon === '*' && dow === '*') {
+    if (num(m) && h === '*') return `every hour at :${pad(m)}`;
+    const step = h.match(/^(?:\*|\d+-\d+)\/(\d+)$/);
+    if (num(m) && step) return `every ${step[1]} hours at :${pad(m)}`;
+    if (num(m) && /^\d+(,\d+)*$/.test(h)) return `daily at ${h.split(',').map((x) => `${pad(x)}:${pad(m)}`).join(', ')}`;
+    if (/^\*\/\d+$/.test(m) && h === '*') return `every ${m.slice(2)} minutes`;
+  }
+  return `cron ${f.join(' ')}`;
+}
+
+/**
  * Parse transcript JSONL text into ordered chat messages.
  *   { role: 'user'|'assistant'|'system', kind, text, ts, final? }
  * Assistant text blocks that end a turn (`stop_reason` != 'tool_use') are `final: true`;
@@ -130,12 +150,19 @@ export function classifyUserText(raw) {
  * come last, `queued: true`. Claude logs no dequeue for some task notifications it consumes, so the
  * FIFO dequeue can drift onto a stale one: a prompt that shows up as a user entry or attachment
  * also takes itself out of the queue by its text.
+ *
+ * A scheduled task (CronCreate, a /loop wake-up) fires through the same queue: a
+ * `scheduled_task_fire` system entry with its cron, then a meta user entry with `wakeupSource`.
+ * It is `{ role: 'system', kind: 'scheduled', text: <prompt>, schedule }` (`schedule`: the cron in
+ * words, or `loop wake-up`); one still waiting in the queue is that, `queued: true`, not a prompt.
  */
 export function parseTranscript(text) {
   const out = [];
   let lastAssistantId = null;
   const asked = new Map(); // tool_use id -> its question message, until answered
   const queue = []; // { content, ts }, oldest first — task notifications too, for the FIFO dequeue
+  const fires = new Map(); // scheduled_task_fire uuid → its cron
+  const scheduled = new Map(); // a scheduled task's prompt → its schedule, to tell it apart in the queue
   const arrived = (raw) => {
     const t = raw.trim();
     const i = queue.findIndex((q) => textOfContent(q.content).trim() === t);
@@ -174,8 +201,25 @@ export function parseTranscript(text) {
       continue;
     }
 
+    if (entry.type === 'system' && entry.subtype === 'scheduled_task_fire') {
+      if (entry.uuid) fires.set(entry.uuid, entry.cron ?? null);
+      continue;
+    }
+
     const msg = entry.message;
     if (!msg || typeof msg !== 'object') continue;
+
+    if (entry.type === 'user' && (entry.wakeupSource || entry.turnOrigin === 'scheduled')) {
+      const prompt = textOfContent(msg.content).replace(SYSTEM_REMINDER_RE, '').trim();
+      if (!prompt) continue;
+      const loop = entry.wakeupSource === 'loop_wakeup';
+      const schedule = loop ? 'loop wake-up' : (describeCron(fires.get(entry.scheduledFireId)) ?? 'scheduled');
+      arrived(textOfContent(msg.content));
+      scheduled.set(prompt, schedule);
+      out.push({ role: 'system', kind: 'scheduled', text: prompt, schedule, ts });
+      lastAssistantId = null;
+      continue;
+    }
 
     if (entry.type === 'user') {
       // A compaction writes its summary as a user entry, and a manual `/compact` also as plain text
@@ -217,6 +261,9 @@ export function parseTranscript(text) {
         lastAssistantId = msg.id ?? null;
       }
       for (const b of Array.isArray(msg.content) ? msg.content : []) {
+        // A scheduled task's prompt is known from its CronCreate, before it first fires.
+        if (b?.type === 'tool_use' && b.name === 'CronCreate' && typeof b.input?.prompt === 'string' && b.input.prompt.trim())
+          scheduled.set(b.input.prompt.trim(), describeCron(b.input.cron) ?? 'scheduled');
         if (b?.type !== 'tool_use' || b.name !== QUESTION_TOOL || !b.id) continue;
         const questions = normalizeQuestions(b.input);
         if (!questions) continue;
@@ -230,6 +277,11 @@ export function parseTranscript(text) {
   for (const q of queue) {
     const raw = textOfContent(q.content);
     if (raw.startsWith('<agent-message')) continue; // a subagent's hand-back, not something typed
+    const schedule = scheduled.get(raw.trim());
+    if (schedule) {
+      out.push({ role: 'system', kind: 'scheduled', text: raw.trim(), schedule, ts: q.ts, queued: true });
+      continue;
+    }
     const classified = classifyUserText(raw);
     if (classified?.kind === 'user' && classified.text.trim()) out.push({ role: 'user', kind: 'user', text: classified.text, ts: q.ts, queued: true });
   }

@@ -9,10 +9,11 @@ requires:
 
 ***definitions***
 
-- :ChatMessage: is one entry of a :Session:'s chat, read from its :Transcript:: `{ role, kind, text, ts, final?, queued? }`.
-  - `role`: `user`, `assistant` or `system`; `kind`: `user`, `assistant`, `command`, `system` or `question`.
+- :ChatMessage: is one entry of a :Session:'s chat, read from its :Transcript:: `{ role, kind, text, ts, final?, queued?, schedule? }`.
+  - `role`: `user`, `assistant` or `system`; `kind`: `user`, `assistant`, `command`, `system`, `question` or `scheduled`.
   - `ts`: epoch ms or `null`; `final`: `false` for assistant narration between tool calls.
   - A `command` also has `name` and, with arguments, `args`.
+  - A `scheduled` message (role `system`) is a scheduled task's prompt; `schedule` says when it runs, in words.
 
 - :QuestionPrompt: is a Claude `AskUserQuestion` call shown as a :ChatMessage: of kind `question`.
   - `id`: the tool-use id, or `screen:<12 hex>` for one read off the terminal.
@@ -69,6 +70,15 @@ requires:
   - A `queued_command` attachment in prompt mode from a human is a `user` message at its place.
   - Prompts still waiting in Claude's own queue (`queue-operation` enqueue without dequeue or remove) come last with `queued: true`; a subagent's `<agent-message` is not one.
   - A prompt that arrives as a user entry or a `queued_command` attachment leaves the queue by its text, even when a dequeue took another item (Claude logs no dequeue for some task notifications).
+
+> spec: §chat.claude-scheduled
+- A scheduled task that fires (a CronCreate job or a `/loop` wake-up) is one `scheduled` message at its place, never a `user` prompt.
+  - It is the meta `user` entry with a `wakeupSource`; its text is the prompt, which leaves the queue by its text like any other (§chat.claude-queued).
+  - `schedule`: `loop wake-up` for a `loop_wakeup`; else the cron of its `scheduled_task_fire` entry in words: `every hour at :MM`, `every <n> hours at :MM`, `daily at HH:MM[, HH:MM…]`, `every <n> minutes`, otherwise `cron <expr>`.
+  - A queue item whose text is a scheduled task's prompt (seen fired, or in a `CronCreate` call) is a `scheduled` message with `queued: true`.
+
+  ***acceptance tests***
+  - A tick enqueued with a task notification, the dequeue taking the notification, then the tick's fire: one `scheduled` message `every hour at :13`, nothing queued.
 
 > spec: §chat.codex-pi-parse
 - A `codex` rollout and a `pi` session file become :ChatMessage: items too.

@@ -179,6 +179,8 @@ struct Message: Decodable, Hashable {
     var answers: [String?]?
     var declined: Bool?
     var queued: Bool?
+    /// kind "scheduled": when the task runs, in words.
+    var schedule: String?
 
     struct Question: Decodable, Hashable {
         var question: String

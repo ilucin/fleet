@@ -87,6 +87,7 @@ import:
   - A user prompt is a right-hand bubble; a final assistant reply a left-hand bubble with a speaker button (§op.speak-button); a progress note a muted line with a rule.
   - A command with arguments is a user bubble headed by a chip with its name, `shell` for `!`; a command without arguments is a centred chip.
   - A `system` message is small centred text.
+  - A `scheduled` message is one collapsed dashed line `Scheduled task · <schedule> · <its first line>` with its time, or `Queued` while it waits; opening it shows the prompt.
   - A `queued: true` user prompt is a dashed bubble with `Queued · Claude reads it when it finishes the current step`.
   - A pasted block of a prompt is a collapsible quote `Pasted · <n> line(s)`, open when it has 6 lines or fewer.
 
