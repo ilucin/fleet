@@ -1,0 +1,54 @@
+---
+description: "Meetings in the iOS app: a meeting recorded on the phone in segments, started from a session's details or as a new meeting with a new session, its bar in the session's chat with the Ask turn, and the meeting prompts collapsed in the chat."
+key: iosmeet
+import:
+  - internal/fleet
+requires:
+  - internal/clients/ios
+  - internal/clients/ios-ui
+---
+
+***definitions***
+
+- :IosMeeting: is the one meeting recording of the :IosApp: at a time: AAC segments in the format of a voice take (§iosin.take), each uploaded to the server's memo recording routes, linked to one :Session:. It goes on while another screen is shown and while the app is in the background.
+
+- :IosMeetingBar: is the bar above the composer of the :IosChat: of the :IosMeeting:'s :Session:.
+
+***functional specs***
+
+> spec: §iosmeet.segments
+- The :IosMeeting: records segments as the web recorder does: a segment ends at the first pause (input level below 0.05 for 300 ms) after 25 seconds, at 35 seconds at the latest, and the next starts at once.
+  - Each ended segment is uploaded with `PUT /api/memos/recordings/<rec>/segments/<n>?at=<start ms>` as `audio/mp4`, one at a time in order; a take shorter than 0.4 s is dropped.
+  - A failed upload is tried again for about five minutes; the bar shows `upload failed: <error>` meanwhile.
+  - The recording id has the form `yyyymmdd-hhmmss-xxxx`.
+  - The screen does not lock while it records; an audio interruption (a call) stops it as `End` does.
+
+> spec: §iosmeet.start
+- The :IosDetails: `Meeting` button starts the :IosMeeting: and links it to the :Session: with `PUT …/session` `{ host, id }`.
+  - It shows when :IosSettings: `memos.enabled` is `true`, the :Session: has a session id that does not start with `pid-`, and no linked :IosMeeting: records.
+  - While a recording no :Session: took yet runs, it links that one.
+  - Success closes the details and shows `Meeting started` with `Recording — say a question, then tap Ask.`; a failure shows `Could not start the meeting` with the error, and a recording it started is dropped.
+
+> spec: §iosmeet.new
+- The session list's `New meeting` toolbar button, shown when :IosSettings: `memos.enabled` is `true` and nothing records, opens the New session sheet titled `New meeting`, without the prompt field and with `Start meeting` as its button.
+  - `Start meeting` starts recording, then spawns a :Session: named `meeting-HHMM` with the chosen host, directory, agent and model and no prompt.
+  - It watches as §iosin.spawn-watch says and then links the recording, trying again every 2 seconds for 30 seconds while the answer is `no session id`; it then opens the :Session:.
+  - When the :Session: does not show up or the link fails, the recording goes on and the error says to link it from a :Session:'s `Meeting` button.
+
+> spec: §iosmeet.list-row
+- While the :IosMeeting: records, the session list starts with its row: `Meeting · <display title>` (or `Recording — no session yet`), the elapsed time and `End`; a tap opens the :Session:.
+
+> spec: §iosmeet.bar
+- The :IosMeetingBar: shows `Meeting` (or `Meeting paused`), the elapsed time, a switch for reading answers aloud kept on the device as `fleet.meeting.speak` (on at first), `Ask` and `End`.
+  - `End` stops recording, uploads the last segment, then posts `…/finish` `{ segments, startedAt, durationMs }`; the server ends the meeting (§meet.end).
+
+> spec: §iosmeet.ask
+- `Ask` pauses the :IosMeeting: (the current segment ends and is uploaded, nothing is recorded) and records the question as a voice take.
+  - `Send` transcribes it and posts `…/ask` `{ segment, text }` with the last segment's number; `Type` drops the take for a text field.
+  - Nothing heard, or a failed transcription, leaves the text field with the error.
+  - It then waits until the :Session:'s chat has one more ask prompt of the recording, the :Session: is idle and a final reply follows that prompt.
+  - With the switch on the answer is read aloud as §iosin.read-aloud reads a reply; then, or at once with it off, the :IosMeeting: records again.
+  - `Back to meeting` ends the Ask at any step: the take and the reading stop and recording goes on.
+
+> spec: §iosmeet.chat
+- A user message or queued prompt of the :IosChat: that starts with `[Fleet meeting <rec> · start|transcript|ask|end]` shows as one line instead of a bubble: `Meeting started · <rec>`, `Transcript <from>–<to>`, `Ask · <question>` (or `Ask`), `Meeting ended`.

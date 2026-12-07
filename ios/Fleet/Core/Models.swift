@@ -201,6 +201,7 @@ struct SettingsResponse: Decodable {
     var speak: Flag?
     var models: [ModelOption]?
     var stacks: Flag?
+    var memos: Flag?
     struct Uploads: Decodable { var maxMB: Double? }
     struct Flag: Decodable { var enabled: Bool? }
 }

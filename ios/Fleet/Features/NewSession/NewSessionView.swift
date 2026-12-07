@@ -10,6 +10,9 @@ struct SpawnPrefill: Identifiable {
     var dir: String?
     var prompt: String
     var sibling: SiblingTarget?
+    /// New meeting: recording starts at once and the new session is linked to it (no first
+    /// prompt: the meeting brief is its first).
+    var meeting = false
 }
 
 /// Where a sibling goes: the stack's home host, from this session (creating the stack) or into the stack.
@@ -32,6 +35,7 @@ struct NewSessionView: View {
     var prefill: SpawnPrefill?
     @Environment(AppModel.self) private var app
     @Environment(VoiceRecorder.self) private var recorder
+    @Environment(MeetingRecorder.self) private var meetingRecorder
     @Environment(\.dismiss) private var dismiss
 
     @State private var fromMode: String = UserDefaults.standard.string(forKey: "fleet.spawnFromMode") == "sibling" ? "sibling" : "handoff"
@@ -58,6 +62,7 @@ struct NewSessionView: View {
 
     private var hosts: [FleetHost] { app.spawnTargets }
     private var offersSibling: Bool { prefill?.sibling != nil }
+    private var isMeeting: Bool { prefill?.meeting == true }
     private var sibling: SiblingTarget? { offersSibling && fromMode == "sibling" ? prefill?.sibling : nil }
     private var siblingSameHost: Bool { sibling.map { host == $0.cwdHost } ?? false }
     private var hostInfo: FleetHost? { hosts.first { $0.name == host } }
@@ -127,7 +132,7 @@ struct NewSessionView: View {
     }
 
     private var title: String {
-        offersSibling ? "New session from here" : prefill != nil ? "Continue in new session" : "New session"
+        isMeeting ? "New meeting" : offersSibling ? "New session from here" : prefill != nil ? "Continue in new session" : "New session"
     }
 
     // MARK: View
@@ -145,7 +150,12 @@ struct NewSessionView: View {
                         if sibling == nil || !siblingSameHost { dirField }
                         harnessField
                         modelField
-                        promptField
+                        if isMeeting {
+                            Text("Recording starts right away. The new session listens to the transcript and answers when you tap Ask.")
+                                .font(.caption).foregroundStyle(Theme.mutedForeground)
+                        } else {
+                            promptField
+                        }
                         if let error { ErrorBox(text: error) }
                         submitButton
                     }
@@ -428,7 +438,7 @@ struct NewSessionView: View {
             HStack(spacing: 8) {
                 if busy { ProgressView().tint(Theme.primaryForeground) }
                 else { Image(systemName: sibling != nil ? "arrow.triangle.branch" : "play.fill") }
-                Text(busy ? (sibling?.creates == true ? "Creating stack…" : "Starting…") : sibling != nil ? "Spawn sibling" : "Start on \(host)")
+                Text(busy ? (sibling?.creates == true ? "Creating stack…" : "Starting…") : sibling != nil ? "Spawn sibling" : isMeeting ? "Start meeting" : "Start on \(host)")
             }
             .font(.body.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: 46)
@@ -493,6 +503,7 @@ struct NewSessionView: View {
         guard let dir else { error = "This host advertises no directories."; return }
         busy = true
         error = nil
+        if isMeeting { return await startMeeting(client, dir: dir.path) }
         let sent = Self.withContinueTask(prompt)
         var body: [String: Any] = ["dir": dir.path]
         if !sent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["prompt"] = sent }
@@ -540,6 +551,38 @@ struct NewSessionView: View {
         } catch {
             self.error = error.localizedDescription
             busy = false
+        }
+    }
+
+    /// New meeting: record at once, spawn the session, link the recording once it registers.
+    private func startMeeting(_ client: FleetClient, dir: String) async {
+        do { try await meetingRecorder.start() } catch {
+            self.error = error.localizedDescription
+            busy = false
+            return
+        }
+        var body: [String: Any] = ["dir": dir, "name": Meetings.sessionName()]
+        if !model.isEmpty { body["model"] = model }
+        if harness != "claude" { body["harness"] = harness }
+        let r: SpawnResponse
+        do { r = try await client.spawn(host: host, body: body) } catch {
+            meetingRecorder.discard()
+            self.error = error.localizedDescription
+            busy = false
+            return
+        }
+        dismiss()
+        app.show("Starting \(r.name) on \(host)…", "Recording — the meeting is linked once the session registers", loading: true, sticky: true)
+        guard let s = await app.watchForSpawned(host: host, name: r.name, tmux: r.tmuxSession) else {
+            app.show("\(r.name) did not show up", "Recording continues: link it from a session's Details → Meeting.", error: true)
+            return
+        }
+        do {
+            try await meetingRecorder.linkWhenReady(MeetingSession(host: s.host, id: s.session_id))
+            app.show("\(r.name) is in the meeting")
+            app.openRequest = s.id
+        } catch {
+            app.show("Could not link the meeting", "\(error.localizedDescription) — recording continues: link it from a session's Details → Meeting.", error: true)
         }
     }
 

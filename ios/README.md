@@ -5,7 +5,7 @@ the web UI's list, unread sessions marked with a heavier title and an accent dot
 the header), Paused and Closed sections under it (why each ended, Peek to read the conversation
 read-only, Resume), a session's chat (renderer + composer, attachments, AskUserQuestion answers),
 voice (record → `/api/transcribe` → send; voice mode reads replies aloud through `/api/speak`, in order,
-see below) and a
+see below), meetings (see below) and a
 details sheet (connections, brief; snooze, Pause and Close). Opening an unread chat marks it read on
 its host, as the web UI does. Everything else stays in the web UI.
 
@@ -51,6 +51,18 @@ while iOS lets the app run.
   stay awake, which App Review rejects. Neither is used.
 - The Simulator freezes on the first reading when the Mac never granted it microphone access
   (CoreAudio waits on the input device). This isn't an app bug: grant access, or test on a device.
+
+## Meetings
+
+The phone records a meeting like the web UI does (plain: `internal/clients/ios-meetings`,
+`internal/features/meetings`): `Meeting` in a session's details, or the `New meeting` button of the
+list (spawns a `meeting-HHMM` session). `Features/Meetings/MeetingRecorder.swift` records AAC segments
+of about 30 s cut at a pause and uploads each to `/api/memos/recordings/<rec>/segments/<n>`; the server
+transcribes them and pushes the transcript to the session. The chat shows the meeting bar: `Ask` pauses
+the recording, takes the question by voice (or typed), waits for the answer and reads it aloud (switch
+on the bar), then records again. One meeting at a time; it goes on in the background (audio mode).
+Unlike the web, segments are not kept on disk: a segment whose upload keeps failing for five minutes,
+or the app being killed, loses that audio.
 
 ## Requirements
 

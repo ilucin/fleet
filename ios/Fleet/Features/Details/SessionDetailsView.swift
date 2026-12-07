@@ -11,6 +11,7 @@ struct SessionDetailsView: View {
     /// "New session from here" (Hand off / Sibling).
     var onNewFromHere: (SpawnPrefill) -> Void = { _ in }
     @Environment(AppModel.self) private var app
+    @Environment(MeetingRecorder.self) private var meeting
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @AppStorage("chat.hideNotes") private var hideNotes = false
@@ -149,6 +150,9 @@ struct SessionDetailsView: View {
                     app.show("Copied", cmd)
                 }
             }
+            if let s = session, canMeet(s) {
+                OutlineButton("Meeting", systemImage: "person.2.wave.2") { Task { await startMeeting(s) } }
+            }
             OutlineButton(hideNotes ? "Show notes" : "Hide notes", systemImage: "text.alignleft") { hideNotes.toggle() }
         }
         .padding(.top, 2).padding(.bottom, 8)
@@ -168,6 +172,25 @@ struct SessionDetailsView: View {
         let prefill = SpawnPrefill(host: s.host, dir: s.cwd, prompt: cp.isEmpty ? "" : cp + "\n\n", sibling: sibling)
         dismiss()
         onNewFromHere(prefill)
+    }
+
+    /// `Meeting`: record here and link the recording to this session (web: Details → Start meeting).
+    /// One meeting at a time on this device (a recording no session took yet can be linked here);
+    /// the session needs its session id.
+    private func canMeet(_ s: Session) -> Bool {
+        app.settings?.memos?.enabled == true && (!meeting.isRecording || meeting.meeting == nil) && !s.session_id.isEmpty && !s.session_id.hasPrefix("pid-")
+    }
+
+    private func startMeeting(_ s: Session) async {
+        let wasRecording = meeting.isRecording
+        do {
+            try await meeting.startMeeting(MeetingSession(host: s.host, id: s.session_id))
+            dismiss()
+            app.show("Meeting started", "Recording — say a question, then tap Ask.")
+        } catch {
+            if !wasRecording { meeting.discard() }
+            app.show("Could not start the meeting", error.localizedDescription, error: true)
+        }
     }
 
     private var attachCommand: String? {

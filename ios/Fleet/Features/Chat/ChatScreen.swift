@@ -7,6 +7,7 @@ struct ChatScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(VoiceRecorder.self) private var recorder
     @Environment(Speaker.self) private var speaker
+    @Environment(MeetingRecorder.self) private var meeting
     @State private var chat: ChatModel
     @State private var draft = ""
     @State private var sendError: String?
@@ -33,6 +34,7 @@ struct ChatScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             messages.background(Theme.background)
+            if meeting.isMeeting(of: session) { MeetingBar(messages: chat.messages, status: chat.status) }
             if let countdown { CountdownBar(countdown: countdown, send: { sendVoice(countdown.text) }, cancel: cancelCountdown) }
             Composer(draft: $draft, focused: $composerFocused, session: session,
                      voiceMode: chat.voiceMode, error: $sendError,
@@ -184,7 +186,10 @@ struct ChatScreen: View {
                                     actions: m == asking ? questionActions : nil,
                                     speak: m.isFinalAssistant ? { if let c = app.client { speaker.speak(m.text, client: c) } } : nil)
                     }
-                    ForEach(chat.queue, id: \.self) { q in UserBubble(text: q.text, queued: true, caption: "") }
+                    ForEach(chat.queue, id: \.self) { q in
+                        if let p = Meetings.parse(q.text) { MeetingPromptRow(prompt: p, queued: true) }
+                        else { UserBubble(text: q.text, queued: true, caption: "") }
+                    }
                     ForEach(chat.pending) { p in UserBubble(text: p.text, queued: false, caption: "", pending: true) }
                     if chat.loaded {
                         TypingLine(status: chat.status, waitingFor: session?.waiting_for, asking: asking != nil, activity: activity)

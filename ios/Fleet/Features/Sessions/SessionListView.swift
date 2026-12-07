@@ -8,6 +8,8 @@ struct SessionListView: View {
     @State private var search = ""
     @State private var showServer = false
     @State private var showNew = false
+    @State private var newMeeting: SpawnPrefill?
+    @Environment(MeetingRecorder.self) private var meeting
     @State private var path = NavigationPath()
     @State private var peek: DormantEntry?
 
@@ -24,6 +26,7 @@ struct SessionListView: View {
             kindChips(unread: unreadN)
             ScrollView {
                 LazyVStack(spacing: 8) {
+                    if meeting.isRecording { MeetingRow(open: { id in var p = NavigationPath(); p.append(id); path = p }) }
                     if let err = model.listError {
                         Label(err, systemImage: "wifi.exclamationmark").foregroundStyle(Theme.destructive).font(.footnote)
                     }
@@ -83,6 +86,10 @@ struct SessionListView: View {
                 }
                 ToolbarItem(placement: .topBarLeading) { hostMenu }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if model.settings?.memos?.enabled == true && !meeting.isRecording {
+                        Button { newMeeting = SpawnPrefill(host: "", prompt: "", meeting: true) } label: { Image(systemName: "person.2.wave.2") }
+                            .accessibilityLabel("New meeting")
+                    }
                     Button { showServer = true } label: { Image(systemName: "gearshape") }
                 }
             }
@@ -96,6 +103,7 @@ struct SessionListView: View {
                 PeekView(entry: e).presentationBackground(Theme.background).presentationDragIndicator(.visible)
             }
             .sheet(isPresented: $showNew) { NewSessionView(prefill: nil).newSessionSheet() }
+            .sheet(item: $newMeeting) { p in NewSessionView(prefill: p).newSessionSheet() }
             .onChange(of: model.openRequest) { _, id in
                 guard let id else { return }
                 model.openRequest = nil

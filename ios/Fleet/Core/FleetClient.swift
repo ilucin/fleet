@@ -173,6 +173,28 @@ struct FleetClient {
         Task { _ = try? await post("/api/voice-log", json: json) }
     }
 
+    // MARK: Meetings (memo recordings: always this server, like /api/transcribe)
+
+    /// One segment of a recording; answers once it is stored and transcribed.
+    func putMemoSegment(rec: String, n: Int, audio: Data, at: Int?) async throws {
+        let r = request("PUT", "/api/memos/recordings/\(rec.pathEscaped)/segments/\(n)", query: at.map { ["at": String($0)] } ?? [:],
+                        body: audio, contentType: VoiceRecorder.mime, timeout: 120)
+        _ = try await send(r)
+    }
+    /// Make the recording a meeting of a session (it gets the brief and the transcript so far).
+    func linkMeeting(rec: String, session: MeetingSession) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["host": session.host, "id": session.id])
+        _ = try await send(request("PUT", "/api/memos/recordings/\(rec.pathEscaped)/session", body: body, contentType: "application/json", timeout: 60))
+    }
+    func askMeeting(rec: String, segment: Int, text: String) async throws {
+        try await post("/api/memos/recordings/\(rec.pathEscaped)/ask", json: ["segment": segment, "text": text])
+    }
+    func finishMemo(rec: String, body: [String: Any]) async throws {
+        let r = request("POST", "/api/memos/recordings/\(rec.pathEscaped)/finish", body: try JSONSerialization.data(withJSONObject: body),
+                        contentType: "application/json", timeout: 120)
+        _ = try await send(r)
+    }
+
     // MARK: Paused and Closed
 
     func dormant(host: String) async throws -> DormantResponse { try await get("/api/hosts/\(host.pathEscaped)/dormant") }

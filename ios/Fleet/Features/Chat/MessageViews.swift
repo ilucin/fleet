@@ -44,6 +44,8 @@ struct MessageView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 16)
+        case "user" where Meetings.parse(message.text) != nil:
+            MeetingPromptRow(prompt: Meetings.parse(message.text)!, queued: message.queued == true)
         case "user":
             UserBubble(text: message.text, queued: message.queued == true, caption: caption)
         default:
@@ -588,5 +590,32 @@ enum ChatFormat {
             return d.formatted(.dateTime.weekday(.abbreviated).hour().minute())
         }
         return d.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+    }
+}
+
+/// A prompt Fleet typed into a meeting's session (brief, transcript, ask, end): one quiet line
+/// instead of the whole text (web: ChatView MeetingPromptRow).
+struct MeetingPromptRow: View {
+    var prompt: Meetings.Prompt
+    var queued = false
+
+    var body: some View {
+        Label(Meetings.label(prompt) + (queued ? " · queued" : ""), systemImage: icon)
+            .font(.caption)
+            .foregroundStyle(prompt.kind == .ask ? Theme.primary : Theme.mutedForeground)
+            .lineLimit(2)
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(Theme.muted, in: Capsule())
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 32)
+    }
+
+    private var icon: String {
+        switch prompt.kind {
+        case .start: "person.2.wave.2"
+        case .transcript: "text.quote"
+        case .ask: "questionmark.bubble"
+        case .end: "stop.circle"
+        }
     }
 }
