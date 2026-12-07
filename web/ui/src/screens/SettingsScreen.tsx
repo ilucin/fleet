@@ -224,7 +224,7 @@ function SettingsBody({ layout }: { layout: 'screen' | 'pane' }) {
               </div>
             ) : null}
           </nav>
-          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">{body}</div>
+          <div className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">{body}</div>
         </div>
       </section>
     )

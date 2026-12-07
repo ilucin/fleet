@@ -65,6 +65,7 @@ import:
 > spec: §shell.desktop-pane
 - In the :DesktopLayout:, `#/s/…`, Settings, Usage, Connections, Bots, Inbox, Operator, Memos, PRs, Tasks and the Brain open in the pane beside the :SessionList:.
   - `#/` leaves the pane empty (§shell.empty-pane).
+  - The :DesktopLayout: fills the window and never scrolls as a whole: only the session list, the pane and their columns scroll, and scrolling past the end of one leaves the layout where it is.
   - The diff reviewer (`#/review/…`), the code view (`#/code/…`) and an architecture map (`#/arch…`) take the whole window, without the top bar.
 
 > spec: §shell.new-window

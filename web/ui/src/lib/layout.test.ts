@@ -9,6 +9,7 @@ import {
   SIDEBAR_MIN_W,
   clampFlyoutWidth,
   clampSidebarWidth,
+  DESKTOP_SHELL_CLASS,
   defaultFlyoutWidth,
   clampDetailsWidth,
   DETAILS_CHAT_MIN_W,
@@ -61,4 +62,9 @@ test('detailsWidth keeps the chat its room, else no column', () => {
   expect(detailsWidth(400, 1200)).toBe(400)
   expect(detailsWidth(400, 700)).toBe(700 - DETAILS_CHAT_MIN_W)
   expect(detailsWidth(400, DETAILS_CHAT_MIN_W + DETAILS_MIN_W - 1)).toBe(0)
+})
+
+test('the desktop shell is a clipped, window-high containing block, so the page never scrolls', () => {
+  const cls = DESKTOP_SHELL_CLASS.split(' ')
+  for (const c of ['relative', 'h-dvh', 'overflow-hidden']) expect(cls).toContain(c)
 })

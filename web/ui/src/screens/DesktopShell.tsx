@@ -68,6 +68,7 @@ import { STATUS_FILTERS, allSessions, byLastActivity, findSession, sessionHref, 
 import {
   clampFlyoutWidth,
   clampSidebarWidth,
+  DESKTOP_SHELL_CLASS,
   FLYOUT_KEY_STEP,
   FLYOUT_MIN_W,
   flyoutMaxWidth,
@@ -752,7 +753,7 @@ export function DesktopShell() {
   ) : null
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+    <div className={cn(DESKTOP_SHELL_CLASS, 'bg-background text-foreground')}>
       {reviewOpen ? (
         <main className="flex min-h-0 min-w-0 flex-1">
           {codeOpen ? <CodeScreen layout="pane" /> : <ReviewScreen layout="pane" />}

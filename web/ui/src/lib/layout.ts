@@ -1,5 +1,14 @@
 // Desktop layout constants + pure helpers (unit-tested in layout.test.ts).
 
+/**
+ * The desktop shell's root: exactly the window's height, never scrolling as a whole; only its
+ * panes scroll. `relative` matters: an absolutely positioned descendant with no positioned
+ * ancestor (every `sr-only` label) is laid out against the initial containing block, which
+ * `overflow-hidden` here does not clip, so one at the bottom of a long pane made the document
+ * taller than the window and a scroll past the pane's end moved the whole layout up.
+ */
+export const DESKTOP_SHELL_CLASS = 'relative flex h-dvh flex-col overflow-hidden'
+
 export const SIDEBAR_MIN_W = 280
 export const SIDEBAR_MAX_W = 560
 export const SIDEBAR_DEFAULT_W = 360
