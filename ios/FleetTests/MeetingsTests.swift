@@ -58,7 +58,9 @@ final class MeetingsTests: XCTestCase {
                 m("assistant", "looking", final: false), m("assistant", "the answer", final: true)]
         XCTAssertNil(Meetings.askAnswer(rec, list, idle: false, before: 1))
         XCTAssertEqual(Meetings.askAnswer(rec, list, idle: true, before: 1), "the answer")
-        list += [m("user", "[Fleet meeting \(rec) · transcript 10:20:00–10:20:30]\n[10:20:01] more")]
-        XCTAssertNil(Meetings.askAnswer(rec, list, idle: true, before: 1))
+        // Answer: the transcript goes on after the ask; the turn right after it is the answer.
+        list += [m("user", "[Fleet meeting \(rec) · transcript 10:20:00–10:20:30]\n[10:20:01] more"), m("assistant", "listening", final: true)]
+        XCTAssertEqual(Meetings.askAnswer(rec, list, idle: false, before: 1), "the answer")
+        XCTAssertNil(Meetings.askAnswer(rec, [m("user", ask), m("user", "[Fleet meeting \(rec) · transcript 10:20:00–10:20:30]")], idle: true, before: 0))
     }
 }

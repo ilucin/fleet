@@ -39,7 +39,8 @@ requires:
 - While the :IosMeeting: records, the session list starts with its row: `Meeting · <display title>` (or `Recording — no session yet`), the elapsed time and `End`; a tap opens the :Session:.
 
 > spec: §iosmeet.bar
-- The :IosMeetingBar: shows `Meeting` (or `Meeting paused`), the elapsed time, a switch for reading answers aloud kept on the device as `fleet.meeting.speak` (on at first), `Ask` and `End`.
+- The :IosMeetingBar: shows `Meeting` (or `Meeting paused`), the elapsed time, a switch for reading answers aloud kept on the device as `fleet.meeting.speak` (on at first), a pause button, `End`, and under them `Ask` and `Answer`.
+  - The pause button pauses the :IosMeeting: (the current segment ends and is uploaded) until it is tapped again.
   - `End` stops recording, uploads the last segment, then posts `…/finish` `{ segments, startedAt, durationMs }`; the server ends the meeting (§meet.end).
 
 > spec: §iosmeet.ask
@@ -49,6 +50,13 @@ requires:
   - It then waits until the :Session:'s chat has one more ask prompt of the recording, the :Session: is idle and a final reply follows that prompt.
   - With the switch on the answer is read aloud as §iosin.read-aloud reads a reply; then, or at once with it off, the :IosMeeting: records again.
   - `Back to meeting` ends the Ask at any step: the take and the reading stop and recording goes on.
+  - Asked while paused by the pause button, the :IosMeeting: stays paused afterwards.
+  - The answer is found as the web's Ask finds it (§meet.ask-turn).
+
+> spec: §iosmeet.answer
+- `Answer` ends the segment being recorded, starts the next and posts `…/ask` `{ segment }` without text, as the web's `Answer` does (§meet.answer-turn).
+  - The bar shows `Fleet is answering…` with `Never mind`; the :IosMeeting: goes on recording.
+  - With the switch on, it pauses while the answer is read, then records again; while paused by the pause button it stays paused.
 
 > spec: §iosmeet.chat
 - A user message or queued prompt of the :IosChat: that starts with `[Fleet meeting <rec> · start|transcript|ask|end]` shows as one line instead of a bubble: `Meeting started · <rec>`, `Transcript <from>–<to>`, `Ask · <question>` (or `Ask`), `Meeting ended`.

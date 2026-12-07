@@ -76,17 +76,18 @@ export function askCount(rec: string, messages: ChatLike[]): number {
 }
 
 /**
- * The session's answer to an ask sent when it had `before` of them: once a newer ask prompt is in
- * its chat, the session is idle and a final reply follows it; else null.
+ * The session's answer to an ask sent when it had `before` of them: the last final reply of the
+ * turn that followed the newest ask prompt — once a later prompt (the meeting's transcript goes on
+ * after an Answer) is in the chat, or the session is idle; else null.
  */
 export function askAnswer(rec: string, messages: ChatLike[], status: string, before: number): string | null {
-  if (status !== 'idle' || askCount(rec, messages) <= before) return null
+  if (askCount(rec, messages) <= before) return null
   let last = -1
   messages.forEach((m, i) => isAsk(rec, m) && (last = i))
   let reply: string | null = null
   for (const m of messages.slice(last + 1)) {
-    if (m.kind === 'user') reply = null
-    else if (m.kind === 'assistant' && m.final !== false && m.text?.trim()) reply = m.text.trim()
+    if (m.kind === 'user') return reply
+    if (m.kind === 'assistant' && m.final !== false && m.text?.trim()) reply = m.text.trim()
   }
-  return reply
+  return status === 'idle' ? reply : null
 }

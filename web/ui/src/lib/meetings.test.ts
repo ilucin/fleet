@@ -32,4 +32,12 @@ describe('ask answers', () => {
     expect(askAnswer(REC, after, 'idle', 1)).toBeNull()
     expect(askCount(REC, [...after, { ...ask, queued: true }])).toBe(1)
   })
+
+  it('takes the turn after the ask when the transcript goes on (Answer)', () => {
+    const transcript = { kind: 'user', text: `[Fleet meeting ${REC} · transcript 14:06:00–14:06:30]\n[14:06:01] dalje` }
+    const list = [ask, { kind: 'assistant', text: 'Dvanaest.' }, transcript, { kind: 'assistant', text: 'listening' }]
+    expect(askAnswer(REC, list, 'busy', 0)).toBe('Dvanaest.')
+    expect(askAnswer(REC, list, 'idle', 0)).toBe('Dvanaest.')
+    expect(askAnswer(REC, [ask, transcript], 'idle', 0)).toBeNull()
+  })
 })

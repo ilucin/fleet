@@ -120,6 +120,14 @@ final class MeetingRecorder {
         return last ?? max(0, seg - 1)
     }
 
+    /// Answer: end the segment being recorded (it is uploaded) and go on recording; while paused,
+    /// the last one. → its number, the transcript the session answers from.
+    func cut() -> Int? {
+        guard isRecording, meeting != nil else { return nil }
+        if paused { return max(0, seg - 1) }
+        return cutNow() ?? max(0, seg - 1)
+    }
+
     func resume() {
         guard paused else { return }
         paused = false
@@ -227,9 +235,10 @@ final class MeetingRecorder {
     }
 
     /// Cut the segment now (at a pause after 25 s, at 35 s at the latest) and start the next.
-    private func cut() {
-        _ = endSegment()
+    private func cutNow() -> Int? {
+        let n = endSegment()
         if !startSegment() { Task { await stop() } }
+        return n
     }
 
     private func tick() {
@@ -240,7 +249,7 @@ final class MeetingRecorder {
         level = level * 0.6 + lin * 0.4
         let now = Date()
         if level < Meetings.silenceLevel { quietSince = quietSince ?? now } else { quietSince = nil }
-        if Meetings.shouldCut(now: now, startedAt: segStartedAt, quietSince: quietSince) { cut() }
+        if Meetings.shouldCut(now: now, startedAt: segStartedAt, quietSince: quietSince) { _ = cutNow() }
     }
 
     // MARK: Upload queue

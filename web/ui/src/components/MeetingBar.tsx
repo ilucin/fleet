@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Loader2Icon, MicIcon, PlayIcon, SendIcon, SquareIcon, Volume2Icon, VolumeOffIcon } from 'lucide-react'
+import { HandIcon, Loader2Icon, MicIcon, PauseIcon, PlayIcon, SendIcon, SquareIcon, Volume2Icon, VolumeOffIcon } from 'lucide-react'
 import { toast } from 'sonner'
 
 import type { Message } from '@/api/types'
@@ -11,16 +11,31 @@ import { usePersistentState } from '@/hooks/usePersistentState'
 import { useSpeechPlayer } from '@/hooks/useSpeechPlayer'
 import { useVoice } from '@/hooks/useVoice'
 import { askAnswer, askCount, sameSession } from '@/lib/meetings'
-import { askMeeting, pauseMeeting, resumeMeeting, stopRecording } from '@/lib/memoRecorder'
+import { askMeeting, cutMeeting, pauseMeeting, resumeMeeting, stopRecording } from '@/lib/memoRecorder'
 import { formatDuration } from '@/lib/memos'
 import { cn } from '@/lib/utils'
 
 type AskPhase = 'question' | 'sending' | 'waiting' | 'reading'
 
 /**
+ * `ask`: Ask, the meeting pauses for the question. `answer`: Answer, the session answers what was
+ * just said while the meeting goes on. `held`: the meeting was paused (Pause) before, so it stays
+ * paused afterwards.
+ */
+interface AskState {
+  phase: AskPhase
+  segment: number
+  asks: number
+  mode: 'ask' | 'answer'
+  held: boolean
+}
+
+/**
  * The session screen's meeting bar, above the message box, while this browser records a meeting
  * of this session. Ask pauses the meeting: the question is said into the voice recorder (or typed),
- * the session answers, the answer is read aloud (when on), and the meeting records again.
+ * the session answers, the answer is read aloud (when on), and the meeting records again. Answer
+ * asks the session to answer what was just said, without a question: the meeting goes on and
+ * pauses only while the answer is read. Pause holds the recording until Resume.
  */
 export function MeetingBar({
   host,
@@ -40,20 +55,24 @@ export function MeetingBar({
   const { phase, startedAt, meeting, recId, paused } = useMemoRecorder()
   const now = useNow(1000)
   const [text, setText] = useState('')
-  const [ask, setAsk] = useState<{ phase: AskPhase; segment: number; asks: number } | null>(null)
+  const [ask, setAsk] = useState<AskState | null>(null)
   const [speakOn, setSpeakOn] = usePersistentState('fleet.meeting.speak', true, (raw) => raw === 'true')
   const speech = useSpeechPlayer()
   const ours = phase === 'recording' && !!startedAt && sameSession(meeting, host, id)
 
+  // Back to the meeting: recording again unless it was held by Pause before.
+  const finish = (a: AskState | null) => {
+    if (!a?.held) resumeMeeting()
+  }
   const back = () => {
     speech.stop()
     setAsk(null)
-    resumeMeeting()
+    finish(ask)
   }
 
-  const send = async (segment: number, question: string) => {
-    if (!recId || !question.trim()) return back()
-    setAsk({ phase: 'sending', segment, asks: askCount(recId, messages) })
+  const send = async (segment: number, question: string, mode: AskState['mode'], held: boolean) => {
+    if (!recId || (mode === 'ask' && !question.trim())) return back()
+    setAsk({ phase: 'sending', segment, asks: askCount(recId, messages), mode, held })
     try {
       await askMeeting(segment, question)
       setAsk((a) => (a ? { ...a, phase: 'waiting' } : a))
@@ -67,7 +86,7 @@ export function MeetingBar({
     label: 'Ask the meeting',
     hint: 'Fleet',
     onText: (t) => {
-      if (ask) void send(ask.segment, t)
+      if (ask) void send(ask.segment, t, 'ask', ask.held)
     },
   })
 
@@ -78,7 +97,7 @@ export function MeetingBar({
     if (voice.state !== 'idle') sawVoice.current = true
     else if (sawVoice.current) {
       sawVoice.current = false
-      const t = window.setTimeout(() => setAsk((a) => (a?.phase === 'question' ? (resumeMeeting(), null) : a)), 300)
+      const t = window.setTimeout(() => setAsk((a) => (a?.phase === 'question' ? (finish(a), null) : a)), 300)
       return () => window.clearTimeout(t)
     }
   }, [voice.state, ask?.phase])
@@ -90,15 +109,18 @@ export function MeetingBar({
     if (!answer || ask?.phase !== 'waiting' || handled.current === ask.asks) return
     handled.current = ask.asks
     const key = `meeting:${ask.asks}`
+    const current = ask
     void (async () => {
       await Promise.resolve()
+      // Answer: the meeting went on; it pauses while the answer is read, so the room's speaker is not transcribed.
+      const pausedHere = current.mode === 'answer' && !current.held && speakOn && speech.available && pauseMeeting() != null
       if (speakOn && speech.available) {
         setAsk((a) => (a?.phase === 'waiting' ? { ...a, phase: 'reading' } : a))
         await speech.speak(answer, key)
       }
       // Back to meeting was pressed meanwhile: it already resumed.
       setAsk((a) => (a?.phase === 'waiting' || a?.phase === 'reading' ? null : a))
-      resumeMeeting()
+      if (current.mode === 'ask' || pausedHere) finish(current)
     })()
   }, [answer, ask, speakOn, speech])
 
@@ -106,25 +128,39 @@ export function MeetingBar({
 
   const begin = () => {
     speech.unlock()
-    const segment = pauseMeeting()
+    const held = paused
+    const segment = held ? cutMeeting() : pauseMeeting()
     if (segment == null) return
     const typed = text.trim()
     setText('')
-    if (typed) return void send(segment, typed)
-    setAsk({ phase: 'question', segment, asks: 0 })
+    if (typed) return void send(segment, typed, 'ask', held)
+    setAsk({ phase: 'question', segment, asks: 0, mode: 'ask', held })
     sawVoice.current = false
     voice.start()
   }
 
+  /** Answer: the session answers what was just said; the meeting goes on. */
+  const answerNow = () => {
+    speech.unlock()
+    const segment = cutMeeting()
+    if (segment == null) return
+    void send(segment, '', 'answer', paused)
+  }
+
+  const togglePause = () => {
+    if (paused) resumeMeeting()
+    else pauseMeeting()
+  }
+
   const label =
-    ask?.phase === 'question'
-      ? 'Paused — say your question'
-      : ask?.phase === 'sending' || ask?.phase === 'waiting'
-        ? 'Paused — asking Fleet…'
-        : ask?.phase === 'reading'
-          ? 'Paused — reading the answer'
-          : paused
-            ? 'Paused'
+    ask?.mode === 'answer' && (ask.phase === 'sending' || ask.phase === 'waiting')
+      ? 'Fleet is answering…'
+      : ask?.phase === 'question'
+        ? 'Paused — say your question'
+        : ask?.phase === 'sending' || ask?.phase === 'waiting'
+          ? 'Paused — asking Fleet…'
+          : ask?.phase === 'reading'
+            ? 'Paused — reading the answer'
             : null
 
   return (
@@ -142,8 +178,8 @@ export function MeetingBar({
               {ask?.phase === 'sending' || ask?.phase === 'waiting' ? <Loader2Icon className="size-4 shrink-0 animate-spin" /> : null}
               {label}
             </span>
-            <Button size="sm" onClick={back} title="Record the meeting again">
-              <PlayIcon /> Back to meeting
+            <Button size="sm" onClick={back} title={ask?.mode === 'answer' && ask.phase !== 'reading' ? 'Do not wait for the answer' : 'Record the meeting again'}>
+              <PlayIcon /> {ask?.mode === 'answer' && ask.phase !== 'reading' ? 'Never mind' : 'Back to meeting'}
             </Button>
           </>
         ) : (
@@ -154,10 +190,17 @@ export function MeetingBar({
               begin()
             }}
           >
-            <Input value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask by voice, or type a question" aria-label="Question" className="h-9 min-w-0 flex-1 rounded-lg bg-card text-sm" />
+            <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={paused ? 'Paused — ask by voice, or type' : 'Ask by voice, or type a question'} aria-label="Question" className="h-9 min-w-0 flex-1 rounded-lg bg-card text-sm" />
             <Button type="submit" size="sm" title="Ask: the meeting pauses, you ask, the answer is read, the meeting records again">
               {text.trim() ? <SendIcon /> : <MicIcon />}
               Ask
+            </Button>
+            <Button type="button" size="sm" variant="secondary" onClick={answerNow} title="Answer: Fleet answers what was just said (a question already asked aloud); the meeting goes on">
+              <HandIcon />
+              <span className="hidden sm:inline">Answer</span>
+            </Button>
+            <Button type="button" size="icon-sm" variant="ghost" onClick={togglePause} aria-label={paused ? 'Resume recording' : 'Pause recording'} title={paused ? 'Resume recording' : 'Pause recording'}>
+              {paused ? <PlayIcon /> : <PauseIcon />}
             </Button>
           </form>
         )}

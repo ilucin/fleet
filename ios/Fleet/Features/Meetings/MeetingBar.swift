@@ -4,6 +4,8 @@ import SwiftUI
 /// Recording: elapsed time, level, Ask and End. Ask pauses the meeting, takes the question by voice
 /// (or typed), sends it with the transcript so far, waits for the session's answer, reads it aloud
 /// when the switch is on, then the meeting records again. Back to meeting ends the Ask at any step.
+/// Answer asks the session to answer what was just said, without a question: the meeting goes on
+/// and pauses only while the answer is read. Pause holds the recording until Resume.
 struct MeetingBar: View {
     var messages: [Message]
     var status: SessionState
@@ -18,13 +20,17 @@ struct MeetingBar: View {
     @State private var segment = 0
     @State private var asksBefore = 0
     @State private var typed = ""
+    /// Answer (the meeting goes on) rather than Ask.
+    @State private var answering = false
+    /// The meeting was paused (Pause) before the Ask, so it stays paused afterwards.
+    @State private var held = false
     @State private var error: String?
     @FocusState private var typingFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
-            if step != .none { askPanel }
+            if step == .none { askButtons } else { askPanel }
             if let error { Text(error).font(.caption).foregroundStyle(Theme.destructive) }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -54,13 +60,14 @@ struct MeetingBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel(speak ? "Answers are read aloud" : "Answers are not read aloud")
             if step == .none {
-                Button { Task { await startAsk() } } label: {
-                    Label("Ask", systemImage: "questionmark.bubble").font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 12).frame(height: 34)
-                        .foregroundStyle(Theme.primaryForeground)
-                        .background(Theme.primary, in: RoundedRectangle(cornerRadius: 9))
+                Button { if meeting.paused { meeting.resume() } else { _ = meeting.pause() } } label: {
+                    Image(systemName: meeting.paused ? "play.fill" : "pause.fill")
+                        .font(.footnote).frame(width: 34, height: 34)
+                        .foregroundStyle(Theme.foreground)
+                        .background(Theme.muted, in: RoundedRectangle(cornerRadius: 9))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(meeting.paused ? "Resume recording" : "Pause recording")
             }
             Button { Task { await end() } } label: {
                 Text("End").font(.subheadline.weight(.medium))
@@ -80,6 +87,26 @@ struct MeetingBar: View {
     }
 
     // MARK: Ask
+
+    private var askButtons: some View {
+        HStack(spacing: 8) {
+            Button { Task { await startAsk() } } label: {
+                Label("Ask", systemImage: "questionmark.bubble").font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .foregroundStyle(Theme.primaryForeground)
+                    .background(Theme.primary, in: RoundedRectangle(cornerRadius: 9))
+            }
+            .buttonStyle(.plain)
+            Button { Task { await answerNow() } } label: {
+                Label("Answer", systemImage: "hand.raised").font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .foregroundStyle(Theme.foreground)
+                    .background(Theme.muted, in: RoundedRectangle(cornerRadius: 9))
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Fleet answers what was just said; the meeting goes on")
+        }
+    }
 
     @ViewBuilder private var askPanel: some View {
         switch step {
@@ -107,7 +134,7 @@ struct MeetingBar: View {
         case .sending, .waiting:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(step == .sending ? "Sending…" : "Waiting for the answer…").font(.callout).foregroundStyle(Theme.mutedForeground)
+                Text(answering ? "Fleet is answering…" : step == .sending ? "Sending…" : "Waiting for the answer…").font(.callout).foregroundStyle(Theme.mutedForeground)
             }
             backButton
         case .reading:
@@ -123,13 +150,15 @@ struct MeetingBar: View {
 
     private var backButton: some View {
         Button { backToMeeting() } label: {
-            Label("Back to meeting", systemImage: "arrow.uturn.backward").font(.subheadline)
+            Label(answering && step != .reading ? "Never mind" : "Back to meeting", systemImage: "arrow.uturn.backward").font(.subheadline)
         }
     }
 
     private func startAsk() async {
         error = nil
-        guard let seg = meeting.pause() else { return }
+        held = meeting.paused
+        answering = false
+        guard let seg = held ? meeting.cut() : meeting.pause() else { return }
         segment = seg
         speaker.stop()
         step = .question
@@ -157,9 +186,21 @@ struct MeetingBar: View {
         }
     }
 
+    /// Answer: the session answers what was just said; the meeting goes on.
+    private func answerNow() async {
+        error = nil
+        held = meeting.paused
+        guard let seg = meeting.cut() else { return }
+        segment = seg
+        answering = true
+        speaker.stop()
+        step = .typing
+        await send("")
+    }
+
     private func send(_ text: String) async {
         let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty, step == .question || step == .typing else { return }
+        guard answering || !q.isEmpty, step == .question || step == .typing else { return }
         typingFocused = false
         step = .sending
         asksBefore = meeting.recId.map { Meetings.askCount($0, messages) } ?? 0
@@ -170,6 +211,7 @@ struct MeetingBar: View {
             checkAnswer()
         } catch {
             self.error = error.localizedDescription
+            if answering { return backToMeeting() }
             typed = q
             step = .typing
         }
@@ -182,6 +224,8 @@ struct MeetingBar: View {
         guard step == .waiting, let rec = meeting.recId,
               let answer = Meetings.askAnswer(rec, messages, idle: status == .idle, before: asksBefore) else { return }
         guard speak, let c = app.client else { return backToMeeting() }
+        // Answer: the meeting went on; it pauses while the answer is read, so the speaker is not transcribed.
+        if answering && !held { _ = meeting.pause() }
         step = .reading
         Task {
             _ = await speaker.read(answer, client: c)
@@ -189,12 +233,15 @@ struct MeetingBar: View {
         }
     }
 
+    /// Back to the meeting: recording again unless Pause held it before.
     private func backToMeeting() {
         if voice.phase == .recording { voice.cancel() }
         speaker.stop()
         typingFocused = false
         step = .none
-        meeting.resume()
+        answering = false
+        if !held { meeting.resume() }
+        held = false
     }
 
     private func end() async {

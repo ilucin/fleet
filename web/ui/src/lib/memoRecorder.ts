@@ -236,6 +236,16 @@ export function pauseMeeting(): number | null {
   return seg
 }
 
+/**
+ * Answer: end the segment being recorded (it is uploaded) and go on recording; while paused, the
+ * last one. → its number, the transcript the session answers from.
+ */
+export function cutMeeting(): number | null {
+  if (!current || !snap.meeting) return null
+  if (snap.paused) return current.seg
+  return cutSegment()
+}
+
 /** Record the meeting again after an Ask (a new segment; the mic is opened again when it was lost). */
 export function resumeMeeting(): void {
   if (!snap.paused) return

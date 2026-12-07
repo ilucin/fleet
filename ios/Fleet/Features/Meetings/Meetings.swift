@@ -76,18 +76,19 @@ enum Meetings {
     /// How many ask prompts of `rec` the session has had so far.
     static func askCount(_ rec: String, _ messages: [Message]) -> Int { messages.filter { isAsk(rec, $0) }.count }
 
-    /// The session's answer to an ask sent when it had `before` of them: once a newer ask prompt is
-    /// in its chat, the session is idle and a final reply follows it; else nil.
+    /// The session's answer to an ask sent when it had `before` of them: the last final reply of
+    /// the turn that followed the newest ask prompt — once a later prompt (the transcript goes on
+    /// after an Answer) is in the chat, or the session is idle; else nil.
     static func askAnswer(_ rec: String, _ messages: [Message], idle: Bool, before: Int) -> String? {
-        guard idle, askCount(rec, messages) > before, let last = messages.lastIndex(where: { isAsk(rec, $0) }) else { return nil }
+        guard askCount(rec, messages) > before, let last = messages.lastIndex(where: { isAsk(rec, $0) }) else { return nil }
         var reply: String?
         for m in messages[(last + 1)...] {
-            if m.kind == "user" { reply = nil }
-            else if m.isFinalAssistant, !m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if m.kind == "user" { return reply }
+            if m.isFinalAssistant, !m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 reply = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
-        return reply
+        return idle ? reply : nil
     }
 }
 

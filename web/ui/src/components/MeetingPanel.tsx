@@ -63,7 +63,7 @@ export function LiveMeeting() {
         <AudioLinesIcon className="size-4 shrink-0 text-muted-foreground" />
         {meeting && session && !gone ? (
           <span className="min-w-0 flex-1 truncate">
-            {paused ? 'Paused, asking: ' : 'Listening: '}
+            {paused ? 'Paused: ' : 'Listening: '}
             <Link href={session.href!.replace(/^#/, '')} className="font-medium underline-offset-2 hover:underline">
               {session.title}
             </Link>
@@ -73,7 +73,7 @@ export function LiveMeeting() {
         )}
         {paused ? (
           <Button size="sm" onClick={resumeMeeting} title="Record the meeting again">
-            <PlayIcon /> Back to meeting
+            <PlayIcon /> Resume
           </Button>
         ) : null}
         {!meeting || gone ? (
