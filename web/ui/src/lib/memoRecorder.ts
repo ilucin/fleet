@@ -33,12 +33,14 @@ export interface RecorderSnapshot {
   lastSaved: Memo | null
   /** The session the recording in progress is a meeting of (null: a plain memo). */
   meeting: MeetingSession | null
+  /** The meeting is paused while the user asks its session (nothing is recorded meanwhile). */
+  paused: boolean
 }
 
 type Listener = () => void
 
 const listeners = new Set<Listener>()
-let snap: RecorderSnapshot = { phase: 'idle', recId: null, startedAt: null, pending: [], savedTick: 0, lastSaved: null, meeting: null }
+let snap: RecorderSnapshot = { phase: 'idle', recId: null, startedAt: null, pending: [], savedTick: 0, lastSaved: null, meeting: null, paused: false }
 
 function set(patch: Partial<RecorderSnapshot>) {
   snap = { ...snap, ...patch }
@@ -145,7 +147,7 @@ export async function startRecording(): Promise<void> {
   if (reason) throw new Error(reason)
   set({ phase: 'starting' })
   try {
-    const media = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } })
+    const media = await openMic()
     const startedAt = Date.now()
     const recId = newRecId(startedAt)
     const mimeType = pickMimeType((t) => MediaRecorder.isTypeSupported(t))
@@ -153,7 +155,7 @@ export async function startRecording(): Promise<void> {
     stream = media
     current = { recId, mimeType, seg: 0, chunk: 0, starts: {} }
     // The mic went away (another app took it, a call came in): keep what was recorded.
-    media.getAudioTracks().forEach((t) => (t.onended = () => void stopRecording()))
+    watchMic(media)
     startSegment(0)
     cutTimer = window.setInterval(() => {
       const now = Date.now()
@@ -209,14 +211,57 @@ export async function startMeeting(session: MeetingSession): Promise<void> {
   set({ meeting: session })
 }
 
-/** Ask the meeting's session: the question was just said (or is `text`); the segment is cut so it goes now. */
-export async function askMeeting(text?: string): Promise<void> {
+const openMic = () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } })
+
+/**
+ * The mic went away (another app took it, a call came in): keep what was recorded and stop. While
+ * a meeting is paused for an Ask the question's own recorder may take it (iOS): resume opens it again.
+ */
+function watchMic(media: MediaStream) {
+  media.getAudioTracks().forEach((t) => (t.onended = () => (snap.paused ? undefined : void stopRecording())))
+}
+
+/**
+ * Pause the meeting to ask its session: the segment being recorded ends (and is uploaded) and
+ * nothing more is recorded until resumeMeeting. → the number of the last segment, the context the
+ * question goes with.
+ */
+export function pauseMeeting(): number | null {
+  if (!current || !snap.meeting || snap.paused) return null
+  const old = recorder
+  const seg = current.seg
+  recorder = null
+  old?.stop()
+  set({ paused: true })
+  return seg
+}
+
+/** Record the meeting again after an Ask (a new segment; the mic is opened again when it was lost). */
+export function resumeMeeting(): void {
+  if (!snap.paused) return
+  set({ paused: false })
+  if (!current || !stream || snap.phase !== 'recording') return
+  if (stream.getAudioTracks().some((t) => t.readyState === 'live')) return startSegment(current.seg + 1)
+  void openMic().then(
+    (media) => {
+      if (!current || snap.phase !== 'recording') return void media.getTracks().forEach((t) => t.stop())
+      stream = media
+      watchMic(media)
+      try {
+        audioCtx?.createMediaStreamSource(media).connect(analyser!)
+      } catch {
+        /* no meter, cuts at the longest */
+      }
+      startSegment(current.seg + 1)
+    },
+    () => void stopRecording(),
+  )
+}
+
+/** Ask the meeting's session `question`, with the transcript through `segment` as its context. */
+export async function askMeeting(segment: number, question: string): Promise<void> {
   if (!current || !snap.meeting) throw new Error('No meeting is being recorded')
-  const recId = current.recId
-  const segment = cutSegment()
-  if (segment == null) throw new Error('Not recording')
-  const q = text?.trim()
-  await api.askMeeting(recId, { segment, ...(q ? { text: q } : {}) })
+  await api.askMeeting(current.recId, { segment, text: question.trim() })
 }
 
 /** Stop recording; the rest (last upload, title, save) happens in the background. */
@@ -244,7 +289,7 @@ export async function stopRecording(): Promise<void> {
   analyser = null
   void wakeLock?.release().catch(() => {})
   wakeLock = null
-  set({ phase: 'idle', recId: null, startedAt: null, meeting: null })
+  set({ phase: 'idle', recId: null, startedAt: null, meeting: null, paused: false })
   // Queued behind the last segment's `done` update.
   await queue(() => memoStore.updateRecording(recId, { stoppedAt }))
   void drain(recId)

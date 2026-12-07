@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { meetingPromptLabel, meetingSessionName, parseMeetingPrompt } from './meetings'
+import { askAnswer, askCount, meetingPromptLabel, meetingSessionName, parseMeetingPrompt } from './meetings'
 
 const REC = '20261207-140000-ab12'
 
@@ -18,5 +18,18 @@ describe('meeting prompts', () => {
 
   it('names a new meeting session by the time', () => {
     expect(meetingSessionName(new Date(2026, 11, 7, 9, 5).getTime())).toBe('meeting-0905')
+  })
+})
+
+describe('ask answers', () => {
+  const ask = { kind: 'user', text: `[Fleet meeting ${REC} · ask]\nQuestion: koliko?` }
+  it('waits for a new ask prompt, an idle session and a final reply after it', () => {
+    const before = [{ kind: 'user', text: 'hi' }]
+    expect(askAnswer(REC, before, 'idle', 0)).toBeNull()
+    const after = [...before, ask, { kind: 'assistant', text: 'Gledam…', final: false }, { kind: 'assistant', text: 'Zatvorili ste 12 bugova.' }]
+    expect(askAnswer(REC, after, 'busy', 0)).toBeNull()
+    expect(askAnswer(REC, after, 'idle', 0)).toBe('Zatvorili ste 12 bugova.')
+    expect(askAnswer(REC, after, 'idle', 1)).toBeNull()
+    expect(askCount(REC, [...after, { ...ask, queued: true }])).toBe(1)
   })
 })

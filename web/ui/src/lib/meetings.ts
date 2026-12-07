@@ -60,3 +60,33 @@ export async function linkMeetingWhenReady(session: MeetingSession, { tries = 15
     }
   }
 }
+
+interface ChatLike {
+  kind: string
+  text: string
+  final?: boolean
+  queued?: boolean
+}
+
+const isAsk = (rec: string, m: ChatLike) => m.kind === 'user' && !m.queued && typeof m.text === 'string' && m.text.startsWith(`[Fleet meeting ${rec} · ask]`)
+
+/** How many ask prompts of `rec` the session has had so far. */
+export function askCount(rec: string, messages: ChatLike[]): number {
+  return messages.filter((m) => isAsk(rec, m)).length
+}
+
+/**
+ * The session's answer to an ask sent when it had `before` of them: once a newer ask prompt is in
+ * its chat, the session is idle and a final reply follows it; else null.
+ */
+export function askAnswer(rec: string, messages: ChatLike[], status: string, before: number): string | null {
+  if (status !== 'idle' || askCount(rec, messages) <= before) return null
+  let last = -1
+  messages.forEach((m, i) => isAsk(rec, m) && (last = i))
+  let reply: string | null = null
+  for (const m of messages.slice(last + 1)) {
+    if (m.kind === 'user') reply = null
+    else if (m.kind === 'assistant' && m.final !== false && m.text?.trim()) reply = m.text.trim()
+  }
+  return reply
+}

@@ -40,7 +40,7 @@ export function meetingBrief(rec) {
     `You are now in a meeting through Fleet (recording ${rec}). People are talking, in person or on a call, and Fleet transcribes them for you.`,
     `- A message starting with \`${prefix(rec)}transcript\` brings the latest transcript lines, about every 30 seconds. The transcript is machine speech-to-text with mistakes and no speaker names: read it from context, and use the right names and terms in your answers and in the summary.`,
     '- While you only get transcript, you are listening. Research what is discussed in the background (subagents or background tasks), never in your own turn, so you stay free to answer at once. Write no files and change nothing. Reply with one short line: `listening`, or `looking into <topic>`.',
-    `- A message starting with \`${askHeader(rec)}\` means the user is asking you something now: answer the last question addressed to you in the transcript (or its \`Question:\` line), in the meeting's language, briefly. Your answer is read during the meeting.`,
+    `- A message starting with \`${askHeader(rec)}\` means the user is asking you something now: answer its \`Question:\` line (the transcript lines before it are the context; without one, the last question addressed to you), in the meeting's language, briefly and in plain sentences: your answer is read aloud to the room.`,
     `- A message starting with \`${endHeader(rec)}\` ends the meeting: reply with a summary and the action items, each with its owner when one was named. That reply is saved with the meeting's transcript.`,
     'Reply `listening` now.',
   ].join('\n');

@@ -124,6 +124,8 @@ export interface SessionTalk {
   banner?: React.ReactNode
 }
 
+const NO_MESSAGES: Message[] = []
+
 /**
  * Session detail — `#/s/:host/:id`: the chat (transcript, polls `messages` every 3s).
  * Shared composer with quick replies + key chips; ⋯ opens the session menu (drawer).
@@ -795,7 +797,7 @@ export function SessionScreen({
       </main>
 
       <BackgroundPanel session={session} desktop={pane} />
-      <MeetingBar host={host} id={id} gone={gone} desktop={pane} />
+      <MeetingBar host={host} id={id} gone={gone} desktop={pane} messages={chat?.messages ?? NO_MESSAGES} status={status} />
       <QueuePanel
         queue={queue}
         agent={harnessLabel(session?.harness)}

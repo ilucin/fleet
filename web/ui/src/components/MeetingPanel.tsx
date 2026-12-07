@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AudioLinesIcon, BotIcon, PlusIcon, UserPlusIcon } from 'lucide-react'
+import { AudioLinesIcon, BotIcon, PlayIcon, PlusIcon, UserPlusIcon } from 'lucide-react'
 import { Link, useLocation } from 'wouter'
 
 import { api } from '@/api/client'
@@ -12,6 +12,7 @@ import { useIsDesktop } from '@/hooks/useMediaQuery'
 import { startMeetingFor, useMeetingSession } from '@/hooks/useMeetings'
 import { useMemoRecorder } from '@/hooks/useMemos'
 import { useSettings } from '@/hooks/useSettings'
+import { resumeMeeting } from '@/lib/memoRecorder'
 import { allSessions } from '@/lib/sessions'
 import { sessionTitle } from '@/lib/title'
 import { cn } from '@/lib/utils'
@@ -31,7 +32,7 @@ export function NewMeetingForm({ open, onOpenChange }: { open: boolean; onOpenCh
  * the transcript so far, one line per segment, refreshed every few seconds.
  */
 export function LiveMeeting() {
-  const { phase, recId, meeting } = useMemoRecorder()
+  const { phase, recId, meeting, paused } = useMemoRecorder()
   const [rec, setRec] = useState<MeetingRecording | null>(null)
   const [adding, setAdding] = useState(false)
   const session = useMeetingSession(meeting)
@@ -62,7 +63,7 @@ export function LiveMeeting() {
         <AudioLinesIcon className="size-4 shrink-0 text-muted-foreground" />
         {meeting && session && !gone ? (
           <span className="min-w-0 flex-1 truncate">
-            Listening:{' '}
+            {paused ? 'Paused, asking: ' : 'Listening: '}
             <Link href={session.href!.replace(/^#/, '')} className="font-medium underline-offset-2 hover:underline">
               {session.title}
             </Link>
@@ -70,6 +71,11 @@ export function LiveMeeting() {
         ) : (
           <span className="min-w-0 flex-1 truncate text-muted-foreground">{gone ? 'Session ended — recording continues' : 'No session listens to this recording'}</span>
         )}
+        {paused ? (
+          <Button size="sm" onClick={resumeMeeting} title="Record the meeting again">
+            <PlayIcon /> Back to meeting
+          </Button>
+        ) : null}
         {!meeting || gone ? (
           <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
             <UserPlusIcon /> Add session

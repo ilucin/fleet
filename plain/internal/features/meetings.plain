@@ -47,7 +47,7 @@ requires:
   - The transcript is machine speech-to-text with mistakes: it reads it from context, and uses the right names and terms in its answers and summary.
   - While it gets only transcript it listens: it researches what is discussed in the background (subagents or background tasks), never in its own turn, so it stays free to answer.
   - While listening it writes no files and changes nothing, and replies with one short line (`listening`, or `looking into <topic>`).
-  - A message starting `[Fleet meeting <rec> · ask]` means the :User: asks it something: it answers the last question addressed to it, in the meeting's language, briefly.
+  - A message starting `[Fleet meeting <rec> · ask]` means the :User: asks it something: it answers the `Question:` line (the transcript lines are its context; without one, the last question addressed to it), in the meeting's language, briefly, in plain sentences that are read aloud.
   - A message starting `[Fleet meeting <rec> · end]` asks for the summary and the action items, each item with its owner when one was named.
 
 > spec: §meet.transcript-push
@@ -112,15 +112,26 @@ requires:
   - Picking one links it (§meet.link-route); `New session` opens the New session form as `New meeting` does, for this recording.
 
 > spec: §meet.bar
-- The session screen of a :Session: linked to the :Meeting: this browser records shows the :MeetingBar:: a red dot, the elapsed time, a text field, `Ask` and `End`.
-  - `Ask` cuts the current segment at once (§meet.recorder-cut) and calls the ask route with that segment and the field's text, then clears the field.
-  - Enter in the text field does what `Ask` does.
+- The session screen of a :Session: linked to the :Meeting: this browser records shows the :MeetingBar:: a red dot, the elapsed time, a text field, `Ask`, a read-aloud switch and `End`.
   - `End` stops the recording, as stopping on the Meetings screen does.
+  - The read-aloud switch is kept per browser, on at first, and offered only when the web UI can read aloud (as voice mode does).
   - The bar is not shown on other devices, or for a :Meeting: another browser records.
 
-> spec: §meet.recorder-cut
-- `Ask` makes the :MemoRecorder: end the current segment early and start the next at once.
-  - A segment cut by `Ask` is uploaded at once, with its `at`.
+> spec: §meet.ask-turn
+- `Ask` pauses the :Meeting: (§meet.pause), and the question goes to the ask route with the last recorded segment.
+  - With text in the field (or Enter in it), the text is the question and the field is cleared.
+  - With an empty field, the :VoiceRecorder: opens for the question; its transcript is the question, and closing it without one ends the pause.
+  - While paused the bar shows `Paused — say your question`, `Paused — asking Fleet…` or `Paused — reading the answer`, each with `Back to meeting`, which ends the pause at once.
+  - The answer is the :Session:'s last final reply after the :AskPrompt:, once it is idle; it is read aloud, as voice mode reads replies, while the switch is on.
+  - The pause ends when the answer has been read, or when it arrives with the switch off; another question is another `Ask`.
+
+  ***acceptance tests***
+  - The :User: taps `Ask`, says "Koliko smo bugova zatvorili prošli tjedan?" and stops the recorder; the bar shows `Paused — asking Fleet…`, the answer `Zatvorili ste 12 bugova.` is read aloud, and segment 21 starts recording when the reading ends.
+
+> spec: §meet.pause
+- A paused :Meeting: records nothing: its current segment ends and is uploaded at once, with its `at`, and no new one starts until the pause ends.
+  - The Meetings screen shows `Paused, asking:` before the :Session: title, with `Back to meeting`.
+  - The microphone lost during a pause (the question's recorder took it) does not stop the recording; it is opened again when the pause ends.
 
 > spec: §meet.chat
 - The session chat shows a :TranscriptPrompt: as one collapsed line `Transcript <from>–<to>` that opens to its lines.
