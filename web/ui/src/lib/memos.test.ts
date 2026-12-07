@@ -13,6 +13,8 @@ describe('memos helpers', () => {
     expect(parseMemosLocation('/memos/2026-10-15-plan')).toEqual({ id: '2026-10-15-plan' })
     expect(parseMemosLocation('/memos/a%20b')).toEqual({ id: 'a b' })
     expect(parseMemosLocation('/memosx')).toBeNull()
+    expect(parseMemosLocation('/meetings')).toEqual({ id: null })
+    expect(parseMemosLocation('/meetings/x')).toEqual({ id: 'x' })
     expect(parseMemosLocation('/')).toBeNull()
   })
 

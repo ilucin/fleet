@@ -15,7 +15,9 @@ import { MEMO_PROMPT, TRANSCRIBE_MAX_BYTES, audioExt, audioType, buildPrompt, re
 
 export const RECORDING_ID_RE = /^[a-z0-9][a-z0-9-]{7,63}$/;
 export const MEMO_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
-const MAX_SEGMENTS = 500;
+const MAX_SEGMENTS = 1000;
+/** A segment's length when the next one's start is not known yet (the recorder cuts at about 30 s). */
+const SEGMENT_MS = 30 * 1000;
 const TITLE_MAX = 100;
 const PREVIEW_CHARS = 160;
 // The transcript fed to the title model.
@@ -130,7 +132,7 @@ export function parseMemo(text) {
   return { meta, body: text.slice(m[0].length) };
 }
 
-export function formatMemo({ title, created, durationSec, recording, status }, body) {
+export function formatMemo({ title, created, durationSec, recording, status, session = null }, body) {
   return [
     '---',
     `title: ${JSON.stringify(title)}`,
@@ -138,11 +140,24 @@ export function formatMemo({ title, created, durationSec, recording, status }, b
     `duration: "${clock(durationSec)}"`,
     `recording: ${recording}`,
     `status: ${status}`,
+    ...(session ? [`session: ${session.host}/${session.id}`] : []),
     '---',
     '',
     body.trim(),
     '',
   ].join('\n');
+}
+
+/** A meeting's memo body: its summary above the transcript (no summary: the transcript alone). */
+export function meetingBody(summary, transcript) {
+  if (!summary) return transcript;
+  return `## Summary\n\n${summary.trim()}\n\n## Transcript\n\n${transcript.trim()}`;
+}
+
+/** `host/id` → { host, id }, else null. */
+export function parseSessionRef(v) {
+  const m = /^([^/\s]+)\/(\S+)$/.exec(String(v ?? '').trim());
+  return m ? { host: m[1], id: m[2] } : null;
 }
 
 /** Rewrite one frontmatter key, keeping the rest of the file (the body may have been edited). */
@@ -163,7 +178,7 @@ const durationOf = (meta) => {
 };
 
 function summarize(id, meta, body) {
-  const text = body.replace(/^> ⚠.*$/gm, '').replace(/\s+/g, ' ').trim();
+  const text = body.replace(/^> ⚠.*$/gm, '').replace(/^## (Summary|Transcript)$/gm, '').replace(/\s+/g, ' ').trim();
   return {
     id,
     title: String(meta.title || id),
@@ -173,6 +188,7 @@ function summarize(id, meta, body) {
     status: meta.status === 'partial' ? 'partial' : 'done',
     words: text ? text.split(' ').length : 0,
     preview: text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS).replace(/\s+\S*$/, '')}…` : text,
+    session: parseSessionRef(meta.session),
   };
 }
 
@@ -194,6 +210,8 @@ const readOr = (file, fallback = null) => fsp.readFile(file, 'utf8').catch(() =>
  *   vocabulary   names and terms the transcriber should expect (people, projects, tools)
  */
 export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'haiku', vocabulary = [], now = Date.now, log = () => {} }) {
+  // lib/meetings.mjs, when a recording is linked to a session (set by setMeetings).
+  let meetings = null;
   if (!dir || !audioDir) throw new TypeError('dir and audioDir are required');
   const basePrompt = memoPrompt(vocabulary);
   // One finish/retry per recording at a time.
@@ -218,6 +236,14 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
     }
   }
   const writeMeta = (rec, meta) => writeAtomic(path.join(recDir(rec), 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
+  /** Read, change and write meta.json, one change of a recording's meta at a time. */
+  const updateMeta = (rec, fn) =>
+    locked(`meta:${rec}`, async () => {
+      await fsp.mkdir(recDir(rec), { recursive: true });
+      const next = await fn(await readMeta(rec));
+      await writeMeta(rec, next);
+      return next;
+    });
 
   /** Segment index → audio file name, for the segments stored so far. */
   async function segmentFiles(rec) {
@@ -241,7 +267,7 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
   }
 
   /** PUT …/recordings/:rec/segments/:n — store the audio, then try to transcribe it. */
-  async function putSegment(rec, n, req) {
+  async function putSegment(rec, n, req, { at = null } = {}) {
     if (!validRecordingId(rec)) throw new HttpError('invalid recording id', 400);
     if (!Number.isInteger(n) || n < 0 || n >= MAX_SEGMENTS) throw new HttpError('invalid segment number', 400);
     const type = audioType(req.headers?.['content-type']);
@@ -253,16 +279,85 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
     const file = `${pad(n)}.${audioExt(type)}`;
     await writeAtomic(path.join(recDir(rec), file), audio);
     await fsp.rm(path.join(recDir(rec), `${pad(n)}.txt`), { force: true });
-    const meta = await readMeta(rec);
-    if (!meta.firstSegmentAt) await writeMeta(rec, { ...meta, firstSegmentAt: now() });
+    const arrived = now();
+    await updateMeta(rec, (meta) => ({
+      ...meta,
+      firstSegmentAt: meta.firstSegmentAt ?? arrived,
+      times: { ...(meta.times ?? {}), [n]: Number.isFinite(at) && at > 0 ? at : (meta.times?.[n] ?? null) },
+    }));
     const prev = n > 0 ? await readOr(path.join(recDir(rec), `${pad(n - 1)}.txt`), '') : '';
+    let result;
     try {
       const text = await transcribeSegment(rec, n, file, prev.trim().slice(-CONTEXT_CHARS));
-      return { stored: true, transcribed: true, chars: text.length };
+      result = { stored: true, transcribed: true, chars: text.length };
     } catch (err) {
       log(`memos: ${rec} segment ${n}: ${err?.message ?? err}`);
-      return { stored: true, transcribed: false, error: String(err?.message ?? err) };
+      result = { stored: true, transcribed: false, error: String(err?.message ?? err) };
     }
+    await updateMeta(rec, (meta) => {
+      const errors = { ...(meta.errors ?? {}) };
+      if (result.transcribed) delete errors[n];
+      else errors[n] = result.error.split('\n')[0];
+      return { ...meta, errors };
+    });
+    if (meetings) void meetings.push(rec).catch((err) => log(`memos: ${rec}: meeting: ${err?.message ?? err}`));
+    return result;
+  }
+
+  /**
+   * Every stored segment: { n, at, end, text (null: not transcribed), error }. A segment's start is
+   * its `at`, else where the previous one ended; its end is the next one's start, else start + 30 s.
+   */
+  async function segments(rec) {
+    const files = await segmentFiles(rec);
+    const meta = await readMeta(rec);
+    const count = files.size ? Math.max(...files.keys()) + 1 : 0;
+    const out = [];
+    for (let n = 0; n < count; n++) {
+      const given = Number(meta.times?.[n]);
+      const at = Number.isFinite(given) && given > 0 ? given : n === 0 ? (meta.firstSegmentAt ?? now()) : out[n - 1].end;
+      if (n > 0 && Number.isFinite(given) && given > 0) out[n - 1].end = at;
+      const text = files.has(n) ? await readOr(path.join(recDir(rec), `${pad(n)}.txt`)) : null;
+      out.push({ n, at, end: at + SEGMENT_MS, text: text == null ? null : text.trim(), error: meta.errors?.[n] ?? null, stored: files.has(n) });
+    }
+    return out;
+  }
+
+  /** GET …/recordings/:rec — the recording as it is now (the live transcript of a meeting). */
+  async function recording(rec) {
+    if (!validRecordingId(rec)) throw new HttpError('invalid recording id', 400);
+    const meta = await readMeta(rec);
+    const segs = await segments(rec);
+    return {
+      rec,
+      session: meta.session ?? null,
+      sent: meta.sent ?? 0,
+      memo: meta.memo ?? null,
+      segments: segs.map(({ n, at, text, error, stored }) => ({ n, at, text: stored ? text : null, error })),
+    };
+  }
+
+  /** Every recording's meta (meetings look for a session's active one). */
+  async function listMetas() {
+    const names = await fsp.readdir(audioDir).catch(() => []);
+    const out = [];
+    for (const rec of names) if (validRecordingId(rec)) out.push({ rec, meta: await readMeta(rec) });
+    return out;
+  }
+
+  /** A meeting's summary: kept in meta.json and written above the transcript of its memo. */
+  function setSummary(rec, summary) {
+    return locked(rec, async () => {
+      const meta = await updateMeta(rec, (m) => ({ ...m, summary }));
+      if (!meta.memo || !validMemoId(meta.memo)) return;
+      const text = await readOr(memoFile(meta.memo));
+      if (text == null) return;
+      const head = /^---\n[\s\S]*?\n---\n?/.exec(text)?.[0] ?? '';
+      const body = text.slice(head.length);
+      const t = body.indexOf('## Transcript\n');
+      const transcript = t >= 0 ? body.slice(t + '## Transcript\n'.length) : body;
+      await writeAtomic(memoFile(meta.memo), `${head.replace(/\n?$/, '\n')}\n${meetingBody(summary, transcript.trim())}\n`);
+    });
   }
 
   /** Transcribe what is missing, join → { body, failed }. */
@@ -350,9 +445,10 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
         meta.titleGenerated = t.generated;
         id = await uniqueId(`${created.date}-${slugify(t.generated ? title : `memo-${created.time}`) || 'memo'}`);
       }
-      await writeAtomic(memoFile(id), formatMemo({ title, created: created.iso, durationSec, recording: rec, status }, body));
-      await writeMeta(rec, { ...meta, memo: id, segments, startedAt: startMs, durationMs: durationMs ?? null });
+      await writeAtomic(memoFile(id), formatMemo({ title, created: created.iso, durationSec, recording: rec, status, session: meta.session ?? null }, meetingBody(meta.summary, body)));
+      await updateMeta(rec, (m) => ({ ...m, memo: id, titleGenerated: meta.titleGenerated, segments, startedAt: startMs, durationMs: durationMs ?? null }));
       log(`memos: saved ${id} (${segments} segment${segments === 1 ? '' : 's'}${failed ? `, ${failed} not transcribed` : ''})`);
+      if (meetings && meta.session) void meetings.finished(rec, segments).catch((err) => log(`memos: ${rec}: meeting end: ${err?.message ?? err}`));
       return get(id);
     });
   }
@@ -395,7 +491,7 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
     const rec = parseMemo(text).meta.recording;
     if (validRecordingId(rec)) {
       const meta = await readMeta(rec);
-      if (meta.memo === id) await writeMeta(rec, { ...meta, titleGenerated: true });
+      if (meta.memo === id) await updateMeta(rec, (m) => ({ ...m, titleGenerated: true }));
     }
     return get(id);
   }
@@ -418,7 +514,23 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
     return finish(rec, { segments: rmeta.segments, startedAt: rmeta.startedAt, durationMs: rmeta.durationMs ?? undefined });
   }
 
-  return { dir, audioDir, putSegment, finish, list, get, rename, remove, retry };
+  return {
+    dir,
+    audioDir,
+    putSegment,
+    finish,
+    list,
+    get,
+    rename,
+    remove,
+    retry,
+    recording,
+    // For lib/meetings.mjs.
+    store: { readMeta, updateMeta, segments, listMetas, setSummary },
+    setMeetings(m) {
+      meetings = m;
+    },
+  };
 }
 
 const pad = (n) => String(n).padStart(3, '0');

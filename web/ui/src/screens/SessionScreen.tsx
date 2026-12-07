@@ -27,6 +27,8 @@ import { ChatView } from '@/components/session/ChatView'
 import { CompactHint } from '@/components/session/CompactHint'
 import { Composer, type ComposerApi } from '@/components/session/Composer'
 import { QueuePanel } from '@/components/session/QueuePanel'
+import { MeetingBar } from '@/components/MeetingBar'
+import { startMeetingFor, useCanStartMeeting } from '@/hooks/useMeetings'
 import { VoiceDock } from '@/components/session/VoiceDock'
 import { BackgroundPanel } from '@/components/BackgroundWork'
 import { FilePreview } from '@/components/session/FilePreview'
@@ -401,6 +403,7 @@ export function SessionScreen({
 
   const titleKey = `${host}/${id}`
   const { title: shownTitle } = useSessionTitle(session, titleKey)
+  const canMeet = useCanStartMeeting(host, session?.session_id) && !gone
   const name = session ? shownTitle : chat?.name || id.slice(0, 8)
 
   // --- voice mode (lib/voiceMode.ts) ----------------------------------------
@@ -609,6 +612,7 @@ export function SessionScreen({
     session,
     brief: { host, brief, fileLinks, onReviewRoot: session?.cwd && !embedded ? (root: string) => navigate(reviewHref(host, id, root)) : undefined, onCodeRoot: !embedded && settings.code ? (root: string) => navigate(codeHref(host, id, root)) : undefined, onReviewPr: !embedded ? (pr) => navigate(prReviewHref(host, pr, { host, id })) : undefined },
     onNewFromHere: session ? newFromHere : undefined,
+    onMeeting: canMeet && !embedded && settings.memos ? () => void startMeetingFor({ host, id }, shownTitle) : undefined,
     onReview: session?.cwd && !embedded ? () => navigate(reviewHref(host, id)) : undefined,
     onCode: !embedded && settings.code && (brief.brief?.codeUrl || brief.brief?.worktrees?.some((w) => w.codeUrl)) ? () => navigate(codeHref(host, id)) : undefined,
     stack: embedded ? null : stackMenu,
@@ -791,6 +795,7 @@ export function SessionScreen({
       </main>
 
       <BackgroundPanel session={session} desktop={pane} />
+      <MeetingBar host={host} id={id} gone={gone} desktop={pane} />
       <QueuePanel
         queue={queue}
         agent={harnessLabel(session?.harness)}

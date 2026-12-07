@@ -48,7 +48,7 @@ export const FEATURES = [
   },
   {
     id: 'memos',
-    label: 'Voice memos',
+    label: 'Meetings',
     summary: 'Record a conversation; its transcript is saved with a title as a markdown note.',
     requires: ['OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY', 'optional: web.memos.dir, the folder the notes go to'],
     settings: [{ key: 'web.memos.dir', label: 'Notes folder', kind: 'path', placeholder: '~/.local/share/fleet/memos', hint: 'Where each memo is saved as markdown (a folder in your brain, say).' }],

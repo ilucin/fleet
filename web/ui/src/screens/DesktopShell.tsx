@@ -28,6 +28,7 @@ import {
   SquareCheckBigIcon,
   SquareTerminalIcon,
   SunIcon,
+  AudioLinesIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Redirect, useLocation, useRoute } from 'wouter'
@@ -88,6 +89,7 @@ import {
 } from '@/lib/shortcuts'
 import { READ_TITLE, UNREAD_TITLE } from '@/lib/styles'
 import { sessionTitle } from '@/lib/title'
+import { startMeetingFor, useCanStartMeeting } from '@/hooks/useMeetings'
 import { isUnread } from '@/lib/unread'
 import { cn } from '@/lib/utils'
 import { NotesScreen } from '@/screens/NotesScreen'
@@ -153,6 +155,7 @@ export function DesktopShell() {
   const selected = match ? { host: params.host, id: params.id } : null
   const selectedKey = selected ? `${selected.host}/${selected.id}` : null
   const selectedSession = selected ? findSession(fleet, selected.host, selected.id) : null
+  const canMeetSelected = useCanStartMeeting(selected?.host ?? '', selectedSession?.session_id)
 
   const [sidebarW, setSidebarW] = usePersistentState<number>('fleet.sidebarWidth', SIDEBAR_DEFAULT_W, (r) => clampSidebarWidth(Number(r)))
 
@@ -370,7 +373,7 @@ export function DesktopShell() {
         return true
       case 'memos':
         if (!settings.memos && !memosOpen) return false
-        navigate(memosOpen ? '/' : '/memos')
+        navigate(memosOpen ? '/' : '/meetings')
         return true
       case 'prs':
         navigate(prsOpen ? '/' : '/prs')
@@ -558,6 +561,9 @@ export function DesktopShell() {
         ...(selectedSession && selectedKey
           ? [{ id: 'rename', label: 'Rename session…', icon: <PencilIcon />, shortcut: shortcutHint('rename'), keywords: ['title', 'name'], run: () => startEditing('header', selectedKey) }]
           : []),
+        ...(selected && selectedSession && settings.memos && canMeetSelected
+          ? [{ id: 'meeting', label: 'Start meeting', icon: <AudioLinesIcon />, keywords: ['meeting', 'record', 'listen', 'transcribe', 'memo'], run: () => void startMeetingFor({ host: selected.host, id: selected.id }, sessionTitle(selectedSession)) }]
+          : []),
         ...(selected && selectedSession && stacksKnown(selectedSession)
           ? [
               {
@@ -634,7 +640,7 @@ export function DesktopShell() {
           run: () => navigate('/tasks'),
         },
         ...(settings.memos
-          ? [{ id: 'memos', label: 'Voice memos…', icon: <CircleDotIcon />, shortcut: shortcutHint('memos'), keywords: ['memo', 'record', 'voice', 'transcribe', 'conversation', 'meeting'], run: () => navigate('/memos') }]
+          ? [{ id: 'memos', label: 'Meetings…', icon: <CircleDotIcon />, shortcut: shortcutHint('memos'), keywords: ['memo', 'record', 'voice', 'transcribe', 'conversation', 'meeting'], run: () => navigate('/meetings') }]
           : []),
         {
           id: 'jobs',

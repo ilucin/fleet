@@ -1127,3 +1127,43 @@ test('kill / sleep record why: Close is `closed` unless the caller says `auto`; 
   assert.deepEqual(lap.calls.at(-1), ['sleep', id, 'asleep', 'Slack: a mention wakes it']);
   assert.equal((await post(`${urls.laptop}/api/hosts/laptop/sessions/aaaaaaaa/sleep`, { reason: 'closed' })).status, 400);
 });
+
+test('meetings: a recording on one server links a session on its peer and reaches its queue', async (t) => {
+  const { createMemos } = await import('../lib/memos.mjs');
+  const { createMeetings } = await import('../lib/meetings.mjs');
+  const { createPromptQueue } = await import('../lib/queue.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-api-meetings-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const transcriber = { enabled: async () => true, transcribeAudio: async (audio) => ({ text: `said ${audio.toString()}` }) };
+  const memos = createMemos({ dir: path.join(root, 'memos'), audioDir: path.join(root, 'audio'), transcriber });
+  const meetings = createMeetings({ store: memos.store });
+  memos.setMeetings(meetings);
+  const queue = createPromptQueue({ file: path.join(root, 'queue.json'), listSessions: async () => [], send: async () => {} });
+  const { urls } = await startPair(t, { deps: { laptop: { memos, meetings, transcriber }, workstation: { queue } } });
+
+  const rec = '20261207-140000-ab12';
+  const sid = 'bbbbbbbb-0000-0000-0000-000000000002';
+  const put = await fetch(`${urls.laptop}/api/memos/recordings/${rec}/segments/0?at=${Date.UTC(2026, 11, 7, 13)}`, { method: 'PUT', headers: { 'content-type': 'audio/webm' }, body: 'seg0' });
+  assert.equal(put.status, 200);
+  const link = await fetch(`${urls.laptop}/api/memos/recordings/${rec}/session`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ host: 'workstation', id: sid }) });
+  assert.deepEqual(await link.json(), { rec, session: { host: 'workstation', id: sid }, sent: 1 });
+  let q = await get(`${urls.workstation}/api/hosts/workstation/sessions/${sid}/queue`);
+  assert.equal(q.body.items.length, 2);
+  assert.match(q.body.items[0].text, /· start\]/);
+  assert.match(q.body.items[1].text, /said seg0$/);
+
+  const ask = await post(`${urls.laptop}/api/memos/recordings/${rec}/ask`, { segment: 0, text: 'koliko?' });
+  assert.deepEqual(ask.body, { queued: true });
+  for (let i = 0; i < 50 && !q.body.items.some((it) => it.text.includes('· ask]\n')); i++) {
+    await new Promise((r) => setTimeout(r, 20));
+    q = await get(`${urls.workstation}/api/hosts/workstation/sessions/${sid}/queue`);
+  }
+  assert.match(q.body.items[0].text, /· start\]/);
+  assert.match(q.body.items[1].text, /^\[Fleet meeting 20261207-140000-ab12 · ask\]\n.*said seg0\nQuestion: koliko\?$/);
+  assert.equal(q.body.items.length, 2);
+
+  const live = await get(`${urls.laptop}/api/memos/recordings/${rec}`);
+  assert.equal(live.body.segments[0].text, 'said seg0');
+  const unknown = await fetch(`${urls.laptop}/api/memos/recordings/${rec}/session`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ host: 'workstation', id: 'nope' }) });
+  assert.equal(unknown.status, 404);
+});

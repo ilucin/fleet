@@ -56,6 +56,7 @@ import { BUSY_MARK, createLoadAlerts, createLoadMonitor, readOrphanBrowsers, rea
 import { RELIEF_RESUME_PROMPT, createRelief } from './lib/relief.mjs';
 import { createUsageAlerts } from './lib/usage.mjs';
 import { createMemos } from './lib/memos.mjs';
+import { createMeetings } from './lib/meetings.mjs';
 import { createApi } from './lib/api.mjs';
 import { createHttpServer } from './lib/app.mjs';
 import { createCodeProxy, findCodeCli } from './lib/code.mjs';
@@ -485,6 +486,9 @@ const elevenKey = createKeySource({ name: ELEVENLABS_KEY_NAME, run });
 const transcriber = createTranscriber({ getKey: transcribeKey, getElevenKey: elevenKey, keepDir: expandHome(DEFAULT_VOICE_FAILED_DIR), ...config.voice, log });
 // Voice memos: segments transcribed with the same key, titled by `claude -p`.
 const memos = !featureOn(config.features, 'memos') ? null : createMemos({ ...config.memos, transcriber, ask: createClaudeAsk({ bin: claudeBin, run }), log });
+// Meetings: a memo recording a session listens to; the API hands itself over as the way to the session's queue.
+const meetings = memos ? createMeetings({ store: memos.store, log }) : null;
+memos?.setMeetings(meetings);
 // ghIdentities and usage as the config file has them now: a spawn sees a `fleet config set` (a new
 // identity, usage.enabled) at once, like the CLI, with no restart.
 const reloadSpawnSettings = createSpawnSettingsReloader({ config, log });
@@ -665,6 +669,7 @@ const handleApi = createApi({
   focus: createFocus({ run, start: config.focus.start, stop: config.focus.stop, status: config.focus.status, minutes: config.focus.minutes }),
   transcriber,
   memos,
+  meetings,
   speaker: createSpeaker({ getKey: speechKey, voice: config.operator.voice ?? undefined, log }),
   operator,
   files: createFiles({ home: os.homedir(), run, touched, roots: config.files.roots }),

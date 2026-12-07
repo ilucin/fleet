@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef } from 'react'
-import { ChevronRightIcon, ChevronsUpIcon, ClipboardIcon, ClockIcon, HandIcon, Loader2Icon, MessageSquareDashedIcon, SquareSlashIcon, TerminalIcon } from 'lucide-react'
+import { AudioLinesIcon, ChevronRightIcon, ChevronsUpIcon, ClipboardIcon, ClockIcon, HandIcon, Loader2Icon, MessageSquareDashedIcon, SquareSlashIcon, TerminalIcon } from 'lucide-react'
 
 import type { Message, SessionDone } from '@/api/types'
 import { DoneCard } from '@/components/session/DoneCard'
@@ -14,6 +14,7 @@ import { useNow } from '@/hooks/useNow'
 import { clockTime } from '@/lib/format'
 import { SpeakButton } from '@/components/SpeakButton'
 import { msgKind, sameGroup, splitPasted, visibleMessages } from '@/lib/chat'
+import { meetingPromptLabel, parseMeetingPrompt, type MeetingPrompt } from '@/lib/meetings'
 import { pendingQuestion } from '@/lib/questions'
 import { pathCandidates, textPathCandidates } from '@/lib/paths'
 import { CHAT_FONT_REM } from '@/lib/prefs'
@@ -135,6 +136,8 @@ const Bubble = memo(function Bubble({ m, caption, actions }: { m: Message; capti
   }
   const cap = caption ? <div className="px-1 pt-0.5 text-[0.625rem] text-dimmer tabular-nums">{caption}</div> : null
   if (kind === 'user') {
+    const meeting = parseMeetingPrompt(text)
+    if (meeting) return <MeetingPromptRow prompt={meeting} caption={cap} />
     // Queued: typed while Claude works; Claude Code hands it over between steps or at the turn's end.
     const queued = m.queued === true
     return (
@@ -322,3 +325,20 @@ function Empty({ icon, text }: { icon: React.ReactNode; text: string }) {
   )
 }
 
+/** A prompt Fleet typed in for a meeting (brief, transcript, ask, end): one collapsed line that opens to its text. */
+function MeetingPromptRow({ prompt, caption }: { prompt: MeetingPrompt; caption: React.ReactNode }) {
+  const ask = prompt.kind === 'ask'
+  return (
+    <div className="flex w-full flex-col items-end">
+      <details className={cn('group max-w-full rounded-xl border px-2.5 py-1 text-xs', ask ? 'border-primary/40 bg-accent text-accent-foreground' : 'border-dashed text-muted-foreground')}>
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
+          <AudioLinesIcon className="size-3.5 shrink-0" aria-hidden />
+          <span className={cn('min-w-0 truncate', ask && 'font-medium')}>{meetingPromptLabel(prompt)}</span>
+          {prompt.lines.length ? <span className="shrink-0 text-dimmer tabular-nums">· {prompt.lines.length}</span> : null}
+        </summary>
+        {prompt.lines.length ? <div className="mt-1 space-y-0.5 border-t pt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{prompt.lines.join('\n')}</div> : null}
+      </details>
+      {caption}
+    </div>
+  )
+}

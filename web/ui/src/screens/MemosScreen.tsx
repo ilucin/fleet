@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { BotIcon, ChevronLeftIcon, CloudUploadIcon, CopyIcon, FolderIcon, Loader2Icon, MicIcon, RefreshCwIcon, SquareIcon, Trash2Icon, TriangleAlertIcon, XIcon } from 'lucide-react'
+import { AudioLinesIcon, BotIcon, ChevronLeftIcon, CloudUploadIcon, CopyIcon, FolderIcon, Loader2Icon, MicIcon, RefreshCwIcon, SquareIcon, Trash2Icon, TriangleAlertIcon, XIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { Link, useLocation } from 'wouter'
 
@@ -7,6 +7,8 @@ import type { Memo, MemoSummary } from '@/api/types'
 import { api } from '@/api/client'
 import { InlineEdit } from '@/components/InlineEdit'
 import { Markdown } from '@/components/Markdown'
+import { LiveMeeting, NewMeetingForm } from '@/components/MeetingPanel'
+import { useMeetingSession } from '@/hooks/useMeetings'
 import { NewSessionDialog, NewSessionDrawer } from '@/components/NewSessionDrawer'
 import { ScreenHeader } from '@/components/ScreenHeader'
 import { Button } from '@/components/ui/button'
@@ -24,8 +26,9 @@ import { formatDuration, memoHref, memoSessionPrompt, memoWhen, memosOffCause, p
 import { cn } from '@/lib/utils'
 
 /**
- * `#/memos`: record a conversation (one big button), see it saved as a titled transcript, and the
- * list of memos; `#/memos/<id>`: one memo. `screen` = the mobile page, `pane` = the desktop pane.
+ * `#/meetings` (old name `#/memos`): record a conversation (one big button) or a meeting with a
+ * session that listens, see it saved as a titled transcript, and the list; `#/meetings/<id>`: one.
+ * `screen` = the mobile page, `pane` = the desktop pane.
  */
 export function MemosScreen({ layout = 'screen' }: { layout?: 'screen' | 'pane' }) {
   const pane = layout === 'pane'
@@ -33,29 +36,29 @@ export function MemosScreen({ layout = 'screen' }: { layout?: 'screen' | 'pane' 
   const id = parseMemosLocation(location)?.id ?? null
 
   const back = () => {
-    if (id) return navigate('/memos', { replace: !pane })
+    if (id) return navigate('/meetings', { replace: !pane })
     if (!pane && window.history.length > 1) window.history.back()
     else navigate('/', { replace: !pane })
   }
   const screenRef = useRef<HTMLDivElement>(null)
   useSwipeBack(screenRef, back, !pane)
 
-  const body = id ? <MemoDetail key={id} id={id} onDeleted={() => navigate('/memos', { replace: true })} /> : <MemosHome />
-  const title = id ? 'Memo' : 'Voice memos'
+  const body = id ? <MemoDetail key={id} id={id} onDeleted={() => navigate('/meetings', { replace: true })} /> : <MemosHome />
+  const title = id ? 'Meeting' : 'Meetings'
 
   if (pane) {
     return (
-      <section aria-label="Voice memos" className="flex h-full min-w-0 flex-1 flex-col bg-background">
+      <section aria-label="Meetings" className="flex h-full min-w-0 flex-1 flex-col bg-background">
         <header data-tauri-drag-region="deep" className="titlebar titlebar-lead flex shrink-0 items-center gap-1 border-b py-1.5 pr-2 pl-4 [--titlebar-pad:1rem]">
           {id ? (
-            <Button variant="ghost" size="icon" aria-label="All memos" title="All memos" onClick={back} className="-ml-2 size-11 shrink-0 rounded-xl">
+            <Button variant="ghost" size="icon" aria-label="All meetings" title="All meetings" onClick={back} className="-ml-2 size-11 shrink-0 rounded-xl">
               <ChevronLeftIcon className="size-5" />
             </Button>
           ) : null}
           <h1 className="flex min-w-0 flex-1 items-center gap-1.5 text-[0.9375rem] leading-tight font-bold">
             {id ? null : <MicIcon className="size-4 text-muted-foreground" />} {title}
           </h1>
-          <Button variant="ghost" size="icon" aria-label="Close memos" title="Close (Esc)" onClick={() => navigate('/')} className="size-11 shrink-0 rounded-xl">
+          <Button variant="ghost" size="icon" aria-label="Close meetings" title="Close (Esc)" onClick={() => navigate('/')} className="size-11 shrink-0 rounded-xl">
             <XIcon className="size-5" />
           </Button>
         </header>
@@ -94,21 +97,24 @@ function MemosHome() {
         <p className="rounded-xl border border-status-waiting/40 p-3 text-sm text-muted-foreground">
           {memosOffCause(settings.features) === 'switch' ? (
             <>
-              Voice memos are switched off on this server (<span className="font-mono">web.features.memos</span>). Turn them on in{' '}
+              Meetings are switched off on this server (<span className="font-mono">web.features.memos</span>). Turn them on in{' '}
               <a href="#/settings/memos" className="text-primary hover:underline">
-                Settings → Voice memos
+                Settings → Meetings
               </a>
               .
             </>
           ) : (
             <>
-              This server has no transcription key, so memos are off. Set <span className="font-mono">OPENAI_SPEECH_TO_TEXT_API_KEY</span>, or{' '}
+              This server has no transcription key, so meetings are off. Set <span className="font-mono">OPENAI_SPEECH_TO_TEXT_API_KEY</span>, or{' '}
               <span className="font-mono">ELEVENLABS_API_KEY</span> with <span className="font-mono">web.voice.provider: "elevenlabs"</span>, there (env or Keychain).
             </>
           )}
         </p>
       ) : (
-        <RecorderCard />
+        <>
+          <RecorderCard />
+          <LiveMeeting />
+        </>
       )}
 
       {waiting.length ? (
@@ -142,7 +148,7 @@ function MemosHome() {
           ))}
         </ul>
       ) : memos && !waiting.length ? (
-        <p className="py-6 text-center text-sm text-muted-foreground">No memos yet. Tap record when a conversation is worth keeping.</p>
+        <p className="py-6 text-center text-sm text-muted-foreground">No memos yet. Tap record when a conversation is worth keeping, or start a meeting with a session.</p>
       ) : null}
 
       {dir ? (
@@ -157,6 +163,7 @@ function MemosHome() {
 /** The big record / stop button with the elapsed time and an input meter. */
 function RecorderCard() {
   const { phase, startedAt } = useMemoRecorder()
+  const [meetingOpen, setMeetingOpen] = useState(false)
   const now = useNow(phase === 'recording' ? 500 : 60_000)
   const recording = phase === 'recording'
 
@@ -193,8 +200,16 @@ function RecorderCard() {
           <p className="text-center text-xs text-muted-foreground">Uploaded as you go. Keep the app open — tap stop to save.</p>
         </>
       ) : (
-        <p className="text-center text-sm text-muted-foreground">{phase === 'starting' ? 'Starting the mic…' : 'Record a conversation — it is transcribed, titled and saved.'}</p>
+        <>
+          <p className="text-center text-sm text-muted-foreground">{phase === 'starting' ? 'Starting the mic…' : 'Record a conversation — it is transcribed, titled and saved.'}</p>
+          {phase === 'idle' ? (
+            <Button variant="outline" size="sm" onClick={() => setMeetingOpen(true)} title="Record with a new session that listens and answers on Ask">
+              <AudioLinesIcon /> New meeting
+            </Button>
+          ) : null}
+        </>
       )}
+      <NewMeetingForm open={meetingOpen} onOpenChange={setMeetingOpen} />
     </div>
   )
 }
@@ -265,7 +280,8 @@ function PendingRow({ rec }: { rec: PendingRecording }) {
 }
 
 function MemoRow({ memo: m, now }: { memo: MemoSummary; now: number }) {
-  const meta = [memoWhen(m.created, now), formatDuration(m.durationSec), m.words ? `${m.words} words` : null].filter(Boolean).join(' · ')
+  const session = useMeetingSession(m.session)
+  const meta = [memoWhen(m.created, now), formatDuration(m.durationSec), m.words ? `${m.words} words` : null, session ? `with ${session.title}` : null].filter(Boolean).join(' · ')
   return (
     <li>
       <Link href={memoHref(m.id).slice(1)} className="block rounded-xl border p-3 transition-colors hover:bg-muted/50 active:bg-muted">
@@ -289,6 +305,7 @@ function MemoDetail({ id, onDeleted }: { id: string; onDeleted: () => void }) {
   const { self } = useSettings()
   const desktop = useIsDesktop()
   const [, navigate] = useLocation()
+  const session = useMeetingSession(memo?.session)
 
   if (error) return <p className={cn(wrap, 'text-sm text-destructive')}>{error}</p>
   if (!memo) {
@@ -356,7 +373,11 @@ function MemoDetail({ id, onDeleted }: { id: string; onDeleted: () => void }) {
       />
       <div className="text-xs text-muted-foreground tabular-nums">{meta}</div>
       <div className="flex flex-wrap gap-1.5">
-        {self ? (
+        {session?.href ? (
+          <Button size="sm" onClick={() => navigate(session.href!)}>
+            <BotIcon /> Open session
+          </Button>
+        ) : self ? (
           <Button size="sm" onClick={() => setSpawnOpen(true)}>
             <BotIcon /> Start session
           </Button>

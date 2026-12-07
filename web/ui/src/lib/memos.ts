@@ -8,9 +8,9 @@ export function memosOffCause(features: { id: string; enabled: boolean }[] | und
   return features?.find((f) => f.id === 'memos')?.enabled === false ? 'switch' : 'key'
 }
 
-/** `#/memos` → { id: null }, `#/memos/<id>` → { id }, anything else → null. */
+/** `#/meetings` → { id: null }, `#/meetings/<id>` → { id } (`#/memos…`, the old name, alike), anything else → null. */
 export function parseMemosLocation(location: string): { id: string | null } | null {
-  const m = /^\/memos(?:\/([^/?#]+))?\/?$/.exec(location)
+  const m = /^\/(?:meetings|memos)(?:\/([^/?#]+))?\/?$/.exec(location)
   if (!m) return null
   if (!m[1]) return { id: null }
   try {
@@ -20,7 +20,7 @@ export function parseMemosLocation(location: string): { id: string | null } | nu
   }
 }
 
-export const memoHref = (id: string) => `#/memos/${encodeURIComponent(id)}`
+export const memoHref = (id: string) => `#/meetings/${encodeURIComponent(id)}`
 
 /** `m:ss`, `h:mm:ss` past an hour. */
 export function formatDuration(sec: number | null | undefined): string {

@@ -9,6 +9,7 @@ exported_concepts:
   - ":MemoRecording:"
   - ":Memo:"
   - ":MemoRecorder:"
+  - ":MemoSummary:"
 ---
 
 ***definitions***

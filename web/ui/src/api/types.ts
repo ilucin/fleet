@@ -2043,6 +2043,33 @@ export interface MemoSummary {
   status: 'done' | 'partial'
   words: number
   preview: string
+  /** A meeting's session (frontmatter `session: host/id`), null for a plain memo (older servers: absent). */
+  session?: MeetingSession | null
+}
+
+/** The session a meeting recording is linked to. */
+export interface MeetingSession {
+  host: string
+  id: string
+}
+
+/** GET /api/memos/recordings/:rec — a recording as it is now (the live transcript). */
+export interface MeetingRecording {
+  rec: string
+  session: MeetingSession | null
+  /** Segments the session has had. */
+  sent: number
+  /** The memo it was saved as, once finished. */
+  memo: string | null
+  /** `text` null: not transcribed (yet); `error`: why it failed. */
+  segments: { n: number; at: number; text: string | null; error: string | null }[]
+}
+
+/** PUT /api/memos/recordings/:rec/session */
+export interface MeetingLinkResponse {
+  rec: string
+  session: MeetingSession
+  sent: number
 }
 
 export interface MemosResponse {

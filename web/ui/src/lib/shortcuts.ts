@@ -264,7 +264,7 @@ export const SHORTCUT_HELP: { title: string; items: ShortcutHelp[] }[] = [
     items: [
       { action: 'inbox', label: 'Inbox: everything waiting on you' },
       { action: 'operator', label: 'Operator: talk to the fleet' },
-      { action: 'memos', label: 'Voice memos: record a conversation' },
+      { action: 'memos', label: 'Meetings: record a conversation or a meeting' },
       { action: 'prs', label: 'Pull requests' },
       { action: 'tasks', label: 'Tasks (Productive)' },
       { action: 'jobs', label: 'Bots' },

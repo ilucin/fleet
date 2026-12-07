@@ -40,6 +40,9 @@ import type {
   KillResponse,
   Memo,
   MemoSegmentResponse,
+  MeetingLinkResponse,
+  MeetingRecording,
+  MeetingSession,
   MemosResponse,
   MessagesResponse,
   NoteFile,
@@ -412,8 +415,13 @@ export const api = {
   /** Text → spoken mp3 (the voice operator's replies). */
   memos: (o: Opts = {}) => request<MemosResponse>('/api/memos', o),
   memo: (id: string, o: Opts = {}) => request<Memo>(`/api/memos/${enc(id)}`, o),
-  putMemoSegment: (rec: string, n: number, audio: Blob, o: Opts = {}) =>
-    request<MemoSegmentResponse>(`/api/memos/recordings/${enc(rec)}/segments/${n}`, { ...o, method: 'PUT', file: audio }),
+  putMemoSegment: (rec: string, n: number, audio: Blob, at?: number | null, o: Opts = {}) =>
+    request<MemoSegmentResponse>(`/api/memos/recordings/${enc(rec)}/segments/${n}${at ? `?at=${Math.round(at)}` : ''}`, { ...o, method: 'PUT', file: audio }),
+  meetingRecording: (rec: string, o: Opts = {}) => request<MeetingRecording>(`/api/memos/recordings/${enc(rec)}`, o),
+  linkMeeting: (rec: string, session: MeetingSession, o: Opts = {}) =>
+    request<MeetingLinkResponse>(`/api/memos/recordings/${enc(rec)}/session`, { ...o, method: 'PUT', body: session }),
+  askMeeting: (rec: string, body: { segment: number; text?: string }, o: Opts = {}) =>
+    request<{ queued: true }>(`/api/memos/recordings/${enc(rec)}/ask`, { ...o, method: 'POST', body }),
   finishMemo: (rec: string, body: { segments: number; startedAt: number; durationMs: number }, o: Opts = {}) =>
     request<Memo>(`/api/memos/recordings/${enc(rec)}/finish`, { ...o, method: 'POST', body }),
   renameMemo: (id: string, title: string, o: Opts = {}) => request<Memo>(`/api/memos/${enc(id)}`, { ...o, method: 'PUT', body: { title } }),

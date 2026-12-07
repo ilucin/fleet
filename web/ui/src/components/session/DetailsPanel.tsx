@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { AlarmClockIcon, ArrowRightLeftIcon, CodeXmlIcon, FileDiffIcon, GitForkIcon, LayersIcon, Loader2Icon, MoonIcon, PlusIcon, PowerIcon, RefreshCwIcon, SquareTerminalIcon } from 'lucide-react'
+import { AlarmClockIcon, ArrowRightLeftIcon, CodeXmlIcon, FileDiffIcon, GitForkIcon, LayersIcon, Loader2Icon, MoonIcon, PlusIcon, PowerIcon, RefreshCwIcon, SquareTerminalIcon, AudioLinesIcon } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { api, sessionErrorMessage } from '@/api/client'
@@ -36,6 +36,8 @@ export interface DetailsPanelProps {
   onNewFromHere?: () => void
   /** "Review changes": the diff reviewer (the action row, desktop column and mobile drawer). */
   onReview?: () => void
+  /** "Meeting": record here, the session listens and answers on Ask (absent: not offered). */
+  onMeeting?: () => void
   /** "VSC": VS Code in Fleet on the session's checkout, the chat beside it. */
   onCode?: () => void
   /** Session stacks: the label and the StackBrief sheet (when in one), and the picker: "Add a session" (to this stack), "Move" (this one out of it) or "+ Stack" (this one joins or starts one). */
@@ -259,7 +261,7 @@ export function DetailsPanel(p: DetailsPanelProps & { variant: 'drawer' | 'panel
           ) : null}
 
           {/* Actions first: Review, VSC (VS Code in Fleet), New (from here), Attach. One size, icon + word, left-aligned; they wrap when the pane is narrow. */}
-          {p.onReview || p.onCode || p.onNewFromHere || attachCmd ? (
+          {p.onReview || p.onCode || p.onNewFromHere || p.onMeeting || attachCmd ? (
             <div className="flex flex-wrap items-center gap-1.5 pt-1 pb-2">
               {p.onReview ? (
                 <Button variant="outline" size={btn} aria-label="Review changes" title="Review changes (diff)" onClick={p.onReview}>
@@ -277,6 +279,12 @@ export function DetailsPanel(p: DetailsPanelProps & { variant: 'drawer' | 'panel
                 <Button variant="outline" size={btn} aria-label="New session from here" title="New session from here… (hand off / sibling)" onClick={p.onNewFromHere}>
                   <GitForkIcon />
                   New
+                </Button>
+              ) : null}
+              {p.onMeeting ? (
+                <Button variant="outline" size={btn} aria-label="Start meeting" title="Start meeting: record the conversation here, this session listens and answers on Ask" onClick={p.onMeeting}>
+                  <AudioLinesIcon />
+                  Meeting
                 </Button>
               ) : null}
               {attachLink ? (

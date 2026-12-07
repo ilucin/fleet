@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { HttpError, readJsonBody } from './http.mjs';
+import { validRecordingId } from './memos.mjs';
 import { clampLines, findSession, resolveHost, sleep as defaultSleep, validateKey, validateSendText, validateTitle } from './util.mjs';
 import { answerSteps, parseScreenPrompt, questionsText, screenShowsPrompt, validateAnswer } from './questions.mjs';
 import { isWithin, prWaitPrompt, resolveAllowedDir, validateSpawnRequest } from './spawn.mjs';
@@ -137,6 +138,8 @@ const BEADS_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/beads(?:\/([^/]+
 const BRIEF_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/brief(\/regenerate)?$/;
 const MEMO_SEGMENT_ROUTE = /^\/api\/memos\/recordings\/([^/]+)\/segments\/(\d{1,3})$/;
 const MEMO_FINISH_ROUTE = /^\/api\/memos\/recordings\/([^/]+)\/finish$/;
+/** A recording as it is (GET), its meeting's session (PUT …/session), a question to it (POST …/ask). */
+const MEETING_ROUTE = /^\/api\/memos\/recordings\/([^/]+)(?:\/(session|ask))?$/;
 const MEMO_ROUTE = /^\/api\/memos\/([^/]+)(\/retry)?$/;
 const NOTES_ROUTE = /^\/api\/hosts\/([^/]+)\/notes\/(tree|search|file|raw)$/;
 const SPAWN_DIRS_ROUTE = /^\/api\/hosts\/([^/]+)\/spawn-dirs$/;
@@ -232,6 +235,7 @@ export const DEFAULT_QUICK_REPLIES = [
  *   transcriber lib/transcribe.mjs instance (POST /api/transcribe, settings.transcribe; absent → off)
  *   speaker     lib/transcribe.mjs#createSpeaker (POST /api/speak, settings.speak; absent → off)
  *   memos       lib/memos.mjs#createMemos (/api/memos…, settings.memos; needs the transcriber's key)
+ *   meetings    lib/meetings.mjs#createMeetings (…/recordings/:rec/session|ask; gets this API as its hostApi)
  *   operator    lib/operator.mjs instance (GET/POST /api/operator; absent → 501)
  *   files       lib/files.mjs instance (files/stat|raw|open|plain; absent → 501)
  *   completer   lib/complete.mjs instance (…/complete: composer autocomplete; absent → 501)
@@ -299,6 +303,7 @@ export function createApi({
   uploader = null,
   transcriber = null,
   memos = null,
+  meetings = null,
   speaker = null,
   operator = null,
   files = null,
@@ -1760,13 +1765,30 @@ export function createApi({
     if (m) {
       if (method !== 'PUT') throw new HttpError('method not allowed', 405);
       if (!(await transcriber?.enabled())) throw new HttpError('voice memos are off: no transcription key on this server', 501);
-      return { status: 200, body: await memos.putSegment(decodeURIComponent(m[1]), Number(m[2]), req) };
+      const at = Number(url.searchParams.get('at'));
+      return { status: 200, body: await memos.putSegment(decodeURIComponent(m[1]), Number(m[2]), req, { at: Number.isFinite(at) && at > 0 ? at : null }) };
     }
     m = MEMO_FINISH_ROUTE.exec(url.pathname);
     if (m) {
       if (method !== 'POST') throw new HttpError('method not allowed', 405);
       const body = await readJsonBody(req);
       return { status: 200, body: await memos.finish(decodeURIComponent(m[1]), body ?? {}) };
+    }
+    m = MEETING_ROUTE.exec(url.pathname);
+    if (m) {
+      const rec = decodeURIComponent(m[1]);
+      if (!validRecordingId(rec)) throw new HttpError('invalid recording id', 400);
+      if (!m[2]) {
+        if (method !== 'GET') throw new HttpError('method not allowed', 405);
+        return { status: 200, body: await memos.recording(rec) };
+      }
+      if (!meetings) throw new HttpError('meetings are not available on this server', 501);
+      if (m[2] === 'session') {
+        if (method !== 'PUT') throw new HttpError('method not allowed', 405);
+        return { status: 200, body: await meetings.link(rec, await readJsonBody(req)) };
+      }
+      if (method !== 'POST') throw new HttpError('method not allowed', 405);
+      return { status: 200, body: await meetings.ask(rec, await readJsonBody(req)) };
     }
     m = MEMO_ROUTE.exec(url.pathname);
     if (!m) throw new HttpError('not found', 404);
@@ -3729,5 +3751,18 @@ export function createApi({
   /** The warm snapshot if someone is watching, else null — for cheap change checks. */
   handleApi.peekFleet = () => snapshot?.peek() ?? null;
   handleApi.stop = () => snapshot?.stop();
+  /** This API called from inside the server (meetings reach a session's queue on any host). */
+  async function callApi(method, pathname, body = null) {
+    const req = Readable.from(body == null ? [] : [Buffer.from(JSON.stringify(body))]);
+    req.method = method;
+    req.headers = body == null ? {} : { 'content-type': 'application/json' };
+    try {
+      return await handleApi(req, new URL(pathname, 'http://fleet.internal'));
+    } catch (err) {
+      return { status: err?.status ?? 500, body: { error: err?.message ?? String(err) } };
+    }
+  }
+  meetings?.setHostApi(callApi);
+
   return handleApi;
 }

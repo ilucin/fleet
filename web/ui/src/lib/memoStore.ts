@@ -16,6 +16,8 @@ export interface PendingRecording {
   stoppedAt?: number
   /** The last upload / finish failure (shown with a Retry). */
   error?: string
+  /** When each segment started (Unix ms), sent with its upload. */
+  starts?: Record<number, number>
 }
 
 interface Chunk {

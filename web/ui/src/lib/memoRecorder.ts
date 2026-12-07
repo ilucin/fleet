@@ -1,6 +1,6 @@
 // Voice memos: one recorder for the whole app (keep recording while you look at something else).
 //
-// The mic is recorded in segments of SEGMENT_MS: at each cut a fresh MediaRecorder takes over the
+// The mic is recorded in segments of about 30 s, cut at a pause in speech (lib/segmentCut.ts): at each cut a fresh MediaRecorder takes over the
 // same stream, so every segment is a complete audio file the server can transcribe on its own,
 // and a long conversation never hits the transcription limits. Chunks go to IndexedDB as they
 // arrive (lib/memoStore.ts); a finished segment is uploaded right away, so stopping only waits for
@@ -8,11 +8,11 @@
 // Anything not yet on the server — the app closed, the network down — is retried, and recovered
 // by the next app start.
 import { ApiError, api } from '@/api/client'
-import type { Memo } from '@/api/types'
+import type { MeetingSession, Memo } from '@/api/types'
 import { memoStore, type PendingRecording } from '@/lib/memoStore'
+import { CUT_CHECK_MS, shouldCut } from '@/lib/segmentCut'
 import { micUnavailableReason, pickMimeType } from '@/lib/voice'
 
-export const SEGMENT_MS = 5 * 60 * 1000
 const CHUNK_MS = 5000
 const HEARTBEAT_MS = 5000
 /** A recording whose tab has not beaten for this long is recovered (stopped where it ended). */
@@ -31,12 +31,14 @@ export interface RecorderSnapshot {
   /** Bumped whenever a memo is saved on the server (lists reload). */
   savedTick: number
   lastSaved: Memo | null
+  /** The session the recording in progress is a meeting of (null: a plain memo). */
+  meeting: MeetingSession | null
 }
 
 type Listener = () => void
 
 const listeners = new Set<Listener>()
-let snap: RecorderSnapshot = { phase: 'idle', recId: null, startedAt: null, pending: [], savedTick: 0, lastSaved: null }
+let snap: RecorderSnapshot = { phase: 'idle', recId: null, startedAt: null, pending: [], savedTick: 0, lastSaved: null, meeting: null }
 
 function set(patch: Partial<RecorderSnapshot>) {
   snap = { ...snap, ...patch }
@@ -56,7 +58,10 @@ async function refreshPending() {
 
 let stream: MediaStream | null = null
 let recorder: MediaRecorder | null = null
-let current: { recId: string; mimeType: string; seg: number; chunk: number } | null = null
+let current: { recId: string; mimeType: string; seg: number; chunk: number; starts: Record<number, number> } | null = null
+// The cut check: when the segment started, and since when the input has been quiet.
+let segStartedAt = 0
+let quietSince: number | null = null
 let cutTimer: number | undefined
 let beatTimer: number | undefined
 let wakeLock: { release(): Promise<void> } | null = null
@@ -113,7 +118,11 @@ function startSegment(seg: number) {
   if (!stream || !current) return
   const { recId, mimeType } = current
   const rec = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: BITRATE })
-  current = { ...current, seg, chunk: 0 }
+  segStartedAt = Date.now()
+  quietSince = null
+  const starts = { ...current.starts, [seg]: segStartedAt }
+  current = { ...current, seg, chunk: 0, starts }
+  void queue(() => memoStore.updateRecording(recId, { starts }))
   rec.ondataavailable = (e) => {
     if (!e.data.size) return
     const i = current && current.recId === recId && current.seg === seg ? current.chunk++ : Date.now()
@@ -142,16 +151,17 @@ export async function startRecording(): Promise<void> {
     const mimeType = pickMimeType((t) => MediaRecorder.isTypeSupported(t))
     await memoStore.putRecording({ recId, startedAt, mimeType: mimeType || 'audio/webm', done: 0, uploaded: [], heartbeat: startedAt })
     stream = media
-    current = { recId, mimeType, seg: 0, chunk: 0 }
+    current = { recId, mimeType, seg: 0, chunk: 0, starts: {} }
     // The mic went away (another app took it, a call came in): keep what was recorded.
     media.getAudioTracks().forEach((t) => (t.onended = () => void stopRecording()))
     startSegment(0)
     cutTimer = window.setInterval(() => {
-      if (!current || !recorder) return
-      const old = recorder
-      startSegment(current.seg + 1)
-      old.stop()
-    }, SEGMENT_MS)
+      const now = Date.now()
+      const level = analyser ? inputLevel() : null
+      if (level != null && level < SILENCE_LEVEL) quietSince ??= now
+      else quietSince = null
+      if (shouldCut({ now, startedAt: segStartedAt, quietSince })) cutSegment()
+    }, CUT_CHECK_MS)
     beatTimer = window.setInterval(() => {
       if (current) void memoStore.updateRecording(current.recId, { heartbeat: Date.now() })
     }, HEARTBEAT_MS)
@@ -173,6 +183,40 @@ export async function startRecording(): Promise<void> {
     set({ phase: 'idle' })
     throw new Error(micError(err))
   }
+}
+
+/** Input below this level (0…1, as inputLevel) counts as a pause. */
+const SILENCE_LEVEL = 0.05
+
+/** End the segment being recorded now and start the next; → the number of the one that ended. */
+function cutSegment(): number | null {
+  if (!current || !recorder) return null
+  const old = recorder
+  const seg = current.seg
+  startSegment(seg + 1)
+  old.stop()
+  return seg
+}
+
+/**
+ * Make the recording a meeting of `session` (started first when nothing records): the server
+ * gives the session a brief and the transcript so far, then every segment as it is transcribed.
+ */
+export async function startMeeting(session: MeetingSession): Promise<void> {
+  if (snap.phase === 'idle') await startRecording()
+  if (!current) throw new Error('Not recording')
+  await api.linkMeeting(current.recId, session)
+  set({ meeting: session })
+}
+
+/** Ask the meeting's session: the question was just said (or is `text`); the segment is cut so it goes now. */
+export async function askMeeting(text?: string): Promise<void> {
+  if (!current || !snap.meeting) throw new Error('No meeting is being recorded')
+  const recId = current.recId
+  const segment = cutSegment()
+  if (segment == null) throw new Error('Not recording')
+  const q = text?.trim()
+  await api.askMeeting(recId, { segment, ...(q ? { text: q } : {}) })
 }
 
 /** Stop recording; the rest (last upload, title, save) happens in the background. */
@@ -200,7 +244,7 @@ export async function stopRecording(): Promise<void> {
   analyser = null
   void wakeLock?.release().catch(() => {})
   wakeLock = null
-  set({ phase: 'idle', recId: null, startedAt: null })
+  set({ phase: 'idle', recId: null, startedAt: null, meeting: null })
   // Queued behind the last segment's `done` update.
   await queue(() => memoStore.updateRecording(recId, { stoppedAt }))
   void drain(recId)
@@ -249,7 +293,7 @@ export function drain(recId: string): Promise<void> {
           }
           continue
         }
-        await api.putMemoSegment(recId, seg, blob)
+        await api.putMemoSegment(recId, seg, blob, r.starts?.[seg])
         await memoStore.dropSegment(recId, seg)
         r = (await memoStore.updateRecording(recId, { uploaded: [...r.uploaded, seg], error: undefined })) ?? r
       }

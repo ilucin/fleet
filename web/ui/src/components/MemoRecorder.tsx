@@ -47,7 +47,7 @@ export function MemoRecordFab() {
 
   if (phase === 'recording' && startedAt) {
     return (
-      <a href="#/memos" aria-label="Recording — open memos" className={cn(pos, 'flex h-12 items-center gap-2 rounded-full bg-destructive px-4 font-semibold text-white tabular-nums')}>
+      <a href="#/meetings" aria-label="Recording — open Meetings" className={cn(pos, 'flex h-12 items-center gap-2 rounded-full bg-destructive px-4 font-semibold text-white tabular-nums')}>
         <span className="size-2.5 animate-pulse rounded-full bg-white" />
         {formatDuration((now - startedAt) / 1000)}
       </a>
@@ -55,7 +55,7 @@ export function MemoRecordFab() {
   }
 
   const start = async () => {
-    navigate('/memos')
+    navigate('/meetings')
     try {
       await startRecording()
     } catch (err) {

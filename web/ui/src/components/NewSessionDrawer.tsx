@@ -29,6 +29,8 @@ import { copyText } from '@/lib/clipboard'
 import { shortCwd } from '@/lib/format'
 import { harnessLabel, modelKey, offeredHarnesses, pickHarness } from '@/lib/harness'
 import { pickModel } from '@/lib/models'
+import { linkMeetingWhenReady, meetingSessionName } from '@/lib/meetings'
+import { startRecording } from '@/lib/memoRecorder'
 import { localInputValue, scheduleWhen } from '@/lib/schedule'
 import { storage } from '@/lib/storage'
 import { reviewHref } from '@/lib/review'
@@ -109,6 +111,8 @@ export interface SpawnPrefill {
   title?: string
   /** Once it registers, open Code Review on this checkout (absolute on `host`) instead of the session. */
   reviewRoot?: string
+  /** New meeting: recording starts at once and the new session is linked to it (no first prompt: the meeting brief is its first). */
+  meeting?: boolean
 }
 
 export interface NewSessionDrawerProps {
@@ -370,6 +374,40 @@ function NewSessionForm({
     }
   }
 
+  /** New meeting: record at once, spawn the session, link the recording once it registers. */
+  const startMeetingSession = async (host: string, dirPath: string) => {
+    try {
+      await startRecording()
+    } catch (err) {
+      setError((err as Error)?.message || 'Could not start recording')
+      setBusy(false)
+      return
+    }
+    try {
+      const res = await api.spawn(host, { dir: dirPath, name: meetingSessionName(), model: model || undefined, harness: harness === 'claude' ? undefined : harness })
+      onDone()
+      const id = toast.loading(`Starting ${res.name} on ${host}…`, { description: 'Recording — the meeting is linked once the session registers' })
+      watchForSpawned(
+        { host, name: res.name, tmuxSession: res.tmuxSession },
+        {
+          onFleet: applyFleet,
+          onFound: (s) =>
+            void linkMeetingWhenReady({ host: s.host, id: s.session_id }).then(
+              () => {
+                toast.success(`${res.name} is in the meeting`, { id, description: undefined })
+                onOpenSession(sessionHref(s))
+              },
+              (err) => toast.error('Could not link the meeting', { id, description: `${(err as Error)?.message ?? err} — recording continues; use Add session.` }),
+            ),
+          onTimeout: () => toast.error(`${res.name} did not show up`, { id, description: 'Recording continues; use Add session on the Meetings screen.' }),
+        },
+      )
+    } catch (err) {
+      setError(`${(err as Error)?.message || 'Failed to start'} — recording continues without a session`)
+      setBusy(false)
+    }
+  }
+
   const start = async () => {
     if (busy || progress) return
     if (sibling) return startSibling(sibling)
@@ -377,6 +415,7 @@ function NewSessionForm({
     if (!dir) return setError('This host advertises no directories.')
     setBusy(true)
     setError(null)
+    if (prefill?.meeting) return startMeetingSession(host, dir.path)
     if (laterAt) return scheduleLater(host, dir.path, laterAt)
     try {
       const sent = withContinueTask(prompt)
@@ -764,7 +803,7 @@ function NewSessionForm({
   const submitButton = (
     <Button type="submit" className="h-11 w-full rounded-xl text-[0.9375rem]" disabled={!canStart}>
       {busy ? <Loader2Icon className="animate-spin" /> : sibling ? <GitForkIcon /> : laterAt ? <CalendarClockIcon /> : <PlayIcon />}
-      {busy ? (sibling?.creates ? 'Creating stack…' : 'Starting…') : sibling ? 'Spawn sibling' : laterAt ? `Schedule on ${host}` : `Start on ${host}`}
+      {busy ? (sibling?.creates ? 'Creating stack…' : 'Starting…') : sibling ? 'Spawn sibling' : prefill?.meeting ? 'Start meeting' : laterAt ? `Schedule on ${host}` : `Start on ${host}`}
       {dialog && !busy ? (
         <Kbd aria-hidden className="ml-1 bg-primary-foreground/15 text-primary-foreground/80">
           {isMacPlatform() ? '⌘↵' : 'Ctrl↵'}
@@ -871,11 +910,11 @@ function NewSessionForm({
 
           {modelField}
 
-          {slackField}
+          {prefill?.meeting ? null : slackField}
 
-          {fixed || prefill?.embed ? null : whenField}
+          {fixed || prefill?.embed || prefill?.meeting ? null : whenField}
 
-          {promptField}
+          {prefill?.meeting ? null : promptField}
 
           {errorBox}
 

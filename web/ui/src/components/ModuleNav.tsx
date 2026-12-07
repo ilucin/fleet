@@ -44,7 +44,7 @@ function useModules(): Module[] {
     settings.operator ? { id: 'operator', label: 'Operator', icon: <AudioLinesIcon />, href: '#/operator', hint: 'operator', group: 'work', beta: true } : null,
     { id: 'prs', label: 'Pull requests', icon: <GitPullRequestIcon />, href: '#/prs', hint: 'prs', group: 'work' },
     { id: 'tasks', label: 'Tasks', icon: <SquareCheckBigIcon />, href: '#/tasks', hint: 'tasks', group: 'work' },
-    settings.memos ? { id: 'memos', label: 'Voice memos', icon: <CircleDotIcon />, href: '#/memos', hint: 'memos', group: 'work' } : null,
+    settings.memos ? { id: 'memos', label: 'Meetings', icon: <CircleDotIcon />, href: '#/meetings', hint: 'memos', group: 'work' } : null,
     { id: 'scratchpad', label: 'Scratchpad', icon: <NotebookPenIcon />, run: () => (scratchpad.isOpen() ? scratchpad.hide() : scratchpad.show()), hint: 'scratchpad', group: 'work' },
     hasArch ? { id: 'arch', label: 'Architecture', icon: <BoxesIcon />, href: '#/arch', group: 'work' } : null,
     notesHosts.length ? { id: 'notes', label: 'Brain', icon: <BrainIcon />, href: '#/brain', hint: 'notes', group: 'work' } : null,

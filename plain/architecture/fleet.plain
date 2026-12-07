@@ -134,8 +134,8 @@ boundaries: [crates/*, crates/fleet/src/*, web/*, "!web/tests", "!web/bin", "!we
   - Host load and relief, subscription fallback settings, the repos and bots settings, and the config reader.
 
 - :Features: is a component "Optional features" in :WebServer:.
-  - code: web/lib/features.mjs, web/lib/inbox.mjs, web/lib/inbox-slack.mjs, web/lib/operator.mjs, web/lib/code.mjs, web/lib/transcribe.mjs, web/lib/memos.mjs, web/lib/notes.mjs, web/lib/focus.mjs, web/lib/beads.mjs
-  - The switchable features: Inbox, Voice operator, VS Code in Fleet, Dictation, Voice memos, Brain, Focus mode and Beads.
+  - code: web/lib/features.mjs, web/lib/inbox.mjs, web/lib/inbox-slack.mjs, web/lib/operator.mjs, web/lib/code.mjs, web/lib/transcribe.mjs, web/lib/memos.mjs, web/lib/meetings.mjs, web/lib/notes.mjs, web/lib/focus.mjs, web/lib/beads.mjs
+  - The switchable features: Inbox, Voice operator, VS Code in Fleet, Dictation, Meetings (voice memos), Brain, Focus mode and Beads.
 
 - :InboxScan: is a job "Inbox scan" in :Features:.
   - code: web/lib/inbox.mjs, web/lib/inbox-slack.mjs
