@@ -127,13 +127,20 @@ export function classifyUserText(raw) {
  * A prompt typed while Claude works is queued: `queue-operation` entries (enqueue / dequeue /
  * remove), then either a normal user entry (dequeued at the turn's end) or a `queued_command`
  * attachment (absorbed mid-turn). The attachment is a user message; prompts still in the queue
- * come last, `queued: true`.
+ * come last, `queued: true`. Claude logs no dequeue for some task notifications it consumes, so the
+ * FIFO dequeue can drift onto a stale one: a prompt that shows up as a user entry or attachment
+ * also takes itself out of the queue by its text.
  */
 export function parseTranscript(text) {
   const out = [];
   let lastAssistantId = null;
   const asked = new Map(); // tool_use id -> its question message, until answered
   const queue = []; // { content, ts }, oldest first — task notifications too, for the FIFO dequeue
+  const arrived = (raw) => {
+    const t = raw.trim();
+    const i = queue.findIndex((q) => textOfContent(q.content).trim() === t);
+    if (i >= 0) queue.splice(i, 1);
+  };
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let entry;
@@ -157,7 +164,9 @@ export function parseTranscript(text) {
     if (entry.type === 'attachment') {
       const a = entry.attachment;
       if (a?.type !== 'queued_command' || a.commandMode !== 'prompt' || (a.origin && a.origin.kind !== 'human')) continue;
-      const classified = classifyUserText(textOfContent(a.prompt));
+      const prompt = textOfContent(a.prompt);
+      arrived(prompt);
+      const classified = classifyUserText(prompt);
       if (!classified?.text?.trim()) continue;
       const { kind, ...rest } = classified;
       out.push({ role: kind === 'user' ? 'user' : 'system', kind, ...rest, ts });
@@ -182,6 +191,7 @@ export function parseTranscript(text) {
       }
       const raw = textOfContent(msg.content);
       if (!raw.trim()) continue; // pure tool_result
+      if (queue.length) arrived(raw);
       const classified = classifyUserText(raw);
       if (!classified) continue;
       const { kind, ...rest } = classified;

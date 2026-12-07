@@ -203,6 +203,26 @@ test('parseTranscript shows queued prompts: absorbed mid-turn in place, still wa
   assert.equal(typeof out.at(-1).ts, 'number');
 });
 
+test('parseTranscript drops a queued prompt once it arrives, though the FIFO dequeue drifted', () => {
+  const q = (operation, content) => line({ type: 'queue-operation', operation, timestamp: '2026-01-01T00:00:00Z', ...(content == null ? {} : { content }) });
+  const jsonl = [
+    user('Start'),
+    q('enqueue', '<task-notification><summary>never dequeued</summary></task-notification>'),
+    q('enqueue', 'btw, one more thing'),
+    q('dequeue'),
+    user('btw, one more thing'),
+    asst([{ type: 'text', text: 'Noted.' }]),
+  ].join('\n');
+  assert.deepEqual(
+    parseTranscript(jsonl).map((m) => [m.role, m.text, m.queued ?? false]),
+    [
+      ['user', 'Start', false],
+      ['user', 'btw, one more thing', false],
+      ['assistant', 'Noted.', false],
+    ],
+  );
+});
+
 test('the reader grows the tail when huge tool results leave too few messages for the limit', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'fleet-tr-'));
   const file = transcriptPath('/w', 'g1', home);

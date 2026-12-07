@@ -68,6 +68,7 @@ requires:
 - A prompt typed while Claude works is shown once, where it took effect.
   - A `queued_command` attachment in prompt mode from a human is a `user` message at its place.
   - Prompts still waiting in Claude's own queue (`queue-operation` enqueue without dequeue or remove) come last with `queued: true`; a subagent's `<agent-message` is not one.
+  - A prompt that arrives as a user entry or a `queued_command` attachment leaves the queue by its text, even when a dequeue took another item (Claude logs no dequeue for some task notifications).
 
 > spec: §chat.codex-pi-parse
 - A `codex` rollout and a `pi` session file become :ChatMessage: items too.
