@@ -38,7 +38,7 @@ wins. The command reference for users is [cli.md](cli.md).
   views on the core. `SKILL.md` is the Claude Code skill `fleet skill install` puts in place.
 - **Web server** (`web/server.mjs`, `web/lib/`) — every host runs the same server. It serves its
   own host's sessions, merges in its peers for the whole-fleet view, runs the background loops
-  (auto-naming, briefs, grouping, stack sync, the Slack/GitHub/Productive bridges, the inbox, host
+  (auto-naming, briefs, grouping, stack sync, the Slack/GitHub/Productive/Productive chat bridges, the inbox, host
   load) and serves the static UI. `server.mjs` only wires config → dependencies → API → HTTP server;
   `lib/api.mjs` handles `/api/*` with no UI knowledge, `lib/app.mjs` serves everything else.
   Optional features (operator, memos and meetings, dictation, brain, beads, focus, VS Code, inbox,
@@ -81,7 +81,7 @@ CLI on laptop ──ssh──▶ workstation: fleet --local <same args>
   peer directly can go through another host's relay.
 - **Singletons.** Fleet-wide jobs run on one named host and the others proxy to it: grouping
   (`grouping.host`), the inbox (`inbox.host`), and each bridge (`slack.host`, `github.host`,
-  `productive.host`, with per-host `bridges`).
+  `productive.host`, with per-host `bridges`; `productiveChat.host`).
 - **UI ↔ server.** JSON over HTTP, same origin, polled; hash routing, so only `/` is ever loaded.
   The desktop app and the iOS app are clients of the same API.
 
@@ -194,6 +194,7 @@ table with spec counts is in [plain/README.md](../plain/README.md).
 | Slack connections, rules shared by every connection (bridges, sleep/wake) | `core/slack-connections` |
 | GitHub connections | `core/github-connections` |
 | Productive connections | `core/productive-connections` |
+| Productive chat connections (an external agent runtime) | `core/productive-chat-connections` |
 | Veranda connections | `core/veranda-connections` |
 | Diff reviewer, PR review notes | `core/diff-review` |
 | Spec map | `core/spec-map` |
