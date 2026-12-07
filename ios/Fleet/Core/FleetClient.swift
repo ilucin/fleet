@@ -178,7 +178,7 @@ struct FleetClient {
     /// One segment of a recording; answers once it is stored and transcribed.
     func putMemoSegment(rec: String, n: Int, audio: Data, at: Int?) async throws {
         let r = request("PUT", "/api/memos/recordings/\(rec.pathEscaped)/segments/\(n)", query: at.map { ["at": String($0)] } ?? [:],
-                        body: audio, contentType: VoiceRecorder.mime, timeout: 120)
+                        body: audio, contentType: "audio/mp4", timeout: 120)
         _ = try await send(r)
     }
     /// Make the recording a meeting of a session (it gets the brief and the transcript so far).
