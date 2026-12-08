@@ -16,6 +16,7 @@
 // State (`<fleet state>/inbox.json`): the Slack poller's and the steward's own state.
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { MODEL_ID_RE } from './config.mjs';
@@ -229,21 +230,28 @@ function saveState(file, state) {
 // ------------------------------------------------------------------ tokens
 
 /** What Settings says when the inbox host has no token for any source. */
-export const INBOX_TOKEN_HINT = 'a token for at least one source: FLEET_INBOX_SLACK_TOKEN (a Slack user token, env or Keychain), a Productive API token (tasks.token, tasks.keychain or $PRODUCTIVE_API_TOKEN), or a GitHub login (gh auth login)';
+export const INBOX_TOKEN_HINT = 'a token for at least one source: FLEET_INBOX_SLACK_TOKEN (a Slack user token, env or Keychain), a Productive API token (tasks.token, tasks.keychain, tasks.tokenFile or $PRODUCTIVE_API_TOKEN), or a GitHub login (gh auth login)';
 
 /**
  * Which of the inbox's token sources this host has: `{ slack, productive, github }` booleans. The
  * inbox runs only with at least one (the sessions source alone is not a reason to run it).
  *   slackToken   the Slack user token or null (already looked up)
- *   tasks        config `tasks` ({ token?, keychain? }), as the CLI reads it for `fleet tasks`
+ *   tasks        config `tasks` ({ token?, keychain?, tokenFile? }), as the CLI reads it for `fleet tasks`
+ *   readFile     async (path) => text (for tasks.tokenFile; `~/` is the home)
  *   keychain     async (service) => secret | null (env first, then the Keychain: createKeySource)
  *   gh           async (args) => { stdout } (rejects without a login)
  */
-export async function inboxTokens({ env = process.env, slackToken = null, tasks = null, keychain = async () => null, gh = null } = {}) {
+/** A token file's text; `~/` is the home. */
+async function defaultReadToken(p) {
+  return fs.promises.readFile(p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p, 'utf8');
+}
+
+export async function inboxTokens({ env = process.env, slackToken = null, tasks = null, keychain = async () => null, readFile = defaultReadToken, gh = null } = {}) {
   const productive = Boolean(
     env.FLEET_PRODUCTIVE_TOKEN?.trim() ||
       (typeof tasks?.token === 'string' && tasks.token.trim()) ||
       (typeof tasks?.keychain === 'string' && tasks.keychain.trim() && (await keychain(tasks.keychain.trim()))) ||
+      (typeof tasks?.tokenFile === 'string' && tasks.tokenFile.trim() && (await readFile(tasks.tokenFile.trim()).then((t) => t.trim(), () => ''))) ||
       env.PRODUCTIVE_API_TOKEN?.trim(),
   );
   let github = Boolean(env.GH_TOKEN?.trim() || env.GITHUB_TOKEN?.trim());

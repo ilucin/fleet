@@ -45,8 +45,8 @@ requires:
   - Blank `token` and `keychain` count as unset.
 
 > spec: §tasks.token
-- The Productive token is the first one set of: `$FLEET_PRODUCTIVE_TOKEN`, `tasks.token`, the secret of the keychain item `tasks.keychain` (`security find-generic-password -s <service> -w`), `$PRODUCTIVE_API_TOKEN`.
-  - Without one, a command that reaches Productive fails with exit 1 and ``no Productive API token: run `fleet config set tasks.token <token>` (Productive → Settings → API integrations), or `fleet config set tasks.keychain <service>` for a macOS keychain item that holds it, or set $PRODUCTIVE_API_TOKEN``.
+- The Productive token is the first one set of: `$FLEET_PRODUCTIVE_TOKEN`, `tasks.token`, the secret of the keychain item `tasks.keychain` (`security find-generic-password -s <service> -w`), the trimmed content of the file `tasks.tokenFile` (`~/` is the home), `$PRODUCTIVE_API_TOKEN`.
+  - Without one, a command that reaches Productive fails with exit 1 and ``no Productive API token: run `fleet config set tasks.token <token>` (Productive → Settings → API integrations), or `fleet config set tasks.keychain <service>` for a macOS keychain item that holds it, or `fleet config set tasks.tokenFile <path>` for a file that holds it, or set $PRODUCTIVE_API_TOKEN``.
 
 > spec: §tasks.http
 - Productive is reached over its JSON:API at `$FLEET_PRODUCTIVE_API`, else `https://api.productive.io/api/v2`, with `curl` (`$FLEET_CURL`, else found on `PATH`), 30 s per request.

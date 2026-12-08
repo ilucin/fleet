@@ -115,7 +115,7 @@ exported_concepts:
 > spec: §inbox.tokens
 - At start the :InboxHost:'s :WebServer: looks for a token for each source; the sessions source alone does not run the Inbox.
   - Slack: a :SlackUserToken:.
-  - Productive: `$FLEET_PRODUCTIVE_TOKEN`, `tasks.token`, the secret named by `tasks.keychain` (its environment variable, else the Keychain), or `$PRODUCTIVE_API_TOKEN`.
+  - Productive: `$FLEET_PRODUCTIVE_TOKEN`, `tasks.token`, the secret named by `tasks.keychain` (its environment variable, else the Keychain), the file `tasks.tokenFile`, or `$PRODUCTIVE_API_TOKEN`.
   - GitHub: `$GH_TOKEN`, `$GITHUB_TOKEN`, or a token from `gh auth token`.
   - Without any, the Inbox does not run, and the `inbox` :FeatureMissing: says what it needs.
 

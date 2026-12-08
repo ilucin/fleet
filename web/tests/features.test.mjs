@@ -157,6 +157,8 @@ test('inboxTokens: a Slack user token, a Productive token or a GitHub login; non
   assert.equal(hasInboxToken(none), false);
   assert.equal((await inboxTokens({ env: {}, slackToken: 'xoxp-1' })).slack, true);
   assert.equal((await inboxTokens({ env: { PRODUCTIVE_API_TOKEN: 't' } })).productive, true);
+  assert.equal((await inboxTokens({ env: {}, tasks: { tokenFile: '~/p.token' }, readFile: async (f) => (f === '~/p.token' ? ' pat \n' : '') })).productive, true);
+  assert.equal((await inboxTokens({ env: {}, tasks: { tokenFile: '/nope' }, readFile: async () => { throw new Error('ENOENT'); } })).productive, false);
   assert.equal((await inboxTokens({ env: {}, tasks: { token: 't' } })).productive, true);
   const asked = [];
   const kc = await inboxTokens({ env: {}, tasks: { keychain: 'PRODUCTIVE_TOKEN' }, keychain: async (n) => (asked.push(n), 'secret') });

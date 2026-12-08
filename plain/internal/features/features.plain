@@ -84,7 +84,7 @@ exported_concepts:
 
 > spec: §feat.missing
 - The :FeatureMissing: of each :OptionalFeature: is computed by the :WebServer: that answers, from its own :Config: after §feat.off-normalized and its own keys.
-  - `inbox`: `inbox.host` when no inbox host is set; on the inbox host that runs no inbox, the line `a token for at least one source: FLEET_INBOX_SLACK_TOKEN (a Slack user token, env or Keychain), a Productive API token (tasks.token, tasks.keychain or $PRODUCTIVE_API_TOKEN), or a GitHub login (gh auth login)` when it found no token, else `the inbox running on this server (FLEET_WEB_INBOX is off)`.
+  - `inbox`: `inbox.host` when no inbox host is set; on the inbox host that runs no inbox, the line `a token for at least one source: FLEET_INBOX_SLACK_TOKEN (a Slack user token, env or Keychain), a Productive API token (tasks.token, tasks.keychain, tasks.tokenFile or $PRODUCTIVE_API_TOKEN), or a GitHub login (gh auth login)` when it found no token, else `the inbox running on this server (FLEET_WEB_INBOX is off)`.
   - `inbox` on another :Host:: `inbox.host "<host>" as a peer with a web url` when the inbox host is not a :Peer:; else the inbox host's own `inbox` lines from its `GET /api/features`, each prefixed `<host>: `.
   - That peer answer is read in the background, at most once a minute with a 5-second limit, and never waited for: until it is known, and while the inbox host does not answer, the lines are empty.
   - `operator`: `OPENAI_TEXT_TO_SPEECH_API_KEY` without a text-to-speech key, and `OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY` without a speech-to-text key.

@@ -63,6 +63,8 @@ pub struct Settings {
     pub token: Option<String>,
     /// A macOS keychain item (its service name) that holds the token.
     pub keychain: Option<String>,
+    /// `tokenFile`: a file that holds the token (`~/…` allowed), for a host without a Keychain.
+    pub token_file: Option<String>,
     /// What was wrong with the section; the bad parts fall back to defaults.
     pub problems: Vec<String>,
 }
@@ -130,12 +132,14 @@ impl Settings {
         };
         let token = text("token");
         let keychain = text("keychain");
+        let token_file = text("tokenFile");
         Settings {
             organization,
             projects,
             refresh,
             token,
             keychain,
+            token_file,
             problems,
         }
     }
@@ -153,8 +157,8 @@ impl Settings {
         s
     }
 
-    /// `$FLEET_PRODUCTIVE_TOKEN`, config `tasks.token`, the keychain item `tasks.keychain`,
-    /// `$PRODUCTIVE_API_TOKEN`.
+    /// `$FLEET_PRODUCTIVE_TOKEN`, config `tasks.token`, the keychain item `tasks.keychain`, the
+    /// file `tasks.tokenFile` (a host without a Keychain), `$PRODUCTIVE_API_TOKEN`.
     pub fn token(&self) -> Result<String> {
         let env = |k: &str| {
             std::env::var(k)
@@ -165,14 +169,23 @@ impl Settings {
         env("FLEET_PRODUCTIVE_TOKEN")
             .or_else(|| self.token.clone())
             .or_else(|| self.keychain.as_deref().and_then(keychain_token))
+            .or_else(|| self.token_file.as_deref().and_then(file_token))
             .or_else(|| env("PRODUCTIVE_API_TOKEN"))
             .ok_or_else(|| {
                 Error::exit(
                     1,
-                    "no Productive API token: run `fleet config set tasks.token <token>` (Productive → Settings → API integrations), or `fleet config set tasks.keychain <service>` for a macOS keychain item that holds it, or set $PRODUCTIVE_API_TOKEN",
+                    "no Productive API token: run `fleet config set tasks.token <token>` (Productive → Settings → API integrations), or `fleet config set tasks.keychain <service>` for a macOS keychain item that holds it, or `fleet config set tasks.tokenFile <path>` for a file that holds it, or set $PRODUCTIVE_API_TOKEN",
                 )
             })
     }
+}
+
+/// The trimmed content of `path` (`~/…` allowed), or `None` when it cannot be read or is empty.
+pub(crate) fn file_token(path: &str) -> Option<String> {
+    std::fs::read_to_string(crate::core::tools::expand_tilde(path))
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
 }
 
 /// `security find-generic-password -s <service> -w`: the item's secret, from the default
@@ -1195,6 +1208,27 @@ mod tests {
         assert_eq!(find_status(&l, "pe").unwrap().id, "2");
         assert!(find_status(&l, "p").is_err());
         assert!(find_status(&l, "done").is_err());
+    }
+
+    #[test]
+    fn a_token_file_is_read_trimmed() {
+        let dir = std::env::temp_dir().join(format!("fleet-tasks-token-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("productive.token");
+        std::fs::write(&f, "  pat-123\n").unwrap();
+        let s = Settings::from_value(&serde_json::json!({ "tokenFile": f.display().to_string() }));
+        assert_eq!(
+            s.token_file.as_deref(),
+            Some(f.display().to_string().as_str())
+        );
+        assert_eq!(
+            file_token(&f.display().to_string()).as_deref(),
+            Some("pat-123")
+        );
+        std::fs::write(&f, " \n").unwrap();
+        assert_eq!(file_token(&f.display().to_string()), None);
+        assert_eq!(file_token(&dir.join("missing").display().to_string()), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
