@@ -37,6 +37,7 @@ requires:
   - A thing that plainly asks the :User: to act (a direct question, a request, a promise the :User: made) becomes an `open` item; a doubtful one a `proposed` item with its confidence.
   - The same thing seen again is added as evidence to its item, or merged, never made twice.
   - It closes an item when something shows the :User: did it, with a note that says what showed it (`you replied in the thread at 08:41`), and never without one.
+  - Reactions close nothing on their own: it reads them, closes an item when one shows it done (a ✅ from the one who asked, or from the :User:), naming it in the note, and takes an acknowledgement (👍, 👀) as not done.
   - It gives each item a horizon, an effort and minutes, and keeps `today` in the order it would work in.
   - It answers the :User:'s messages in two or three plain sentences, in `language`, after making the changes they ask for.
   - It writes titles, whys and notes in `language`, and never sends, drafts or reacts anywhere.
@@ -60,7 +61,7 @@ requires:
 
 > spec: §stew.events
 - The Inbox adds a :StewardEvent: for each of these, and each text names the item as `#<id> “<title>”`.
-  - An open Slack conversation with messages from someone else new since the last :Digest:: its ref, channel label and url, then the root and up to the last 5 messages, each `<name>: <text>` (the :User:'s as `me`), each cut to 300 characters.
+  - An open Slack conversation with messages from someone else, or reactions, new since it was last handed over: its ref, channel label and url, then the root and up to the last 5 messages, each `<name>: <text>` (the :User:'s as `me`), each cut to 300 characters, then one line per reaction, `reaction :<emoji>: by <names> on the newest message|the thread root`.
   - :TrackedEvidence: that stopped being live on an item with other evidence: `<ref> no longer reported on #<id> “<title>”`.
   - A create, close or reopen by `rule` or `session`: `Rule <op> #<id> “<title>”: <note>`.
   - A change by the :User:: accept, drop, close, reopen, merge, move between horizons, a new item, and each undo of a steward change as `You undid the steward's <op> of #<id> “<title>”`.

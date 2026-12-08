@@ -1,6 +1,7 @@
 // The inbox's Slack poller (lib/inbox-slack.mjs): conversations from search, answered ones closed
 // without a model, new messages handed to the steward once. A fake Slack API; no network, no model.
 import test from 'node:test';
+import { slackEventText } from '../lib/inbox-steward.mjs';
 import assert from 'node:assert/strict';
 
 import {
@@ -31,9 +32,9 @@ test('conversationOf: a thread by its root, a DM top level by its channel, a cha
   assert.deepEqual([c.key, c.root, c.label], ['slack:C1:2.0', '2.0', '#dev']);
 });
 
-test('conversationState: closed when the user wrote last or reacted; open with what came after', () => {
+test('conversationState: closed when the user wrote last; a reaction keeps it open; open with what came after', () => {
   assert.equal(conversationState([{ user: 'U1', ts: '1' }, { user: ME, ts: '2' }], ME).open, false);
-  assert.equal(conversationState([{ user: 'U1', ts: '1', reactions: [{ name: 'white_check_mark', users: [ME] }] }], ME).reason, 'reacted');
+  assert.equal(conversationState([{ user: 'U1', ts: '1', reactions: [{ name: 'white_check_mark', users: [ME] }] }], ME).open, true);
   const st = conversationState([{ user: 'U1', ts: '1' }, { user: ME, ts: '2' }, { user: 'U2', ts: '3' }, { user: 'U1', ts: '4', bot_id: 'B' }], ME);
   assert.equal(st.open, true);
   assert.equal(st.lastOther.ts, '3');
@@ -143,22 +144,26 @@ test('§inbox.slack-conversation, §inbox.slack-close: a reply in a DM message\'
   assert.deepEqual(r.closed, { 'slack:D3': 'answered' });
 });
 
-test('§inbox.slack-close: a done reaction from anyone on the question or its thread root closes it as done', async () => {
+test('§inbox.slack-close, §stew.events: reactions close nothing by rule; new ones go to the steward once', async () => {
   const root = ts(100);
   const channels = { [`C2:${root}`]: [{ user: 'U2', ts: root, text: 'deploy?' }] };
   const search = { mention: [{ ts: root, user: 'U2', permalink: `https://x.slack.com/archives/C2/p1`, channel: { id: 'C2', name: 'dev' } }] };
   const { api } = fakeSlack({ search, channels });
   const clock = { t: T0 };
   const poller = createSlackPoller({ api, state: emptySlackState(), now: () => clock.t });
-  assert.equal((await poller.poll()).signals.length, 1);
-  channels[`C2:${root}`].push({ user: 'U2', ts: ts(50), text: 'ping', thread_ts: root });
-  channels[`C2:${root}`][0].reactions = [{ name: 'white_check_mark::skin-tone-2', users: ['U2'], count: 1 }];
+  assert.equal((await poller.poll()).fresh.length, 1);
   search.mention = [];
+  channels[`C2:${root}`][0].reactions = [{ name: 'white_check_mark', users: ['U2', ME], count: 2 }];
   clock.t += 2 * 60e3;
-  const r = await poller.poll();
-  assert.equal(r.signals.length, 0);
-  assert.deepEqual(r.closed, { [`slack:C2:${root}`]: 'done' });
-  assert.equal(conversationState([{ user: 'U2', ts: '1', text: 'x', reactions: [{ name: 'eyes', users: ['U2'] }] }], ME).open, true, 'any other reaction is no answer');
+  let r = await poller.poll();
+  assert.deepEqual(r.closed, {});
+  assert.equal(r.signals.length, 1, 'still open: the steward decides');
+  assert.deepEqual(r.fresh.map((f) => f.reactions), [[':white_check_mark: by Bo, me on the newest message']]);
+  assert.match(slackEventText(r.fresh[0]), /\nreaction :white_check_mark: by Bo, me on the newest message\n<\/untrusted>$/);
+  clock.t += 2 * 60e3;
+  r = await poller.poll();
+  assert.equal(r.fresh.length, 0, 'the same reactions are not handed over again');
+  assert.equal(conversationState([{ user: 'U2', ts: '1', text: 'x', reactions: [{ name: '+1', users: [ME] }] }], ME).open, true, 'even the user\'s own reaction is no rule close');
 });
 
 test('§inbox.slack-close: a conversation quiet for 14 days drops off as quiet', async () => {

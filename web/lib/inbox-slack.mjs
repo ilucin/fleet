@@ -7,10 +7,9 @@
 //      user answered, and the threads they take part in)
 //   2. every touched conversation, every open one and every thread the user posted in lately
 //      (watched for TRACK_MS) is re-read: a DM's channel history, a channel message's thread
-//   3. a conversation is closed when the newest message from a person is the user's, the user
-//      reacted to it, or anyone marked it (or a thread's root) done with a check reaction — at
-//      once, no model. A DM's top level includes the threads under its latest messages: a reply
-//      there answers the DM
+//   3. a conversation is closed when the newest message from a person is the user's — at once, no
+//      model. A DM's top level includes the threads under its latest messages: a reply there
+//      answers the DM. Reactions close nothing by rule: they go to the steward, which reads them
 //   4. an open conversation whose newest message from someone else is new since it was last handed
 //      to the steward is handed over again (root + last messages)
 //
@@ -36,8 +35,6 @@ export const DIGEST_MESSAGES = 8;
 export const DIGEST_CHARS = 500;
 /** Messages from people handed to the steward per conversation (besides its root). */
 export const STEWARD_MESSAGES = 5;
-/** Reactions that mark a request done, from anyone. */
-export const DONE_REACTIONS = ['white_check_mark', 'heavy_check_mark', 'ballot_box_with_check', 'done', 'check', 'checked'];
 /** A DM's top level is read with the threads under this many of its latest threaded messages. */
 export const DM_THREADS = 5;
 /** A conversation nobody wrote in for this long drops off. */
@@ -75,17 +72,11 @@ export function conversationOf(match) {
  * message from a person is not the user's and the user has not reacted to it; `since` = the
  * messages after the user's last one. Pure.
  */
-export function conversationState(messages, me, root = null) {
+export function conversationState(messages, me) {
   const human = (messages ?? []).filter(isHuman);
   const last = human.at(-1);
   if (!last) return { open: false, reason: 'empty' };
   if (last.user === me) return { open: false, reason: 'answered' };
-  if ((last.reactions ?? []).some((r) => (r.users ?? []).includes(me))) return { open: false, reason: 'reacted' };
-  const done = (m) => (m?.reactions ?? []).some((r) => DONE_REACTIONS.includes(String(r.name).split('::')[0]) && (r.users?.length ?? r.count ?? 0) > 0);
-  // Marked done (✅ and the like) by anyone: the newest message, its thread's root, or (in a DM) the
-  // top-level message whose thread it is.
-  const rootOf = last.thread_ts && last.thread_ts !== last.ts ? (messages ?? []).find((m) => m.ts === last.thread_ts) : null;
-  if (done(last) || done(rootOf) || (root && done((messages ?? []).find((m) => m.ts === root)))) return { open: false, reason: 'done' };
   let mine = -1;
   for (let i = human.length - 1; i >= 0; i--) if (human[i].user === me) { mine = i; break; }
   return { open: true, lastOther: last, since: human.slice(mine + 1), answeredBefore: mine >= 0, human };
@@ -117,7 +108,7 @@ export const emptySlackState = () => ({ at: null, me: null, meName: null, base: 
  *   api        lib/slack.mjs createSlackApi with the user token → (method, params) => body
  *   state      the persisted poller state (emptySlackState()), changed in place
  * → { poll(): Promise<{ signals, closed, fresh, fetched, errors }>, signals() }
- *   closed: ref → 'answered' | 'done' | 'quiet' for conversations that closed in this poll
+ *   closed: ref → 'answered' | 'quiet' for conversations that closed in this poll
  *   fresh:  conversations with messages from someone else new since they were last handed over,
  *           `{ ref, label, url, messages: [{ name, me, text }] }` (marked handed over)
  */
@@ -231,9 +222,9 @@ export function createSlackPoller({ api, state, now = Date.now, log = () => {}, 
     const errors = await pool([...touched.values()], async (c) => {
       const messages = await read(c);
       fetched++;
-      const st = conversationState(messages, me, c.root);
+      const st = conversationState(messages, me);
       if (!st.open) {
-        if (state.convs[c.key]) closed[c.key] = st.reason === 'done' ? 'done' : 'answered';
+        if (state.convs[c.key]) closed[c.key] = 'answered';
         delete state.convs[c.key];
         return;
       }
@@ -242,6 +233,16 @@ export function createSlackPoller({ api, state, now = Date.now, log = () => {}, 
       for (const id of ids) await nameOf(id);
       if (c.dm && c.label === 'DM') c.label = `DM with ${state.names[st.lastOther.user] ?? st.lastOther.user}`;
       const rootMsg = c.root ? messages.find((m) => m.ts === c.root) : null;
+      // Reactions on the newest message from someone else and on its thread's root: the steward reads them.
+      const threadRoot = st.lastOther.thread_ts && st.lastOther.thread_ts !== st.lastOther.ts ? messages.find((m) => m.ts === st.lastOther.thread_ts) : rootMsg;
+      const reactions = [];
+      for (const [m, what] of [[st.lastOther, 'the newest message'], ...(threadRoot && threadRoot !== st.lastOther ? [[threadRoot, 'the thread root']] : [])]) {
+        for (const r of m.reactions ?? []) {
+          const by = [];
+          for (const u of r.users ?? []) by.push(u === me ? 'me' : await nameOf(u));
+          reactions.push(`:${r.name}: by ${by.join(', ') || 'someone'} on ${what}`);
+        }
+      }
       // The user's own replies stay in: without them an answered question looks open.
       const tail = st.human.slice(-DIGEST_MESSAGES);
       const digest = [...(rootMsg && !tail.includes(rootMsg) ? [rootMsg] : []), ...tail].map((m) => ({
@@ -261,6 +262,7 @@ export function createSlackPoller({ api, state, now = Date.now, log = () => {}, 
         from: state.names[st.lastOther.user] ?? st.lastOther.user,
         url: permalink(state.base, c.channel, st.lastOther.ts, c.root ?? (st.lastOther.thread_ts !== st.lastOther.ts ? st.lastOther.thread_ts : null)),
         answeredBefore: st.answeredBefore,
+        reactions,
         digest,
       };
     });
@@ -278,11 +280,13 @@ export function createSlackPoller({ api, state, now = Date.now, log = () => {}, 
     // New messages from someone else since the last hand-over go to the steward.
     const handed = [];
     for (const c of Object.values(state.convs)) {
-      if (state.told[c.key] === c.lastTs) continue;
+      // New messages, or new reactions, since the last hand-over.
+      const seen = c.reactions?.length ? `${c.lastTs}|${c.reactions.join(';')}` : c.lastTs;
+      if (state.told[c.key] === seen) continue;
       const root = c.root ? c.digest.find((m) => m.root) ?? null : null;
       const tail = c.digest.filter((m) => !m.root).slice(-STEWARD_MESSAGES);
-      handed.push({ ref: c.key, label: c.label, url: c.url, messages: [...(root ? [root] : []), ...tail].map((m) => ({ name: m.who, me: m.who === 'me', text: m.text })) });
-      state.told[c.key] = c.lastTs;
+      handed.push({ ref: c.key, label: c.label, url: c.url, reactions: c.reactions ?? [], messages: [...(root ? [root] : []), ...tail].map((m) => ({ name: m.who, me: m.who === 'me', text: m.text })) });
+      state.told[c.key] = seen;
     }
     state.at = started;
     return { signals: signals(), closed, fresh: handed, fetched, errors: errors.length };
