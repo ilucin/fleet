@@ -200,7 +200,7 @@ exported_concepts:
 - `POST /api/inbox/items` with `{ title, why?, horizon?, effort?, minutes?, due?, state?, confidence?, evidence?, by? }` creates an item and answers 201 `{ item }`.
   - `state` is `open` or `proposed`; `by` is `user` (the default) or `steward`, and is the change's actor.
   - Each `evidence` entry needs a `source` and either a `ref` or a `title`; one without `ref` gets `<source>:<n>`, unique.
-  - An evidence `ref` that is already on an `open` or `proposed` item answers 409 `<ref> is already on item #<id>`.
+  - An evidence `ref` that is already on an `open` or `proposed` item answers 409 `<ref> is already on item #<id>`, except a Slack ref: one conversation (a DM) can carry several asks, each its own item.
   - The new item goes last in its horizon.
 
 > spec: §inbox.item-checks

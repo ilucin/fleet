@@ -127,7 +127,10 @@ test('§inbox.item-checks, §inbox.create-route: messages and the ref conflict',
   const { l } = ledgerAt();
   const a = l.create({ title: 'One', evidence: [{ source: 'slack', ref: 'slack:D1' }] });
   assert.equal(a.state, 'open');
-  assert.throws(() => l.create({ title: 'Two', evidence: [{ source: 'slack', ref: 'slack:D1' }] }), /slack:D1 is already on item #1/);
+  // One DM, two asks: a Slack ref may be on several items; any other ref may not.
+  assert.equal(l.create({ title: 'Two', evidence: [{ source: 'slack', ref: 'slack:D1' }] }).evidence[0].ref, 'slack:D1');
+  l.create({ title: 'PR', evidence: [{ source: 'github', ref: 'pr:u1' }] });
+  assert.throws(() => l.create({ title: 'PR again', evidence: [{ source: 'github', ref: 'pr:u1' }] }), /pr:u1 is already on item #3/);
   const b = l.create({ title: 'Promise', evidence: [{ source: 'user', title: 'told the steward' }] });
   assert.equal(b.evidence[0].ref, 'user:1');
   assert.throws(() => l.update(99, { title: 'x' }), /no inbox item #99/);

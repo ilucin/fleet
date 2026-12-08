@@ -378,7 +378,8 @@ export function createLedger({ file, now = Date.now }) {
   function withRefs(evidence, ownId = null) {
     return evidence.map((e) => {
       const ref = e.ref ?? uniqueRef(e.source);
-      const owner = refOwner(ref);
+      // A Slack conversation (one DM) may carry several asks: its ref may be on several items.
+      const owner = e.source === 'slack' ? null : refOwner(ref);
       if (owner && owner.item !== ownId) throw new LedgerError(`${ref} is already on item #${owner.item}`, 409);
       return { ...e, ref, live: TRACKED.has(e.source) ? (e.live ?? true) : null };
     });
