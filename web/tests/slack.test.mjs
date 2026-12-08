@@ -11,6 +11,7 @@ import { createApi } from '../lib/api.mjs';
 import { createHttpServer } from '../lib/app.mjs';
 import { normalizeConfig } from '../lib/config.mjs';
 import {
+  HELD_MARK,
   createSlackApi,
   BLOCKED_AFTER_MS,
   blockedWhat,
@@ -32,6 +33,7 @@ const SID = 'aaaaaaaa-0000-0000-0000-000000000001';
 const OTHER = 'bbbbbbbb-0000-0000-0000-000000000002';
 const THREAD = '1700000000.123456';
 const URL_ = 'https://team.slack.com/archives/C0123ABCDEF/p1700000000123456';
+const CHANNEL_URL = 'https://team.slack.com/archives/C0123ABCDEF';
 
 function fakeSlack() {
   const calls = [];
@@ -62,7 +64,7 @@ function fakeSlack() {
 
 const bridges = new Set(); // every fixture's bridge, for settle()
 
-function fixture(t, { status = 'idle', download = null, settings = { owner: 'UOWNER' }, spawn = null, restore = null, sleepSession = null, defaultKeep = undefined, self = null, sessionUrl = null, dir: reuse = null } = {}) {
+function fixture(t, { status = 'idle', download = null, settings = { owner: 'UOWNER' }, spawn = null, runBot = null, restore = null, sleepSession = null, defaultKeep = undefined, self = null, sessionUrl = null, dir: reuse = null } = {}) {
   const dir = reuse ?? fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-slack-'));
   if (!reuse) t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const slack = fakeSlack();
@@ -79,6 +81,7 @@ function fixture(t, { status = 'idle', download = null, settings = { owner: 'UOW
     listSessions: async () => sessions,
     send: async (s, text) => void sent.push({ id: s.session_id, text }),
     spawn,
+    runBot,
     restore,
     sleepSession,
     ...(defaultKeep ? { defaultKeep } : {}),
@@ -391,8 +394,10 @@ test('several owners (slack.owners): each is marked; the blocked DM goes to the 
 test('two sessions on one app: each gets the other\'s posts, marked, never its own or the bridge\'s; posts as "<app> (<session>)"', async (t) => {
   const fx = fixture(t);
   fx.slack.handlers['bots.info'] = () => ({ bot: { id: 'B1', name: 'Mac Studio' } });
+  // A follows the thread, B the whole channel (and posts in A's thread).
   const a = await fx.bridge.link({ session: SID, url: URL_, minutes: 60, host: 'h' });
-  const b = await fx.bridge.link({ session: OTHER, url: URL_, minutes: 60, host: 'h' });
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  const b = await fx.bridge.link({ session: OTHER, url: CHANNEL_URL, minutes: 60, host: 'h' });
   await fx.bridge.tick();
   fx.advance(10_000);
   await fx.bridge.tick(); // both intros in
@@ -407,7 +412,7 @@ test('two sessions on one app: each gets the other\'s posts, marked, never its o
   const ts = '1792779999.000099';
   await fx.bridge.handleEvent(posted({ ts }, 'The owner says: fix forward'));
   fx.slack.handlers['chat.postMessage'] = () => ({ ts });
-  await fx.bridge.reply({ link: b.id, text: 'The owner says: fix forward', pane: '%6' });
+  await fx.bridge.reply({ link: b.id, text: 'The owner says: fix forward', thread: THREAD, pane: '%6' });
   // The bridge's own notice (no session posted it): nobody.
   await fx.bridge.handleEvent(posted({ ts: '1792779999.000100' }, ':double_vertical_bar: _Paused_'));
   fx.advance(10_000);
@@ -417,7 +422,7 @@ test('two sessions on one app: each gets the other\'s posts, marked, never its o
   assert.doesNotMatch(toA, /Paused/);
   assert.equal(fx.sent.filter((x) => x.id === OTHER).length, 1, 'B: its intro only — not its own post, not A\'s (B never posted before A did… and A\'s came first)');
   const { links } = await fx.bridge.list();
-  assert.equal(links.find((l) => l.id === b.id).pending, 1, 'A\'s post waits in B as context');
+  assert.equal(links.find((l) => l.id === b.id).pending, 1, 'A\'s post waits in B as context (A\'s thread is A\'s)');
 
   // History: B's post is a session's, not "you", for A.
   fx.slack.handlers['conversations.replies'] = () => ({ messages: [{ ts, thread_ts: THREAD, user: 'UBOT', bot_id: 'B1', subtype: 'bot_message', text: 'x' }, { ts: ra.ts, thread_ts: THREAD, user: 'UBOT', bot_id: 'B1', text: 'y' }] });
@@ -428,10 +433,11 @@ test('two sessions on one app: each gets the other\'s posts, marked, never its o
 test('two sessions answering each other: at most 5 wakes per 10 min, the rest is context', async (t) => {
   const fx = fixture(t);
   const a = await fx.bridge.link({ session: SID, url: URL_, minutes: 60, host: 'h' });
-  const b = await fx.bridge.link({ session: OTHER, url: URL_, minutes: 60, host: 'h' });
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  const b = await fx.bridge.link({ session: OTHER, url: CHANNEL_URL, minutes: 60, host: 'h' });
   await fx.bridge.reply({ link: a.id, text: 'hi', pane: '%5' });
   for (let i = 0; i < 7; i++) {
-    const r = await fx.bridge.reply({ link: b.id, text: `ping ${i}`, pane: '%6' });
+    const r = await fx.bridge.reply({ link: b.id, text: `ping ${i}`, thread: THREAD, pane: '%6' });
     await fx.bridge.handleEvent({ type: 'message', channel: 'C0123ABCDEF', ts: r.ts, thread_ts: THREAD, user: 'UBOT', bot_id: 'B1', text: `ping ${i}` });
   }
   // What A's link holds: 5 that wake it, 2 capped (context only).
@@ -439,7 +445,7 @@ test('two sessions answering each other: at most 5 wakes per 10 min, the rest is
   const pending = (st.links ?? st).find((l) => l.id === a.id).pending;
   assert.deepEqual(pending.map((m) => Boolean(m.capped)), [false, false, false, false, false, true, true]);
   fx.advance(11 * 60_000);
-  const r = await fx.bridge.reply({ link: b.id, text: 'later', pane: '%6' });
+  const r = await fx.bridge.reply({ link: b.id, text: 'later', thread: THREAD, pane: '%6' });
   await fx.bridge.handleEvent({ type: 'message', channel: 'C0123ABCDEF', ts: r.ts, thread_ts: THREAD, user: 'UBOT', bot_id: 'B1', text: 'later' });
   const st2 = JSON.parse(fs.readFileSync(path.join(fx.dir, 'slack-links.json'), 'utf8'));
   assert.equal((st2.links ?? st2).find((l) => l.id === a.id).pending.at(-1).capped, false);
@@ -1570,4 +1576,150 @@ test('parseReadTarget: a link, a channel mention, a channel id or a channel name
   assert.deepEqual(parseReadTarget('team_x.2'), { name: 'team_x.2' });
   assert.throws(() => parseReadTarget('two words'), /not a Slack link, channel name/);
   assert.throws(() => parseReadTarget(''), /not a Slack link, channel name/);
+});
+
+test('§slack.one-per-place: a thread, a channel or a DM has one session; another is refused with who holds it, until that link ends', async (t) => {
+  const fx = fixture(t);
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  const a = await fx.bridge.link({ session: SID, url: URL_, minutes: 60, host: 'h' });
+  await assert.rejects(fx.bridge.link({ session: OTHER, url: URL_, minutes: 60, host: 'h' }), (err) => {
+    assert.equal(err.status, 409);
+    assert.ok(err.message.includes(HELD_MARK));
+    assert.match(err.message, new RegExp(`^this thread is already connected to artifacts-demo on h \\(${a.id}\\) — one session per place: disconnect it first \\(fleet slack disconnect ${a.id}\\)$`));
+    return true;
+  });
+  // The same session again: a renewal, not a second link.
+  assert.equal((await fx.bridge.link({ session: SID, url: URL_, minutes: 90, host: 'h' })).renewed, true);
+  // The whole channel is another place: one session there too.
+  const c = await fx.bridge.link({ session: OTHER, url: CHANNEL_URL, minutes: 60, host: 'h' });
+  await assert.rejects(fx.bridge.link({ session: SID, url: CHANNEL_URL, minutes: 60, host: 'h' }), { status: 409, message: /^this channel is already connected to other/ });
+  // Once a link ends, its place is free.
+  await fx.bridge.unlink(c.id);
+  assert.equal((await fx.bridge.link({ session: SID, url: CHANNEL_URL, minutes: 60, host: 'h' })).session, SID);
+  // A relink of an ended link to a place someone else holds now: refused too.
+  await assert.rejects(fx.bridge.relink(c.id), { status: 409 });
+  assert.equal((await fx.bridge.list()).links.length, 2);
+});
+
+test('§slack.thread-owner: a thread with a link of its own reaches the channel\'s link as context only, marked; it is the channel\'s again once that link ends', async (t) => {
+  const fx = fixture(t);
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  const chan = await fx.bridge.link({ session: SID, url: CHANNEL_URL, minutes: 60, mode: 'proactive', host: 'h' });
+  const thread = await fx.bridge.link({ session: OTHER, url: URL_, minutes: 60, mode: 'proactive', host: 'h' });
+  await fx.bridge.tick();
+  fx.advance(10_000);
+  await fx.bridge.tick(); // both intros in
+  assert.match(fx.sent.find((x) => x.id === SID).text, /A thread another session follows through a connection of its own is that session's to answer/);
+  assert.doesNotMatch(fx.sent.find((x) => x.id === OTHER).text, /A thread another session follows/);
+  const before = fx.sent.length;
+  // A mention in the thread: the thread's session answers; the channel's is not woken, no 👀 from it.
+  await fx.bridge.handleEvent(msg(1, '<@UBOT> can you check?'));
+  for (let i = 0; i < 2; i++) {
+    fx.advance(10_000);
+    await fx.bridge.tick();
+  }
+  assert.deepEqual(fx.sent.slice(before).map((x) => x.id), [OTHER]);
+  assert.match(fx.sent.at(-1).text, /can you check\?/);
+  assert.equal((await fx.bridge.list()).links.find((l) => l.id === chan.id).pending, 1, 'kept as context');
+  // Something new in the channel wakes the channel's session, the thread's message along, marked.
+  await fx.bridge.handleEvent({ type: 'message', channel: 'C0123ABCDEF', ts: '1792778300.000001', user: 'U1', text: 'deploy is red' });
+  fx.advance(10_000);
+  await fx.bridge.tick();
+  const toChan = fx.sent.at(-1);
+  assert.equal(toChan.id, SID);
+  assert.match(toChan.text, new RegExp(`thread ${THREAD} \\(followed by session "other" through ${thread.id}: it answers there — context for you\\):\\n@you can you check\\?`));
+  assert.doesNotMatch(toChan.text.split('\n').find((l) => l.includes(`thread ${THREAD}`)), /mentions you/);
+  assert.match(toChan.text, /deploy is red/);
+  // The thread's link ends: its thread is the channel's again.
+  await fx.bridge.unlink(thread.id);
+  const n = fx.sent.length;
+  await fx.bridge.handleEvent(msg(2, 'anyone?'));
+  fx.advance(10_000);
+  await fx.bridge.tick();
+  assert.equal(fx.sent.length, n + 1);
+  assert.equal(fx.sent.at(-1).id, SID);
+  assert.doesNotMatch(fx.sent.at(-1).text, /followed by session/);
+});
+
+test('§slack.keep-forever: a session kept awake for good is brought back as soon as it is gone, quietly, and told it was', async (t) => {
+  const restores = [];
+  let fx = null;
+  fx = fixture(t, {
+    restore: async (args) => {
+      restores.push(args);
+      fx.sessions.unshift({ session_id: SID, name: 'artifacts-demo', status: 'idle', handle: '%5', backend: 'tmux' });
+      return { restored: [{ session: 'artifacts-demo', launched: [{ sessionId: SID }] }], failed: [] };
+    },
+  });
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  const link = await fx.bridge.link({ session: SID, url: CHANNEL_URL, minutes: 'forever', keep: 'forever', host: 'h' });
+  assert.equal(link.keep, 0);
+  assert.equal(link.sleepsAfter, null);
+  await fx.bridge.tick(); // the intro
+  fx.sessions.shift(); // its process ended (a reboot, a crash)
+  fx.advance(61_000);
+  await fx.bridge.tick();
+  assert.deepEqual(restores, [[SID]], 'brought back with no message waiting');
+  assert.equal(fx.slack.calls.filter((c) => c.method === 'chat.postMessage').length, 0, 'nobody told in Slack');
+  fx.advance(61_000);
+  await fx.bridge.tick();
+  assert.match(fx.sent.at(-1).text, /^\[slack sl-[0-9a-f]{6}\] Your session stopped and was brought back[^]*CronCreate/);
+  const n = fx.sent.length;
+  fx.advance(61_000);
+  await fx.bridge.tick();
+  assert.equal(fx.sent.length, n, 'told once');
+});
+
+test('§slack.takeover: a resident bot\'s link that cannot be restored is taken over by that bot, started again from its recipe; when it cannot, the link ends', async (t) => {
+  const runs = [];
+  let fail = null;
+  let fx = null;
+  fx = fixture(t, {
+    restore: async () => {
+      throw notDormant();
+    },
+    spawn: async () => assert.fail('never the generic spawn for a bot\'s link'),
+    runBot: async (host, name, link) => {
+      runs.push({ host, name, link });
+      if (fail) throw new Error(fail);
+      fx.sessions.push({ session_id: 'dddddddd-0000-0000-0000-000000000004', name: 'desk', tmux_session: 'desk', status: 'idle', handle: '%9', backend: 'tmux' });
+      return { name, tmuxSession: 'desk', run: { id: 'r2' }, prompt: 'Run bots/desk/channel.md.' };
+    },
+  });
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  const link = await fx.bridge.link({ session: SID, url: CHANNEL_URL, minutes: 'forever', keep: 'forever', bot: 'desk', host: 'h' });
+  assert.equal(link.bot, 'desk');
+  await fx.bridge.tick();
+  fx.sessions.shift();
+  for (let i = 0; i < 3; i++) {
+    fx.advance(61_000);
+    await fx.bridge.tick();
+  }
+  await settle();
+  assert.deepEqual(runs, [{ host: 'h', name: 'desk', link: link.id }]);
+  const v = (await fx.bridge.list()).links[0];
+  assert.equal(v.id, link.id);
+  assert.equal(v.session, 'dddddddd-0000-0000-0000-000000000004');
+  fx.advance(10_000);
+  await fx.bridge.tick();
+  const intro = fx.sent.at(-1);
+  assert.equal(intro.id, 'dddddddd-0000-0000-0000-000000000004');
+  assert.match(intro.text, /new session taking over the connection[^]*Your standing instructions for this connection[^]*\nRun bots\/desk\/channel\.md\.$/);
+
+  // Its session gone again, and the bot cannot start: the link ends; the bot's tick starts it afresh.
+  fail = 'desk: paused — nothing started';
+  fx.sessions.pop();
+  for (let i = 0; i < 3; i++) {
+    fx.advance(61_000);
+    await fx.bridge.tick();
+  }
+  const after = await fx.bridge.list();
+  assert.equal(after.links.length, 0);
+  assert.equal(after.ended[0].endReason, 'gone');
+  assert.equal(after.ended[0].bot, 'desk');
+});
+
+test('link: bot must be a bot name', async (t) => {
+  const fx = fixture(t);
+  await assert.rejects(fx.bridge.link({ session: SID, url: URL_, minutes: 60, host: 'h', bot: 'no spaces' }), { status: 400, message: /bot must be a bot name/ });
 });

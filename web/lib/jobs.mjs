@@ -71,11 +71,21 @@ export function createJobs({ cli, self, home = os.homedir(), exists = fs.existsS
     }
   }
 
-  /** POST run `{ force? }` → `{ host, name, output }`. 409 while a session of the job works. */
+  /**
+   * POST run `{ force?, takeover? }` → `{ host, name, output }`. 409 while a session of the job works.
+   * `takeover`: the Slack connection (`sl-…`) of a resident bot whose session is gone for good — its
+   * bridge starts the bot again without a new connection and moves that one to it; the answer adds
+   * `run`, `tmuxSession` and `prompt` (§slack.takeover).
+   */
   async function runNow(name, body) {
     if (!validJobName(name)) return { status: 400, body: { error: 'bad job name' } };
     if (body?.force != null && typeof body.force !== 'boolean') return { status: 400, body: { error: 'force must be true or false' } };
+    if (body?.takeover != null && (typeof body.takeover !== 'string' || !/^sl-[0-9a-f]{6}$/.test(body.takeover))) return { status: 400, body: { error: 'takeover must be a Slack connection id like sl-xxxxxx' } };
     try {
+      if (body?.takeover) {
+        const r = await cli.jobTakeOver(name, body.takeover);
+        return { status: 200, body: { host: self, name, output: `→ ${name} — run ${r?.run?.id ?? '?'} in tmux session ${r?.tmuxSession ?? '?'}`, ...r } };
+      }
       const output = await cli.jobRunNow(name, { force: body?.force === true, ignoreLoad: body?.ignoreLoad === true });
       return { status: 200, body: { host: self, name, output } };
     } catch (err) {

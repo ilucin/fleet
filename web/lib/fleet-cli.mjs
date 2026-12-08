@@ -646,6 +646,15 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
     return out.trim();
   }
 
+  /**
+   * A resident bot started again for its Slack connection `link` (a takeover, no new connection):
+   * `fleet --local jobs run --takeover <link> --json <name>` → `{ run, tmuxSession, prompt }`.
+   */
+  async function jobTakeOver(name, link, { timeoutMs: t = 60 * 1000 } = {}) {
+    const out = await jobsRun(['run', '--takeover', String(link), '--json', '--', String(name)], t);
+    return parseJson(out.trim(), 'fleet jobs run --takeover', (v) => v && typeof v === 'object' && !Array.isArray(v));
+  }
+
   /** Pause / resume: `fleet --local jobs enable|disable <name>` → its one-line report. */
   async function jobSetEnabled(name, enabled, { timeoutMs: t = 15 * 1000 } = {}) {
     const out = await jobsRun([enabled ? 'enable' : 'disable', '--', String(name)], t);
@@ -770,6 +779,7 @@ export function createFleetCli({ run, bin = 'fleet', timeoutMs = 8000 } = {}) {
     jobs,
     jobShow,
     jobRunNow,
+    jobTakeOver,
     jobSetEnabled,
     jobSetRetention,
     schedule,

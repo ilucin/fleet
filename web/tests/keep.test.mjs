@@ -6,11 +6,14 @@ import { connectionsConfig, normalizeConfig } from '../lib/config.mjs';
 import { createApi } from '../lib/api.mjs';
 import { createHttpServer } from '../lib/app.mjs';
 
-test('parseKeep: durations, never, default, not given', () => {
+test('parseKeep: durations, forever, default, not given', () => {
   assert.equal(parseKeep(undefined), undefined);
   assert.equal(parseKeep(null), null);
   assert.equal(parseKeep('default'), null);
-  assert.equal(parseKeep('never'), 0);
+  assert.equal(parseKeep('forever'), 0);
+  assert.equal(parseKeep('Forever'), 0);
+  assert.equal(parseKeep('never'), 0, 'its older spelling');
+  assert.equal(parseKeep('0'), 0);
   assert.equal(parseKeep(0), 0);
   assert.equal(parseKeep('30m'), 30);
   assert.equal(parseKeep('2h'), 120);

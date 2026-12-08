@@ -356,7 +356,7 @@ function bridgeMap(raw, section) {
  * opens a new session for it, linked to the PR (lib/github.mjs). Read only on the bridge's own
  * server. `{ dir?, model?, harness?, keep?, task?, from }` — `dir` a spawn dir (`~/…` is this
  * host's home), `keep` how long an idle session stays open (a duration like 12h or 1d, or
- * "never"; default: `connections.keep`), `from` the GitHub logins whose request may start one ("anyone" for
+ * "forever"; default: `connections.keep`), `from` the GitHub logins whose request may start one ("anyone" for
  * everyone), `repos` the repositories (`owner/name`, or `owner/*` for all of an owner's) whose PRs
  * start one whoever asked (a reviewer CODEOWNERS or a team's auto-assignment picks). Either match is
  * enough; both empty = nobody. Both compare case-insensitively.
@@ -381,15 +381,15 @@ export function githubSpawn(raw) {
     if (Array.isArray(raw.repos) && raw.repos.every((r) => typeof r === 'string' && GH_REPO_RE.test(r.trim()))) repos = raw.repos.map((r) => r.trim());
     else throw new Error('config.github.spawn.repos must be a list of repositories like "owner/name" or "owner/*"');
   }
-  // Unset: the session follows `connections.keep` (null); "never": 0.
+  // Unset: the session follows `connections.keep` (null); "forever" (or the older "never"): 0.
   let keep = null;
   if (raw.keep != null && raw.keep !== '') {
     const k = String(raw.keep).trim().toLowerCase();
-    if (k === 'never' || k === '0') keep = 0;
+    if (k === 'forever' || k === 'never' || k === '0') keep = 0;
     else {
       const m = /^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m?)?$/.exec(k);
       const mins = m && (m[1] || m[2] || m[3]) ? Number(m[1] ?? 0) * 1440 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0) : NaN;
-      if (!Number.isFinite(mins) || mins < 10 || mins > 30 * 1440) throw new Error('config.github.spawn.keep must be a duration from 10m to 30d (like 12h, 1d), or "never"');
+      if (!Number.isFinite(mins) || mins < 10 || mins > 30 * 1440) throw new Error('config.github.spawn.keep must be a duration from 10m to 30d (like 12h, 1d), or "forever"');
       keep = mins;
     }
   }
@@ -487,16 +487,16 @@ export const MAX_CONNECTION_KEEP = 30 * 1440;
 /**
  * `connections`: what every connection (Slack, GitHub, Productive, Veranda) does by default.
  * `keep`: minutes its session may idle before it is put to sleep (`fleet sleep`); the next event
- * on the connection wakes it. 0 (or "never") = never. Default 60.
+ * on the connection wakes it. 0 (or "forever"; "never" is its older spelling) = never asleep. Default 60.
  */
 export function connectionsConfig(raw) {
   const c = raw == null ? {} : raw;
   if (!isObject(c)) throw new Error('config.connections must be an object { keep }');
   let keep = DEFAULT_CONNECTION_KEEP;
-  if (c.keep === 0 || c.keep === 'never' || c.keep === false) keep = 0;
+  if (c.keep === 0 || c.keep === 'forever' || c.keep === 'never' || c.keep === false) keep = 0;
   else if (c.keep != null) {
     if (!Number.isInteger(c.keep) || c.keep < MIN_CONNECTION_KEEP || c.keep > MAX_CONNECTION_KEEP) {
-      throw new Error(`config.connections.keep must be minutes from ${MIN_CONNECTION_KEEP} to ${MAX_CONNECTION_KEEP}, or 0 (never)`);
+      throw new Error(`config.connections.keep must be minutes from ${MIN_CONNECTION_KEEP} to ${MAX_CONNECTION_KEEP}, or 0 / "forever" (never asleep)`);
     }
     keep = c.keep;
   }

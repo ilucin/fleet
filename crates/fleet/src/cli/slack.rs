@@ -714,8 +714,10 @@ pub struct SpawnLink {
     pub duration: String,
     pub task: Option<String>,
     pub proactive: bool,
-    /// The connection's `keep` (`never` for a resident bot); `None`: the bridge's default.
+    /// The connection's `keep` (`0`, i.e. forever, for a resident bot); `None`: the bridge's default.
     pub keep: Option<String>,
+    /// The resident bot whose connection this is: a takeover of it starts that bot again.
+    pub bot: Option<String>,
 }
 
 impl SpawnLink {
@@ -736,6 +738,9 @@ impl SpawnLink {
         }
         if let Some(k) = &self.keep {
             body["keep"] = json!(k);
+        }
+        if let Some(b) = &self.bot {
+            body["bot"] = json!(b);
         }
         body
     }
@@ -768,9 +773,10 @@ pub fn link_spawned(tmux: &str, link: &SpawnLink, first: &str) -> Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(45);
     loop {
         let (status, v) = request("POST", "/api/slack/link", Some(&body))?;
-        // 404: not listed yet, 409: no session id yet.
-        let pending =
-            (status == "404" || status == "409") && v["error"].as_str() != Some("not found");
+        // 404: not listed yet, 409: no session id yet — but not a place another session holds.
+        let pending = (status == "404" || status == "409")
+            && v["error"].as_str() != Some("not found")
+            && !held(&v);
         if pending && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_secs(1));
             continue;
@@ -784,6 +790,14 @@ pub fn link_spawned(tmux: &str, link: &SpawnLink, first: &str) -> Result<()> {
         return Ok(());
     }
 }
+
+/// The bridge's answer refused a link because another session holds that place (§slack.one-per-place).
+pub fn held(v: &Value) -> bool {
+    v["error"].as_str().is_some_and(|e| e.contains(HELD_MARK))
+}
+
+/// What the bridge says when a place is held (web/lib/slack.mjs `HELD_MARK`).
+const HELD_MARK: &str = "is already connected to";
 
 /// The bridge's active links (`GET /api/slack`); `None` when it can't be asked.
 pub fn active_links() -> Option<Vec<Value>> {
@@ -861,6 +875,7 @@ mod tests {
             task: Some("t".into()),
             proactive: true,
             keep: None,
+            bot: None,
         };
         let b = l.body(json!({ "session": "s-1" }), "hi");
         assert_eq!(b["session"], "s-1");
@@ -868,10 +883,13 @@ mod tests {
         assert_eq!(b["first"], "hi");
         assert_eq!(b["task"], "t");
         assert!(b.get("keep").is_none());
-        l.keep = Some("never".into());
+        assert!(b.get("bot").is_none());
+        l.keep = Some("0".into());
+        l.bot = Some("desk".into());
         let b = l.body(json!({ "tmuxSession": "bot-x" }), "hi");
         assert_eq!(b["tmuxSession"], "bot-x");
-        assert_eq!(b["keep"], "never");
+        assert_eq!(b["keep"], "0");
+        assert_eq!(b["bot"], "desk");
     }
 
     #[test]

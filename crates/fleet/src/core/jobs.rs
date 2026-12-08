@@ -896,6 +896,10 @@ pub struct JobState {
     /// A GitHub bot's poll state and the branches it remembers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github: Option<WatchState>,
+    /// An `on.always` resident's own session id, once a tick has seen it live (§bots.always): the
+    /// session it keeps, never one that session spawned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resident: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

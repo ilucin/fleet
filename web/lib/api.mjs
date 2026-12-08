@@ -50,7 +50,7 @@ import {
 import { DEFAULT_STACKS_MODEL } from './config.mjs';
 import { dormantHttpError, MAX_DORMANT_TARGET, validateDormantRequest } from './dormant.mjs';
 import { validJobName } from './jobs.mjs';
-import { MAX_FIRST, MAX_TASK, MODES, SlackError, isPersonTarget, linkMinutes, parseSlackUrl, validLinkId } from './slack.mjs';
+import { HELD_MARK, MAX_FIRST, MAX_TASK, MODES, SlackError, isPersonTarget, linkMinutes, parseSlackUrl, validLinkId } from './slack.mjs';
 import { GithubError, validLinkId as validGithubLinkId } from './github.mjs';
 import { ProductiveError, validLinkId as validProductiveLinkId } from './productive.mjs';
 import { MAX_REPLY_BODY, VerandaError } from './veranda.mjs';
@@ -793,8 +793,8 @@ export function createApi({
       try {
         return await slackLink({ ...link, tmuxSession, first });
       } catch (err) {
-        // 404: not listed yet, 409: no session id yet.
-        if (!(err instanceof SlackError) || ![404, 409].includes(err.status) || Date.now() >= deadline) throw err;
+        // 404: not listed yet, 409: no session id yet — but not a place another session holds.
+        if (!(err instanceof SlackError) || ![404, 409].includes(err.status) || String(err.message).includes(HELD_MARK) || Date.now() >= deadline) throw err;
       }
       await sleep(1000);
     }
@@ -1216,13 +1216,13 @@ export function createApi({
   }
 
   /**
-   * PUT /api/connections/settings `{ keep }` (minutes 10–43200, 0 / "never", or null: the default) →
+   * PUT /api/connections/settings `{ keep }` (minutes 10–43200, 0 / "forever", or null: the default) →
    * written with `fleet config set connections.keep` here and on every other bridge server (each
    * reads its own config), live at once. `?local=1`: this server only (a peer's forward).
    */
   async function handleConnectionsSettings(req, url) {
     const body = (await readJsonBody(req)) ?? {};
-    if (!('keep' in body)) throw new HttpError('keep is required: minutes, "never" (0) or null (the default)', 400);
+    if (!('keep' in body)) throw new HttpError('keep is required: minutes, "forever" (0) or null (the default)', 400);
     let keep;
     try {
       keep = parseKeep(body.keep, HttpError);

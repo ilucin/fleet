@@ -216,8 +216,16 @@ export function createSteward({ dir, config, settings, state, save = () => {}, f
     real = await fs.realpath(dir).catch(() => dir);
   }
 
-  /** §stew.identify: the bot's session, or (before the bot) a Claude session in the workspace. */
-  const isSteward = (s) => Boolean(s?.origin?.job === STEWARD_NAME || (s?.cwd && (s.cwd === dir || s.cwd === real) && (s.harness ?? 'claude') === 'claude'));
+  /**
+   * §stew.identify: the bot's own session (`resident` in its row of `fleet jobs --json`), never one
+   * it spawned, though those carry its tag too. Before the CLI names it: a Claude session in the
+   * workspace.
+   */
+  const isSteward = (s) => {
+    const own = bot?.resident?.sessionId;
+    if (own) return s?.session_id === own;
+    return Boolean(s?.cwd && (s.cwd === dir || s.cwd === real) && (s.harness ?? 'claude') === 'claude');
+  };
   const stamp = (host) => (Array.isArray(host?.sessions) && host.sessions.some(isSteward) ? { ...host, sessions: host.sessions.map((s) => (isSteward(s) ? { ...s, steward: true } : s)) } : host);
 
   async function find({ force = false } = {}) {

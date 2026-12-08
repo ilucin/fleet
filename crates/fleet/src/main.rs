@@ -932,7 +932,7 @@ enum SlackCmd {
         #[arg(long)]
         proactive: bool,
         /// How long the session may idle before it is put to sleep (the connection stays; the next
-        /// message wakes it): like 30m, 2h, 1d, `never`, or `default` (`connections.keep`, 1h unless set)
+        /// message wakes it): like 30m, 2h, 1d, `forever`, or `default` (`connections.keep`, 1h unless set)
         #[arg(long, value_name = "DURATION")]
         keep: Option<String>,
         #[arg(long)]
@@ -1079,7 +1079,7 @@ enum VerandaCmd {
         #[arg(long)]
         note: Option<String>,
         /// How long the session may idle before it is put to sleep (the connection stays; the next
-        /// guest message wakes it): like 30m, 2h, 1d, `never`, or `default` (`connections.keep`, 1h unless set)
+        /// guest message wakes it): like 30m, 2h, 1d, `forever`, or `default` (`connections.keep`, 1h unless set)
         #[arg(long, value_name = "DURATION")]
         keep: Option<String>,
         #[arg(long)]
@@ -1660,6 +1660,14 @@ enum JobsCmd {
         /// identity and keep stay the recipe's
         #[arg(long, value_name = "TEXT")]
         prompt: Option<String>,
+        /// A resident (on.slack) bot started again for its Slack connection `<LINK>` (sl-…), whose
+        /// session is gone: no new connection, the bridge moves that one to it. What a bridge runs
+        /// for a takeover
+        #[arg(long, value_name = "LINK", conflicts_with_all = ["force", "prompt"])]
+        takeover: Option<String>,
+        /// Print the run as JSON: `{ name, run, tmuxSession, prompt }`
+        #[arg(long)]
+        json: bool,
     },
     /// Fire due bots and close finished sessions (what the service runs every minute)
     Tick {
@@ -2309,6 +2317,7 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                     task: slack_task,
                     proactive: slack_proactive,
                     keep: None,
+                    bot: None,
                 }),
             },
         )?,
@@ -2680,7 +2689,12 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 name,
                 force,
                 prompt,
-            } => jobs_cmd::run_now(&name, force, prompt)?,
+                takeover,
+                json: j,
+            } => match takeover {
+                Some(link) => jobs_cmd::take_over(&name, &link, json || j)?,
+                None => jobs_cmd::run_now(&name, force, prompt, json || j)?,
+            },
             JobsCmd::Tick { quiet } => jobs_cmd::tick(quiet)?,
             JobsCmd::Check { name, json: j } => {
                 jobs_cmd::check(&name, hosts::dry_run(), json || j)?

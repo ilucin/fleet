@@ -167,7 +167,7 @@ for how long and what it may help with — the web UI's **Connect** (session Det
 | Command | What |
 |---|---|
 | `fleet slack [list] [--json]` | the bridge (connected?) and the active connections |
-| `fleet slack connect <slack-url \| @person> --for <30m\|2h\|1w\|90\|forever> [--session <target>] [--task <instructions>] [--keep <30m\|2h\|never\|default>] [--proactive] [--json]` | connect a session (default: the one this runs in, by `$TMUX_PANE`). A message link is its thread; a channel / DM link is all of it; a person (`@name`, a name or their user id `U…` — instead of a link) is the app's DM with them, opened if new (several matches: an error with the candidates). Needs the `im:write` scope and the app's Messages tab on. `--task`: your instructions (what it may help with, tone, when to step in). `--proactive`: it sees every message and steps in when it judges it should; default: it is woken only when someone mentions the app, DMs it or writes in a thread it has posted in (then it judges itself whether the message is for it), and gets what was said in between as context. Connecting the same session to the same thread again renews it (new time limit, instructions, mode). Up to a week, or `forever`: no end, until disconnected. An ended connection can be renewed in one click from the web UI (Details → Connections → **Reconnect**). `link` / `unlink` still work as aliases of `connect` / `disconnect`, here and for `github`, `productive` and `veranda` |
+| `fleet slack connect <slack-url \| @person> --for <30m\|2h\|1w\|90\|forever> [--session <target>] [--task <instructions>] [--keep <30m\|2h\|forever\|default>] [--proactive] [--json]` | connect a session (default: the one this runs in, by `$TMUX_PANE`). A message link is its thread; a channel / DM link is all of it; a person (`@name`, a name or their user id `U…` — instead of a link) is the app's DM with them, opened if new (several matches: an error with the candidates). Needs the `im:write` scope and the app's Messages tab on. `--task`: your instructions (what it may help with, tone, when to step in). `--proactive`: it sees every message and steps in when it judges it should; default: it is woken only when someone mentions the app, DMs it or writes in a thread it has posted in (then it judges itself whether the message is for it), and gets what was said in between as context. Connecting the same session to the same thread again renews it (new time limit, instructions, mode). **One session per place**: a thread, a channel or a DM that another session is connected to is refused (409, naming that session and its connection), until that connection ends. A thread and its channel are different places: a thread a session follows on its own is that session's — a session connected to the whole channel gets its messages only as context, marked `(followed by session "…")`, and is never woken by them, not even by a mention there; once the thread's connection ends, the thread is the channel's again. Up to a week, or `forever`: no end, until disconnected. An ended connection can be renewed in one click from the web UI (Details → Connections → **Reconnect**). `link` / `unlink` still work as aliases of `connect` / `disconnect`, here and for `github`, `productive` and `veranda` |
 | `fleet slack disconnect <sl-xxxxxx>` | end a connection now |
 | `fleet slack reply <sl-xxxxxx> <text> [--thread <ts>]` | post in the connected thread — what the connected session runs to answer. Prints the new message's `ts` and permalink (`--json`: `{ link, channel, ts, threadTs, permalink }`), e.g. to reply in a thread it just started. Refused (exit 3) once the connection has ended, and for any session but the connected one. Threads first: in a channel or group DM connection, a post outside a thread must be a one-line headline (≤ 300 chars) whose details go in its thread — anything longer is refused (400); a one-on-one DM is exempt |
 | `fleet slack react <sl-xxxxxx> <ts> <emoji> [--remove] [--json]` | an emoji reaction (a Slack name like `white_check_mark`, colons optional) on a message of the connected conversation — what the connected session runs when a reaction says enough (`--json`: `{ link, channel, ts, emoji, removed }`). Each message typed in carries its `ts`. Already there / already gone is not an error. Same rules as `reply`: the connected session only, while connected (exit 3 after). Needs `reactions:write` |
@@ -217,7 +217,7 @@ there is typed into it, and it answers there. Without the section, nothing runs,
 | Command | What |
 |---|---|
 | `fleet veranda [status] [--json]` | the bridge and the active connections |
-| `fleet veranda connect [<session>] --room <name> [--for <2h\|1d\|90>] [--title <text>] [--note <instructions>] [--keep <30m\|2h\|never\|default>] [--json]` | open (or reopen) the room with a new passphrase and connect a session to it (default: the one this runs in, by `$TMUX_PANE`). Prints the passphrase **once**, with Veranda's URL (`veranda.url`), for you to pass on to the guests; it is never stored. `--room`: lowercase letters, digits and dashes (1–48). `--for`: up to 30 days (default `veranda.defaultMinutes`, 2 h). `--title`: the room's title in Veranda. `--note`: your instructions — what the session may help the guests with. At most **two sessions per room** and one room per session: a second session **joins** the open room (no new passphrase, the guests stay in; it prints that it joined, and the room stays open until the later of the two ends); a third is refused (409). In a shared room each session's posts carry its own name and reach the other session marked `(agent session)`; `disconnect --room` then needs the connection's id instead |
+| `fleet veranda connect [<session>] --room <name> [--for <2h\|1d\|90>] [--title <text>] [--note <instructions>] [--keep <30m\|2h\|forever\|default>] [--json]` | open (or reopen) the room with a new passphrase and connect a session to it (default: the one this runs in, by `$TMUX_PANE`). Prints the passphrase **once**, with Veranda's URL (`veranda.url`), for you to pass on to the guests; it is never stored. `--room`: lowercase letters, digits and dashes (1–48). `--for`: up to 30 days (default `veranda.defaultMinutes`, 2 h). `--title`: the room's title in Veranda. `--note`: your instructions — what the session may help the guests with. At most **two sessions per room** and one room per session: a second session **joins** the open room (no new passphrase, the guests stay in; it prints that it joined, and the room stays open until the later of the two ends); a third is refused (409). In a shared room each session's posts carry its own name and reach the other session marked `(agent session)`; `disconnect --room` then needs the connection's id instead |
 | `fleet veranda disconnect [--room <name>]` | close the room and end the connection (default: this session's). The session is told once it is idle |
 | `fleet veranda extend --for <duration> [--room <name>]` | the connection and the room last that much longer (from the current end; at most 30 days from now). Refused (403) from inside a connected session — a guest could ask it to |
 | `fleet veranda reply <markdown> [--file <path>]…` | post in this session's room (at most 20000 chars; `--file`, repeatable: attach up to 4 files, each ≤ 10 MB, PNG / JPEG / GIF / WebP / PDF / plain text as Veranda allows guests; the text may then be left out) — what the connected session runs to answer. Only from the connected session's pane (another pane: 403); refused (exit 3) once the connection has ended or Veranda closed the room |
@@ -242,9 +242,9 @@ message restores it; only when it cannot be restored does the connection end.
 
 Every connection (Slack, GitHub, Productive, Veranda) puts its session to sleep (`fleet sleep`) after
 it has idled `--keep` long (default `connections.keep`, 60 min: `fleet config set connections.keep 30`;
-`0` = never), but only when nothing waits on it (`fleet sleep --if-idle`: background agents or shells, or a
+`0` or `forever` = never asleep; `never` is its older spelling), but only when nothing waits on it (`fleet sleep --if-idle`: background agents or shells, or a
 `CronCreate` / `ScheduleWakeup` of its own — a session that reports on a schedule stays awake, and is
-tried again after another `keep`); the next event on the connection wakes it. Close connected sessions freely — only
+tried again after another `keep`); the next event on the connection wakes it. A Slack connection whose own `keep` is `forever` is woken as soon as its session is gone, not at the next message, and then told it was brought back (what it had scheduled ended with it). Close connected sessions freely — only
 `disconnect` ends a connection. The web UI's Connections screen (`#/connections`) shows and edits all of it.
 
 ### GitHub connections
@@ -256,7 +256,7 @@ from the web UI: Details → Connections → **Connect** with the PR, and Edit (
 | Command | What |
 |---|---|
 | `fleet github [list] [--json]` | the bridge (its account, polling or failing, who may start sessions) and the active connections |
-| `fleet github connect <pr-url \| owner/repo#n> [--session <target>] [--task <instructions>] [--keep <12h\|1d\|never>] [--json]` | connect a session on any host (default: the one this runs in, by `$TMUX_PANE`) to an open PR. What is on the PR now counts as seen. One session per PR: another session's connection must be disconnected first; the same session again renews it (task, keep). `--keep`: put the session to sleep (`fleet sleep`) once it has been idle that long; the next event resumes it. The connection ends when the PR is merged or closed |
+| `fleet github connect <pr-url \| owner/repo#n> [--session <target>] [--task <instructions>] [--keep <12h\|1d\|forever>] [--json]` | connect a session on any host (default: the one this runs in, by `$TMUX_PANE`) to an open PR. What is on the PR now counts as seen. One session per PR: another session's connection must be disconnected first; the same session again renews it (task, keep). `--keep`: put the session to sleep (`fleet sleep`) once it has been idle that long; the next event resumes it. The connection ends when the PR is merged or closed |
 | `fleet github disconnect <gl-xxxxxx>` | end a connection now, on whichever bridge holds it |
 
 How it works ([spec](../plain/internal/core/github-connections.plain)): the machines are not reachable from the
@@ -297,7 +297,7 @@ UI: Details → Connections → **Connect** with the task URL, and Edit (instruc
 | Command | What |
 |---|---|
 | `fleet productive [list] [--json]` | the bridge (its account, polling or failing, who may start sessions) and the active connections |
-| `fleet productive connect <task-url \| id> [--session <target>] [--task <instructions>] [--keep <12h\|1d\|never>] [--json]` | connect a session on any host (default: the one this runs in, by `$TMUX_PANE`) to an open task. What is on the task now counts as seen. One session per task; the same session again renews it (task, keep). `--keep`: sleep after that long idle; the next event resumes it. The connection ends when the task is closed |
+| `fleet productive connect <task-url \| id> [--session <target>] [--task <instructions>] [--keep <12h\|1d\|forever>] [--json]` | connect a session on any host (default: the one this runs in, by `$TMUX_PANE`) to an open task. What is on the task now counts as seen. One session per task; the same session again renews it (task, keep). `--keep`: sleep after that long idle; the next event resumes it. The connection ends when the task is closed |
 | `fleet productive reply <text \| -> [--file <path>] [--link <pl-xxxxxx>] [--session <target>] [--json]` | post a comment on the connected task (default: this session's connection) as the account. Text with a little Markdown: paragraphs, `- ` lists, `**bold**`, `` `code` ``, links; `@[Person:<id>:<Name>]` mentions someone. `-` or no text: read stdin |
 | `fleet productive disconnect <pl-xxxxxx>` | end a connection now, on whichever bridge holds it |
 
@@ -832,7 +832,7 @@ as `missed`; a slot that comes while a session of the bot is still working is `s
 | --- | --- |
 | `fleet bots [list] [--json]` | each bot: schedule, next run, last run, live sessions (working / needs you) |
 | `fleet bots show <name> [--json]` | settings and the latest runs, each with its sessions as a tree (`└` = spawned by a bot session) and their state (`busy` / `idle` / `waiting` / `closed` / `gone`) |
-| `fleet bots run <name> [--force] [--prompt <text>]` | start a run now (`trigger: manual`); refuses while a session of the bot is working unless `--force`. `--prompt` is added after the recipe's prompt — a task for this run, with the recipe's context; dir, launcher, model, `ghIdentity` and `keep` stay the recipe's: a bot's other task (acting on its own report, say) runs as the bot, with whatever GitHub identity this host gives it |
+| `fleet bots run <name> [--force] [--prompt <text>] [--json]` | start a run now (`trigger: manual`); refuses while a session of the bot is working unless `--force`. `--json`: `{ name, run, tmuxSession }`. `--takeover <link>` (a Slack resident, what its bridge runs when its session cannot be restored): starts it again for that connection without connecting anything new, and `--json` adds `prompt`. `--prompt` is added after the recipe's prompt — a task for this run, with the recipe's context; dir, launcher, model, `ghIdentity` and `keep` stay the recipe's: a bot's other task (acting on its own report, say) runs as the bot, with whatever GitHub identity this host gives it |
 | `fleet bots tick [-q]` | fire due bots, record missed / skipped slots, close sessions past `keep` or done for `closeDone` — what the service runs. Exits 1 when a bot failed to start |
 | `fleet bots set <name> [--keep <span>] [--close-done <span>]` | change `keep` / `closeDone` (`6h`, `2d`, `30m`, or `never`); the Bots screen edits them in place |
 | `fleet bots enable\|disable <name>` | set `<section>.<name>.enabled` (`bots`, or `jobs` for a bot still there) |
@@ -974,24 +974,31 @@ channel) gets one standing session that follows it, while the work itself runs i
 
 Everything else (`dir`, `pull`, `command`, `harness`, `model`, `ghIdentity`, `enabled`) is as for
 any bot. `keep` and `closeDone` are refused: nothing closes a resident's session, and its connection is
-made with `keep: never`, so the bridge never puts it to sleep for idling. The host must
+made with `keep: forever`, so the bridge never puts it to sleep for idling. The host must
 run the Slack bridge (`slack.host`).
 
-**One session, kept.** Each tick (`fleet bots tick`, every minute) looks at the bot's live
-sessions and the bridge's connections:
+**The connection is the resident.** The bot's connection to the channel (marked with the bot's
+name, `bot` in `fleet slack list --json`) is what Fleet keeps; the session behind it is the bridge's
+to keep. A session the resident spawns joins its run and carries its tag, but it is never the
+resident: it may follow a thread of the channel through a connection of its own, never the channel.
+Each tick (`fleet bots tick`, every minute) looks only at the channel's connection:
 
-- none live → it starts one and connects it (`trigger: resident`);
-- one live, connected to the channel → nothing;
-- one live that lost its connection (disconnected, the connection failed) → it connects that session again, the prompt
-  with the intro (`trigger: relink`);
-- more than one live → nothing; `fleet hosts` reports it, and a person closes the extra.
+- none → it starts a session and connects it (`trigger: resident`);
+- the bot's own → nothing, whether its session is live, asleep or being brought back
+  (`linked <id>`, `linked <id>, asleep`, `linked <id>, waking`);
+- another session's → nothing; `fleet hosts` reports `channel held by <id>`, and a person decides.
 
-After a start or a reconnect the next one waits 5 minutes (the session may still be registering; a
-failing bridge is not asked every minute). No bridge to ask, or Slack off on this machine's web
-server (`GET /api/slack` says `enabled: false`, as with `web.features.slack` false) → nothing is
-decided. `fleet bots run`
-starts it now when none is live, and refuses when one is. To stop it, pause the bot
-(`fleet bots disable`) and close its session; disconnecting alone gets it connected again.
+The bridge keeps the session: gone (a crash, a reboot), it is restored at once (`keep: forever`)
+and told so; when it cannot be restored, the bot itself starts again for that connection
+(`fleet bots run <bot> --takeover <link>`, `trigger: takeover`: its own launcher, dir, model and
+prompt), and the connection moves to it. Closed by its owner, the connection ends, and the next tick
+starts a new one. After a start the next one waits 5 minutes. No bridge to ask, or Slack off on
+this machine's web server (`GET /api/slack` says `enabled: false`, as with `web.features.slack`
+false) → nothing is decided. `fleet bots run` starts it now when its channel has no connection, and
+refuses when it has. To stop it, pause the bot (`fleet bots disable`) and close its session.
+
+A connection made before connections named their bot is claimed by the next tick when its task is
+the bot's.
 
 
 ## Always-on bots
@@ -1007,8 +1014,11 @@ is one (`bots.inbox-steward`, written by the inbox host itself).
 }
 ```
 
-Each tick starts it when no session is live (the next start waits 5 minutes); `keep` and `closeDone`
-are refused, as for a Slack resident; pause the bot to stop it. Host relief never deactivates it.
+Each tick starts it when its own session is not live (the next start waits 5 minutes). Its own
+session is the one the bot's state names (`resident`), else the first session of its newest run that
+is live; a session it spawned carries its tag too and never counts. `fleet bots --json` gives it as
+`resident: { sessionId, tmuxSession, status }`. `keep` and `closeDone` are refused, as for a Slack
+resident; pause the bot to stop it. Host relief never deactivates it.
 
 ## Snooze
 

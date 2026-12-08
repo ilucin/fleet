@@ -127,13 +127,19 @@ function rig({ now = TUE(10), live = true, status = 'idle', listFails = null, bo
   return { s, dir, clock, sessions, row, queued, sent, sets, runs, killed, state, jobs };
 }
 
-test('§stew.identify: the bot\'s session (or a Claude session in the workspace) is the steward, stamped steward: true', () => {
-  const { s, dir } = rig();
-  assert.equal(s.isSteward({ origin: { job: STEWARD_NAME } }), true);
+test('§stew.identify: the bot\'s own session is the steward, never one it spawned; before the CLI names it, a Claude session in the workspace; stamped steward: true', async () => {
+  const { s, dir, jobs } = rig();
+  assert.equal(s.isSteward({ origin: { job: STEWARD_NAME } }), false, 'a session the steward spawned carries its tag too');
   assert.equal(s.isSteward({ cwd: dir, harness: 'claude' }), true);
   assert.equal(s.isSteward({ cwd: dir, harness: 'codex' }), false);
   const h = s.stamp({ sessions: [{ cwd: dir }, { cwd: '/x' }] });
   assert.deepEqual(h.sessions.map((r) => Boolean(r.steward)), [true, false]);
+  // Once `fleet jobs --json` names its own session (`resident`), only that one is.
+  await s.tick();
+  jobs.list[0].resident = { sessionId: 'sid-1', tmuxSession: STEWARD_NAME, status: 'idle' };
+  await s.ensure();
+  assert.equal(s.isSteward({ session_id: 'sid-1', cwd: '/elsewhere', origin: { job: STEWARD_NAME } }), true);
+  assert.equal(s.isSteward({ session_id: 'sid-2', cwd: dir, harness: 'claude', origin: { job: STEWARD_NAME } }), false);
 });
 
 test('§stew.bot: the workspace and an always-on bot recipe, rewritten only when it differs; a paused bot stays paused', async () => {

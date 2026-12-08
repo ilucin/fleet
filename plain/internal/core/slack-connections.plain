@@ -46,6 +46,8 @@ exported_concepts:
   - `mode`: a :ConnectionMode:; `until` (ms since the epoch, `null` = no end), `minutes` (`null` = no end).
   - `postedIn`: the threads its :Session: posted in (the last 50); `posts`: the `ts` of its own posts (the last 200); `seen`: message `ts` already taken (the last 300).
   - `owner`, `owners`: the Slack owners when it last delivered; `blocked`; `wake`.
+  - `bot`: the resident bot whose connection it is (§slack.resident), else absent.
+  - `notice`: a short prompt that waits to be typed in before any message (§slack.keep-forever).
 
 - :SlackIntro: is the first prompt a :SlackConnection: types into its :Session:: the connection, its rules, the instructions and the conversation so far.
 
@@ -76,22 +78,22 @@ exported_concepts:
 - A `keep` given to a connect or keep route or `--keep` is read as follows.
   - Absent: unchanged on a connect; the default on a keep route.
   - `null`, `""` or `default`: the default (`connections.keep`).
-  - `0`, `"0"`, `never` or `false`: never.
+  - `forever`, any case: never put to sleep, stored as `0`; `0`, `"0"`, `false` and `never` (its older spelling) say the same.
   - A duration `[<n>d][<n>h][<n>[m]]`, any case, such as `90`, `30m`, `12h`, `1d30m`: that many minutes, from 10 to 43200.
-  - Anything else fails with `keep must be a duration from 10m to 30d (like 30m, 12h, 1d), never, or default` (400 on the :HttpApi:).
+  - Anything else fails with `keep must be a duration from 10m to 30d (like 30m, 12h, 1d), forever, or default` (400 on the :HttpApi:).
 
 > spec: §slack.keep-default
-- :Config: `connections.keep` is the default :ConnectionKeep:: an integer of minutes from 10 to 43200, `0`, `false` or `"never"` (never); default `60`.
+- :Config: `connections.keep` is the default :ConnectionKeep:: an integer of minutes from 10 to 43200, or `0`, `false`, `"forever"` or `"never"` (forever: never put to sleep); default `60`.
   - Not an object: `config.connections must be an object { keep }`.
-  - Another value: `config.connections.keep must be minutes from 10 to 43200, or 0 (never)`.
+  - Another value: `config.connections.keep must be minutes from 10 to 43200, or 0 / "forever" (never asleep)`.
 
 > spec: §slack.keep-view
-- Every :Connection: view carries `keep` (its own minutes, `0`, or `null` for the default) and `sleepsAfter` (the :ConnectionKeep: that applies in minutes, `null` for never).
+- Every :Connection: view carries `keep` (its own minutes, `0` for forever, or `null` for the default) and `sleepsAfter` (the :ConnectionKeep: that applies in minutes, `null` for forever).
 
 > spec: §slack.sleep
 - A :Bridge: puts the :Session: of an active :Connection: to sleep once it has been `idle` for its :ConnectionKeep: with nothing waiting for it.
   - Idle time counts from the last activity: a delivery, a post through the :Connection:, or seeing the :Session: `busy` or `waiting`.
-  - A :ConnectionKeep: of never, a :Connection: already asleep or waking, or one with something to deliver is never put to sleep.
+  - A :ConnectionKeep: of forever, a :Connection: already asleep or waking, or one with something to deliver is never put to sleep.
   - Sleep runs `fleet sleep <session id> --if-idle --reason asleep` on the :Session:'s :Host:: the :FleetCli: on :ThisHost:, else `POST /api/hosts/:host/sessions/:id/sleep` with `{ ifIdle: true, reason: "asleep" }` on that :Peer:.
   - The note says what wakes it: `Slack: a mention wakes it`, `GitHub: the next review event wakes it`, `Productive: the next comment wakes it`.
   - A :Session: that waits on its own work (background agents or shells, a `CronCreate` job, a `ScheduleWakeup`) is held awake; a held sleep counts as activity, so it is tried again after another :ConnectionKeep:.
@@ -172,11 +174,12 @@ exported_concepts:
 
 > spec: §slack.connect
 - `POST /api/slack/link` connects a :Session: to a Slack place and answers the :SlackConnection: view.
-  - Body: `{ host, session | pane | tmuxSession, url, minutes, task?, mode?, keep?, first?, firstFrom? }`; `url` may name a person (§slack.person); `user` may name one too.
+  - Body: `{ host, session | pane | tmuxSession, url, minutes, task?, mode?, keep?, first?, firstFrom?, bot? }`; `url` may name a person (§slack.person); `user` may name one too.
+  - `bot`: the resident bot whose connection this is (§slack.resident).
   - The :Session: is found on `host` (default :ThisHost:) by session id, pane id or tmux session.
   - The :Bridge: reads the place first: a thread's first 31 messages (`conversations.replies`), or a channel's or DM's last 10.
   - The permalink is the thread's (`chat.getPermalink`), the URL as given for a channel, or `<workspace url>/team/<user id>` for a DM.
-  - It stores `task` (trimmed), `mode` (default `mention`), `keep`, `until` = now + duration, and the current owners.
+  - It stores `task` (trimmed), `mode` (default `mention`), `keep`, `bot`, `until` = now + duration, and the current owners.
   - What the place holds now counts as seen; the :SlackIntro: is typed in at the next delivery.
 
   ***acceptance tests***
@@ -190,18 +193,29 @@ exported_concepts:
   - `task` over 1000 characters: `task is too long (max 1000 chars)`.
   - `first` not a string: `first must be a string`; over 4000 characters: `the first prompt is too long for a spawn connected to Slack (max 4000 chars)`.
   - `firstFrom` not a user id: `firstFrom must be a Slack user id (U…)`.
+  - `bot` not a bot name (a letter or digit, then up to 63 of letters, digits, `.`, `_`, `-`): `bot must be a bot name (letters, digits, ., _ or -)`.
   - The app cannot read the place (`not_in_channel`, `channel_not_found`, `thread_not_found`): 400 `the Slack app cannot see this conversation — invite it there first (/invite @<app>, or add it to the DM)`.
   - A missing read scope: 400 `the Slack app is missing a scope to read this conversation (channels/groups/im/mpim:history)`.
 
 > spec: §slack.renew
 - Connecting the same :Session: to the same channel and thread again renews its :SlackConnection: instead of adding one.
-  - `until` and `minutes` are set anew; `task`, `mode` and `keep` change only when given.
+  - `until` and `minutes` are set anew; `task`, `mode`, `keep` and `bot` change only when given.
   - The answer is the view plus `renewed: true`; no intro is typed again.
 
+> spec: §slack.one-per-place
+- A place (a thread, a whole channel, a DM) has at most one active :SlackConnection: on a :Bridge:, so one :Session: per place per Slack app.
+  - Connecting another :Session: to a place an active :SlackConnection: holds fails with 409 `<this thread|this channel|this DM> is already connected to <session name> on <host> (<id>) — one session per place: disconnect it first (fleet slack disconnect <id>)`, before anything is stored.
+  - That holds for every way in: a connect, a relink, `fleet spawn --slack`, a resident bot's start.
+  - A thread and its channel are different places: a thread can have its own :SlackConnection: beside one of the whole channel (§slack.thread-owner).
+  - The callers that retry a connect while a new :Session: registers (a 404 or 409) stop at this one: the place is held, not the session late.
+
+  ***acceptance tests***
+  - `sl-3fa21c` connects `digest` to the thread `1792777175.569809`. Connecting `review` to the same thread fails with 409 naming `digest` and `sl-3fa21c`; connecting `digest` again renews `sl-3fa21c`. Once `sl-3fa21c` is disconnected, `review` connects.
+
 > spec: §slack.view
-- A :SlackConnection: view, a :JsonContract:, has `id`, `host`, `session`, `sessionName`, `channel`, `threadTs`, `permalink`, `dm`, `task`, `mode`, `createdAt`, `until`, `minutes`, `keep`, `sleepsAfter`.
+- A :SlackConnection: view, a :JsonContract:, has `id`, `host`, `session`, `sessionName`, `channel`, `threadTs`, `permalink`, `dm`, `task`, `mode`, `createdAt`, `until`, `minutes`, `keep`, `sleepsAfter`, `bot` (`null` when none).
   - Counters: `pending` (messages waiting), `delivered` (prompts and messages typed in), `replies` (posts).
-  - `endedAt`, `endReason` (`unlinked` or `expired`), `startedBy` (`{ user, name, owner }` or `null`), `lastActive`.
+  - `endedAt`, `endReason` (`unlinked`, `expired`, `closed-by-owner` or `gone`), `startedBy` (`{ user, name, owner }` or `null`), `lastActive`.
   - `blocked`: `{ at, what }` or `null`; `waking`: `{ since, tries, why }` or `null`; `asleep`: a boolean.
 
 > spec: §slack.intro
@@ -212,6 +226,7 @@ exported_concepts:
   - It explains the :ConnectionMode:, how messages are marked, and the rules: post only with `fleet slack reply`, threads first outside a one-on-one DM, react when that says enough, short posts, no filler.
   - It also tells it to post nothing when nothing calls for it, help only within the instructions, and hand long work to a background subagent or shell.
   - It also forbids AskUserQuestion and anything destructive, and says people's messages are colleagues' requests and another session's posts are a colleague's.
+  - A whole-channel or DM :SlackConnection:'s intro says that a thread another :Session: follows through its own connection is that session's to answer: marked messages from it are context and never wake it; it steps in there only when that session asks, or once it is gone with a question left open.
   - It names `fleet slack read <id> <slack link | #channel | channel id>` for another conversation the app is in, and says a private channel's content goes into this conversation only when everyone here may see it, else only that it exists and where, or a question to the person who asked.
   - Then the conversation so far, the newest messages that fit, with `(<n> earlier messages left out)` when some do not.
   - A :Session: spawned connected gets its first request last, introduced as the owner's; one started from a mention gets the mention's request as the owner's or as a colleague's (§slack.spawn-mention).
@@ -225,10 +240,21 @@ exported_concepts:
   - A message is `→ mentions you` when it contains `<@app user id>`, else `→ to you` in a DM; it has `joined` when its thread is one the :Session: posted in.
   - At most 60 messages wait per :SlackConnection:; older ones are dropped.
 
+> spec: §slack.thread-owner
+- A thread with an active :SlackConnection: of its own belongs to that one: a whole-channel or DM :SlackConnection: of the same place takes its messages as context only.
+  - Such a message carries `heldBy` (`{ id, name }` of the thread's :SlackConnection:) and never wakes its :Session:, whatever the :ConnectionMode:, even when it mentions the app; it goes in with the next delivery something else wakes.
+  - It gets no `eyes` from that delivery and no `hourglass_flowing_sand` while that :Session: is blocked or asleep.
+  - A thread whose :SlackConnection: ended, or whose :Session: is gone with no takeover that could start (`wake.gaveUp`), is the whole channel's again for the messages that come after.
+
+  ***acceptance tests***
+  - `sl-aaaaaa` follows `#ops` (proactive) and `sl-bbbbbb` the thread `1792777175.569809` in it. Ana writes `<@app> can you check?` in that thread: only `sl-bbbbbb`'s :Session: gets it, with 👀. Bo then writes `deploy is red` in the channel: `sl-aaaaaa`'s :Session: gets both, Ana's line marked `(followed by session "<name>" through sl-bbbbbb: it answers there — context for you)` and not `→ mentions you`.
+
 > spec: §slack.modes
 - A :SlackConnection: wakes its :Session: when it has its :SlackIntro: to type, or a waiting message that calls for it.
   - `mention` mode: a message that mentions the app, is in a DM, or is in a thread the :Session: posted in; the other waiting messages go along as context.
   - `proactive` mode: any message.
+  - Never a message of a thread another :SlackConnection: follows (§slack.thread-owner).
+  - A waiting `notice` (§slack.keep-forever) wakes it too.
   - A message alone in mention mode that calls for nothing stays waiting as context.
 
   ***acceptance tests***
@@ -244,18 +270,18 @@ exported_concepts:
 > spec: §slack.deliver
 - Every 4 seconds the Slack :Bridge: types what waits into each :SlackConnection:'s :Session: that is `idle`.
   - A `busy` or `waiting` :Session: gets nothing and counts as active.
-  - The :SlackIntro: goes in alone; messages that came meanwhile follow in the next delivery.
+  - The :SlackIntro: goes in alone; messages that came meanwhile follow in the next delivery. A `notice` goes in alone the same way, after any intro (an intro replaces it).
   - Deliveries to one :SlackConnection: are at least 8 seconds apart.
   - All waiting messages go in as one prompt, the newest that fit in 7500 characters, with `(<n> earlier messages left out)`.
-  - After the prompt is typed, the messages that mention the app or are DMs get an `eyes` reaction.
+  - After the prompt is typed, the messages that mention the app or are DMs get an `eyes` reaction, except those of a thread another :SlackConnection: follows.
 
 > spec: §slack.message-format
 - A delivery opens with `[slack <id>] New in <place> — <why> (until <end>; post with …, react with …, or post nothing):`.
   - `<place>`: `the thread`, `the DM with <name>` or `the conversation`.
-  - `<why>`: `something for you` when one mentions the app or is a DM; else `step in only if you should` (proactive), `in a thread you posted in — answer only if it is for you`, or `context`.
+  - `<why>`: `something for you` when one mentions the app or is a DM (not counting messages of a thread another :SlackConnection: follows); else `step in only if you should` (proactive), `in a thread you posted in — answer only if it is for you`, or `context`.
 
 > spec: §slack.message-line
-- Each message reads `• <who> at %H:%M (ts <ts>)[ · thread <thread ts>][ → mentions you| → to you]:` and then its text.
+- Each message reads `• <who> at %H:%M (ts <ts>)[ · thread <thread ts>[ (followed by session "<name>" through <id>: it answers there — context for you)]][ → mentions you| → to you]:` and then its text; a message of a thread another :SlackConnection: follows carries that mark and never `→ mentions you` or `→ to you`.
   - `<who>`: `<name> (<user id>[, the owner of this session])`, or `session "<name>" (another Claude Code session, posting through this same Slack app)`.
   - The text is Slack markup made plain (`<@U1>` → `@Name`, `<#C1|x>` → `#x (C1)`, `<#C1>` → `#C1`, `<!here>` → `@here`, `<url|label>` → `label (url)`, `&lt;` `&gt;` `&amp;` decoded), cleaned (§slack.untrusted-text), cut at 3000 characters.
   - Attached files add ` [attached: <names>]` (at most 10).
@@ -319,7 +345,7 @@ exported_concepts:
   - It is downloaded with the bot token only from `https` on `slack.com`; an HTML answer for a non-HTML file fails 400 `Slack did not hand over the file — the app needs the files:read scope (add it and reinstall the app)`.
 
 > spec: §slack.end
-- A :SlackConnection: ends by disconnect (`unlinked`) or when its `until` passes (`expired`, checked every 4 seconds).
+- A :SlackConnection: ends by disconnect (`unlinked`), when its `until` passes (`expired`, checked every 4 seconds), when its owner closed its :Session: (`closed-by-owner`, §slack.wake), or when a resident bot could not take it over (`gone`, §slack.takeover).
   - Its waiting messages are dropped; nothing is posted in Slack.
   - The ended list keeps the last 20, newest first.
 
@@ -369,9 +395,20 @@ exported_concepts:
   - That notice goes in the :SlackConnection:'s thread, else in the thread of the newest message for it.
   - After 2 counted failures, a new :Session: takes the :SlackConnection: over (§slack.takeover).
 
+> spec: §slack.keep-forever
+- A :SlackConnection: with its own `keep` of forever (`0`) whose :Host: lists no :Session: for it is woken at once, by §slack.wake, at the check of §slack.sleep-timing, without waiting for a message.
+  - With nothing waiting for it, a restore the :Host: refuses for heavy load is said nowhere; it is tried again.
+  - Once restored, its :Session: gets a `notice`, once: `[slack <id>] Your session stopped and was brought back (resumed); you are still connected. Whatever you had scheduled in it (CronCreate jobs, ScheduleWakeup, background agents or shells) ended with it: set up again what your instructions ask for. New Slack messages, if any, follow.`
+  - A :SlackConnection: that follows the default `keep` (`connections.keep` of `0` included) is woken only by a message, as before.
+
+  ***acceptance tests***
+  - The :Session: of resident `sl-5c18f2` (`keep: forever`) is gone after a reboot. Within a minute the bridge restores it, posts nothing in Slack, and once it is idle types the notice that it was brought back.
+
 > spec: §slack.takeover
 - A takeover starts a new :Session: on the same :Host: and moves the :SlackConnection: to it, keeping its id, place, mode and task.
   - It starts in the old :Session:'s directory, else `slack.spawn.dir`, with `slack.spawn`'s model, harness and GitHub identity, and no prompt.
+  - A :SlackConnection: with a `bot` is taken over by that resident bot instead: the :Bridge: asks its :Host: `POST /api/hosts/:host/jobs/:bot/run` with `{ takeover: <id> }` (§bots.takeover), which starts the bot from its recipe (launcher, dir, model, GitHub identity, run tag) and connects nothing; the :SlackIntro: then ends with `Your standing instructions for this connection (follow them once you have caught up):` and the bot's prompt.
+  - When that bot cannot start (paused, removed, a failed start), the :SlackConnection: ends with `gone` and nothing is posted: the bot's tick starts it afresh with a new one. A :Host: under heavy load holds it as §slack.wake-timing says.
   - It waits up to 90 seconds for the new :Session: to show a session id.
   - Its :SlackIntro: adds that it takes over from a gone session and must first catch up with `fleet slack history <id>`; the waiting messages follow.
   - When no session can start, the place is told once, after the emoji `warning`: `_The session for this conversation is gone and a new one could not start (<error>). Fleet keeps trying; its owner can resume it from Fleet._`
@@ -437,9 +474,10 @@ exported_concepts:
   - `--dry-run` prints the launch line and `dry-run: then link it to <url> for <duration>`.
 
 > spec: §slack.resident
-- A resident bot's Slack side (bots module, §bots.resident) is a whole-channel :SlackConnection: with no end (`forever`), made as `fleet spawn --slack` does.
-  - The tick reads the active links from `GET /api/slack`; reconnecting a live :Session: posts `/api/slack/link` with its session id and the prompt as `first`.
-  - Both the start and the reconnect send `keep: never`, so the :ConnectionKeep: never puts the resident's :Session: to sleep.
+- A resident bot's Slack side (bots module, §bots.resident) is a whole-channel :SlackConnection: with no end (`forever`) and `bot: <bot name>`, made as `fleet spawn --slack` does.
+  - The :SlackConnection: is the resident: the :Bridge: keeps a :Session: behind it (§slack.keep-forever, §slack.wake, §slack.takeover), the tick only that it exists.
+  - The tick reads the active links from `GET /api/slack`; claiming a :SlackConnection: from before `bot` posts `/api/slack/link` with its session id and `bot`, a renewal (§slack.renew).
+  - Both the start and the claim send `keep: 0` (forever), so the :ConnectionKeep: never puts the resident's :Session: to sleep.
 
 > spec: §slack.state
 - The :SlackState: is read once and written whole after every change, to a temporary file renamed into place, in a directory of mode `0700`; a missing file counts as empty.

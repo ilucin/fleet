@@ -119,6 +119,12 @@ fn job_json(j: &Job, st: &jobs::JobState, rows: &[Session], runs: usize) -> Valu
         "lastSlot": st.last_slot,
         "runs": st.runs[take..].iter().rev().collect::<Vec<&Run>>(),
         "live": live,
+        // An `on.always` resident's own session (§bots.always), never one it spawned.
+        "resident": j.always.then(|| always_session(j, st, rows)).flatten().map(|s| json!({
+            "sessionId": s.session_id,
+            "tmuxSession": s.tmux_session,
+            "status": s.status,
+        })),
     })
 }
 
@@ -155,12 +161,12 @@ pub fn list(json_out: bool) -> Result<()> {
             "paused".into()
         } else if let Some(on) = &j.slack {
             resident_words(
+                j,
                 on,
-                &live_of(&rows, &j.name),
                 links.get_or_insert_with(crate::cli::slack::active_links),
             )
         } else if j.always {
-            always_words(&live_of(&rows, &j.name))
+            always_words(always_session(j, &st, &rows))
         } else if j.github.is_some() {
             poll_words(st.github.as_ref())
         } else {
@@ -230,10 +236,7 @@ pub fn show(name: &str, json_out: bool) -> Result<()> {
         let links = crate::cli::slack::active_links();
         println!("  trigger   {}", on.describe());
         println!("  channel   {}", on.url);
-        println!(
-            "  now       {}",
-            resident_words(on, &live_of(&rows, &j.name), &links)
-        );
+        println!("  now       {}", resident_words(j, on, &links));
         println!(
             "  session   {}",
             j.session_name.as_deref().unwrap_or(&j.name)
@@ -244,7 +247,10 @@ pub fn show(name: &str, json_out: bool) -> Result<()> {
     }
     if j.always {
         println!("  trigger   Always on");
-        println!("  now       {}", always_words(&live_of(&rows, &j.name)));
+        println!(
+            "  now       {}",
+            always_words(always_session(j, &st, &rows))
+        );
         println!(
             "  session   {}",
             j.session_name.as_deref().unwrap_or(&j.name)
@@ -572,7 +578,7 @@ fn start(j: &Job, trigger: &str, slot: Option<i64>, branch: Option<&Branch>) -> 
             );
         }
         println!("dry-run: would start {} ({}): {line}", j.name, tag.run);
-        if let Some(on) = &j.slack {
+        if let Some(on) = j.slack.as_ref().filter(|_| trigger != "takeover") {
             println!("dry-run: then link it to {} for good ({})", on.url, on.mode);
         }
         return Ok(run);
@@ -582,7 +588,9 @@ fn start(j: &Job, trigger: &str, slot: Option<i64>, branch: Option<&Branch>) -> 
     }
     // A busy host (core::load): refused before the run is recorded — not a failed run.
     crate::core::load::ensure_not_busy().map_err(|e| Error::Other(format!("{}: {e}", j.name)))?;
-    if j.slack.is_some()
+    // A takeover is not connected here: the bridge that asked for it moves its connection.
+    let link = j.slack.as_ref().filter(|_| trigger != "takeover");
+    if link.is_some()
         && let Err(e) = crate::cli::slack::check_linkable()
     {
         return fail(run, e.to_string());
@@ -600,7 +608,7 @@ fn start(j: &Job, trigger: &str, slot: Option<i64>, branch: Option<&Branch>) -> 
         Some(&tag),
     ) {
         Ok((_, tmux)) => {
-            if let Some(on) = &j.slack {
+            if let Some(on) = link {
                 let linked = tmux
                     .ok_or_else(|| Error::Other("the session has no tmux session to link".into()))
                     .and_then(|t| {
@@ -621,153 +629,204 @@ fn start(j: &Job, trigger: &str, slot: Option<i64>, branch: Option<&Branch>) -> 
     }
 }
 
-// --- residents (on.slack) ---------------------------------------------------------
+// --- residents (on.slack, on.always) ------------------------------------------------
 
-/// After a resident's start or relink, the next one waits this long: the session may still be
-/// registering, and a failing bridge is not hammered every minute.
+/// After a resident's start, the next one waits this long: the session may still be registering,
+/// and a failing bridge is not hammered every minute.
 const RESIDENT_RETRY_MS: i64 = 5 * 60 * 1000;
 
-/// The Slack connection a resident's session gets: its channel, for good.
+/// The task a resident's connection carries: `on.slack.task`, else the default.
+fn resident_task(j: &Job, on: &jobs::SlackOn) -> String {
+    on.task.clone().unwrap_or_else(|| {
+        format!(
+            "You are the resident {} bot of this channel: follow the instructions that come with this message.",
+            j.name
+        )
+    })
+}
+
+/// The Slack connection a resident's session gets: its channel, for good, marked as this bot's.
 fn resident_link(j: &Job, on: &jobs::SlackOn) -> crate::cli::slack::SpawnLink {
     crate::cli::slack::SpawnLink {
         url: on.url.clone(),
         duration: "forever".into(),
-        task: Some(on.task.clone().unwrap_or_else(|| {
-            format!(
-                "You are the resident {} bot of this channel: follow the instructions that come with this message.",
-                j.name
-            )
-        })),
+        task: Some(resident_task(j, on)),
         proactive: on.mode == "proactive",
-        // Nothing closes a resident's session: its connection never puts it to sleep.
-        keep: Some("never".into()),
+        // `keep: forever` (`0` on the wire, which bridges of every version read): never put to
+        // sleep, and brought back at once when its session is gone.
+        keep: Some("0".into()),
+        bot: Some(j.name.clone()),
     }
 }
 
-/// The active connection of `sessions` (one of them) to the resident's channel, as a whole channel.
-fn resident_linked<'a>(
-    on: &jobs::SlackOn,
-    sessions: &[&Session],
-    links: &'a [Value],
-) -> Option<&'a Value> {
-    links.iter().find(|l| {
-        l["channel"].as_str() == Some(on.channel.as_str())
-            && l["threadTs"].is_null()
-            && sessions
-                .iter()
-                .any(|s| s.session_id.is_some() && l["session"].as_str() == s.session_id.as_deref())
+/// The active connection of the resident's channel as a whole channel: a bridge holds at most one
+/// per place (§slack.one-per-place), whoever's it is.
+fn channel_link<'a>(on: &jobs::SlackOn, links: &'a [Value]) -> Option<&'a Value> {
+    links
+        .iter()
+        .find(|l| l["channel"].as_str() == Some(on.channel.as_str()) && l["threadTs"].is_null())
+}
+
+fn link_id(l: &Value) -> &str {
+    l["id"].as_str().unwrap_or("?")
+}
+
+/// What a resident (`on.slack`) is doing now, in a few words. Its connection is the resident: the
+/// session behind it is the bridge's to keep (wake, takeover).
+fn resident_words(j: &Job, on: &jobs::SlackOn, links: &Option<Vec<Value>>) -> String {
+    let Some(ls) = links else {
+        return "link unknown".into();
+    };
+    match channel_link(on, ls) {
+        None => "not linked".into(),
+        Some(l) if l["bot"].as_str() == Some(j.name.as_str()) => {
+            let id = link_id(l);
+            if !l["waking"].is_null() {
+                format!("linked {id}, waking")
+            } else if l["asleep"].as_bool() == Some(true) {
+                format!("linked {id}, asleep")
+            } else {
+                format!("linked {id}")
+            }
+        }
+        Some(l) => format!(
+            "channel held by {} ({})",
+            link_id(l),
+            l["sessionName"]
+                .as_str()
+                .or(l["session"].as_str())
+                .unwrap_or("?")
+        ),
+    }
+}
+
+/// What a resident's (`on.slack`) tick does, from the bridge's active connections.
+#[derive(Debug, PartialEq)]
+enum ResidentStep {
+    /// Its connection is active (live, asleep or waking: the bridge keeps that session), or another
+    /// session holds the channel (`fleet hosts` says so; a person decides).
+    Nothing,
+    /// No connection to the channel: start a session and connect it.
+    Start,
+    /// A connection from before connections knew their bot, which is this bot's: mark it so.
+    Claim(String),
+}
+
+fn resident_step(j: &Job, on: &jobs::SlackOn, links: &[Value]) -> ResidentStep {
+    let Some(l) = channel_link(on, links) else {
+        return ResidentStep::Start;
+    };
+    if !l["bot"].is_null() {
+        return ResidentStep::Nothing;
+    }
+    // Its task is the bot's: no other session gets it (a session the bot spawned carries the bot's
+    // tag, so the tag would not do).
+    let sid = l["session"].as_str().unwrap_or_default();
+    let mine = l["task"].as_str() == Some(resident_task(j, on).as_str());
+    if mine && !sid.is_empty() && !sid.starts_with("pid-") {
+        ResidentStep::Claim(sid.to_string())
+    } else {
+        ResidentStep::Nothing
+    }
+}
+
+/// An `on.always` resident's own session: the one the state names (`resident`), else the first
+/// session of the newest run that has it live. Never a session it spawned: those carry the bot's
+/// tag too, but its runs record them with a parent.
+fn always_session<'a>(j: &Job, st: &jobs::JobState, rows: &'a [Session]) -> Option<&'a Session> {
+    let mine = live_of(rows, &j.name);
+    if let Some(sid) = &st.resident
+        && let Some(s) = mine
+            .iter()
+            .find(|s| s.session_id.as_deref() == Some(sid.as_str()))
+    {
+        return Some(s);
+    }
+    st.runs.iter().rev().find_map(|r| {
+        let root = r.sessions.iter().find(|x| x.parent.is_none())?;
+        mine.iter().copied().find(|s| {
+            s.origin.as_ref().is_some_and(|o| o.run == r.id)
+                && s.tmux_session.as_deref() == Some(root.tmux_session.as_str())
+        })
     })
 }
 
-/// What a resident is doing now, in a few words.
-fn resident_words(on: &jobs::SlackOn, live: &[&Session], links: &Option<Vec<Value>>) -> String {
-    match (live.len(), links) {
-        (0, _) => "no session".into(),
-        (n, _) if n > 1 => format!("{n} sessions (one expected)"),
-        (_, None) => "live, link unknown".into(),
-        (_, Some(ls)) => match resident_linked(on, live, ls) {
-            Some(l) => format!("linked {}", l["id"].as_str().unwrap_or("?")),
-            None => "live, not linked".into(),
-        },
-    }
-}
-
 /// What an `on.always` resident is doing now, in a few words.
-fn always_words(live: &[&Session]) -> String {
-    match live.len() {
-        0 => "no session".into(),
-        1 => format!("live, {}", live[0].status),
-        n => format!("{n} sessions (one expected)"),
+fn always_words(own: Option<&Session>) -> String {
+    match own {
+        None => "no session".into(),
+        Some(s) => format!("live, {}", s.status),
     }
 }
 
-/// One tick of a resident: start its session when none is live; connect the live one again when it
-/// lost its connection (`on.slack`). Never a second session. → whether it started (or failed to start) one.
+/// One tick of a resident: `on.slack`, start a session when its channel has no connection (the
+/// bridge keeps the session of one that has); `on.always`, start one when its own is not live.
+/// Never a second one. → whether it started (or failed to start) one.
 fn resident_tick(j: &Job, quiet: bool, rows: &mut Option<Vec<Session>>) -> Result<(bool, usize)> {
     if !j.enabled || !j.is_resident() {
         return Ok((false, 0));
     }
     let now_ms = Local::now().timestamp_millis();
-    let st = jobs::load_state(&j.name);
+    let mut st = jobs::load_state(&j.name);
     if st
         .runs
         .last()
-        .is_some_and(|r| now_ms - r.started_at < RESIDENT_RETRY_MS)
+        .is_some_and(|r| r.trigger != "takeover" && now_ms - r.started_at < RESIDENT_RETRY_MS)
     {
         return Ok((false, 0));
     }
-    let all = rows.get_or_insert_with(discovery::discover).clone();
-    let live = live_of(&all, &j.name);
-    if live.len() > 1 {
-        return Ok((false, 0)); // `fleet hosts` (health) says so; which one to keep is a person's call
-    }
     let Some(on) = &j.slack else {
-        // `on.always`: one live session is all it needs.
-        if !live.is_empty() {
+        let all = rows.get_or_insert_with(discovery::discover);
+        if let Some(s) = always_session(j, &st, all) {
+            let sid = s.session_id.clone().filter(|x| !x.starts_with("pid-"));
+            if sid.is_some() && sid != st.resident {
+                st.resident = sid;
+                jobs::save_state(&j.name, &st)?;
+            }
             return Ok((false, 0));
         }
-        return match start(j, "resident", None, None) {
-            Ok(r) => {
-                log(quiet, &format!("{}: started {}", j.name, describe(&r)));
-                Ok((true, 0))
-            }
-            Err(e) => {
-                log(quiet, &format!("{}: failed — {e}", j.name));
-                Ok((true, 1))
-            }
-        };
+        if st.resident.take().is_some() {
+            jobs::save_state(&j.name, &st)?;
+        }
+        return Ok(started(j, quiet, start(j, "resident", None, None)));
     };
     let Some(links) = crate::cli::slack::active_links() else {
         return Ok((false, 0)); // no bridge to ask: nothing to decide on
     };
-    if let Some(s) = live.first() {
-        if resident_linked(on, &live, &links).is_some() {
-            return Ok((false, 0));
-        }
-        let Some(sid) = s.session_id.as_deref().filter(|x| !x.starts_with("pid-")) else {
-            return Ok((false, 0)); // not registered yet
-        };
-        let text = read_prompt(j).unwrap_or_default();
-        let now = Local::now();
-        let mut run = Run {
-            id: jobs::run_id(now, false),
-            trigger: "relink".into(),
-            started_at: now.timestamp_millis(),
-            outcome: "relinked".into(),
-            ..Default::default()
-        };
-        let tmux = s.tmux_session.clone().unwrap_or_default();
-        match crate::cli::slack::relink_session(sid, &resident_link(j, on), &text) {
-            Ok(v) => {
-                run.reason = Some(format!(
-                    "{tmux} lost its link; now {}",
-                    v["id"].as_str().unwrap_or("?")
-                ));
-                log(
-                    quiet,
-                    &format!("{}: linked {tmux} to {} again", j.name, on.channel),
-                );
-                push_run(&j.name, run)?;
-                Ok((false, 0))
-            }
-            Err(e) => {
-                run.outcome = "failed".into();
-                run.reason = Some(format!("relinking {tmux}: {e}"));
-                log(quiet, &format!("{}: relinking {tmux} failed — {e}", j.name));
-                push_run(&j.name, run)?;
-                Ok((false, 1))
+    match resident_step(j, on, &links) {
+        ResidentStep::Nothing => Ok((false, 0)),
+        ResidentStep::Start => Ok(started(j, quiet, start(j, "resident", None, None))),
+        ResidentStep::Claim(sid) => {
+            match crate::cli::slack::relink_session(&sid, &resident_link(j, on), "") {
+                Ok(v) => {
+                    log(
+                        quiet,
+                        &format!("{}: {} is its connection now", j.name, link_id(&v)),
+                    );
+                    Ok((false, 0))
+                }
+                Err(e) => {
+                    log(
+                        quiet,
+                        &format!("{}: claiming its connection failed — {e}", j.name),
+                    );
+                    Ok((false, 1))
+                }
             }
         }
-    } else {
-        match start(j, "resident", None, None) {
-            Ok(r) => {
-                log(quiet, &format!("{}: started {}", j.name, describe(&r)));
-                Ok((true, 0))
-            }
-            Err(e) => {
-                log(quiet, &format!("{}: failed — {e}", j.name));
-                Ok((true, 1))
-            }
+    }
+}
+
+/// A resident's start, logged → (started, failures).
+fn started(j: &Job, quiet: bool, r: Result<Run>) -> (bool, usize) {
+    match r {
+        Ok(r) => {
+            log(quiet, &format!("{}: started {}", j.name, describe(&r)));
+            (true, 0)
+        }
+        Err(e) => {
+            log(quiet, &format!("{}: failed — {e}", j.name));
+            (true, 1)
         }
     }
 }
@@ -784,7 +843,7 @@ fn describe(r: &Run) -> String {
 /// `fleet jobs run <name>`: start a run now, whatever the schedule says.
 /// `fleet bots run <name> [--prompt <text>]`: a run now; `--prompt` is added after the recipe's
 /// prompt — a task for this run (e.g. acting on the bot's own report), with the recipe's context.
-pub fn run_now(name: &str, force: bool, prompt: Option<String>) -> Result<()> {
+pub fn run_now(name: &str, force: bool, prompt: Option<String>, json_out: bool) -> Result<()> {
     let s = Settings::load();
     warn_problems(&s);
     let recipe = job(&s, name)?;
@@ -805,22 +864,36 @@ pub fn run_now(name: &str, force: bool, prompt: Option<String>) -> Result<()> {
             j.name
         )));
     }
-    if j.is_resident() {
+    if let Some(on) = &j.slack {
+        let links = crate::cli::slack::active_links().ok_or_else(|| {
+            Error::Other(format!(
+                "{}: the Slack bridge cannot be asked whether its channel is connected — nothing started",
+                j.name
+            ))
+        })?;
+        if let Some(l) = channel_link(on, &links) {
+            let id = link_id(l);
+            return Err(Error::Other(format!(
+                "{}: a resident bot keeps one session, and its channel is connected ({id}, {}) — close that session or disconnect {id} first to start a new one",
+                j.name,
+                l["sessionName"]
+                    .as_str()
+                    .or(l["session"].as_str())
+                    .unwrap_or("?")
+            )));
+        }
+        return report_run(j, start(j, "manual", None, None)?, None, json_out);
+    }
+    if j.always {
         let rows = discovery::discover();
-        let live: Vec<String> = live_of(&rows, &j.name)
-            .iter()
-            .filter_map(|s| s.tmux_session.clone())
-            .collect();
-        if !live.is_empty() {
+        if let Some(s) = always_session(j, &jobs::load_state(&j.name), &rows) {
             return Err(Error::Other(format!(
                 "{}: a resident bot keeps one session, and {} is live — close it first to start a new one",
                 j.name,
-                live.join(", ")
+                s.tmux_session.as_deref().unwrap_or("?")
             )));
         }
-        let r = start(j, "manual", None, None)?;
-        println!("{} {} — {}", "→".cyan(), j.name.bold(), describe(&r));
-        return Ok(());
+        return report_run(j, start(j, "manual", None, None)?, None, json_out);
     }
     if j.github.is_some() {
         return Err(Error::Other(format!(
@@ -829,9 +902,53 @@ pub fn run_now(name: &str, force: bool, prompt: Option<String>) -> Result<()> {
             j.name
         )));
     }
-    let r = start(j, "manual", None, None)?;
-    println!("{} {} — {}", "→".cyan(), j.name.bold(), describe(&r));
+    report_run(j, start(j, "manual", None, None)?, None, json_out)
+}
+
+/// A run just started, for a person or (`--json`) as `{ name, run, tmuxSession, prompt? }`.
+fn report_run(j: &Job, r: Run, prompt: Option<String>, json_out: bool) -> Result<()> {
+    if json_out {
+        let tmux = r.sessions.first().map(|s| s.tmux_session.clone());
+        let mut v = json!({ "name": j.name, "run": r, "tmuxSession": tmux });
+        if let Some(p) = prompt {
+            v["prompt"] = json!(p);
+        }
+        println!("{}", serde_json::to_string_pretty(&v)?);
+    } else {
+        println!("{} {} — {}", "→".cyan(), j.name.bold(), describe(&r));
+    }
     Ok(())
+}
+
+/// `fleet bots run <name> --takeover <link>`: a resident (`on.slack`) started again for its Slack
+/// connection, whose session is gone for good — what its bridge runs (§slack.takeover). No new
+/// connection: the bridge moves `link` to the new session, the bot's prompt (printed with `--json`)
+/// going in with its intro.
+pub fn take_over(name: &str, link: &str, json_out: bool) -> Result<()> {
+    let s = Settings::load();
+    warn_problems(&s);
+    let j = job(&s, name)?;
+    let Some(on) = &j.slack else {
+        return Err(Error::Other(format!(
+            "{name}: --takeover is for a resident bot in Slack (on.slack)"
+        )));
+    };
+    if !j.enabled {
+        return Err(Error::Other(format!("{name}: paused — nothing started")));
+    }
+    // The bridge asks for it with its own connection: that one, this bot's, nothing else.
+    if let Some(links) = crate::cli::slack::active_links()
+        && !channel_link(on, &links)
+            .is_some_and(|l| link_id(l) == link && l["bot"].as_str() == Some(j.name.as_str()))
+    {
+        return Err(Error::Other(format!(
+            "{name}: {link} is not this bot's active connection to {} — nothing started",
+            on.url
+        )));
+    }
+    let prompt = read_prompt(j).map_err(|e| Error::Other(format!("{name}: {e}")))?;
+    let r = start(j, "takeover", None, None)?;
+    report_run(j, r, Some(prompt), json_out)
 }
 
 fn log(quiet: bool, line: &str) {
@@ -1506,9 +1623,8 @@ pub fn health() -> Vec<crate::cli::hosts::BotHealth> {
         let rows = discovery::discover();
         let links = crate::cli::slack::active_links();
         for j in s.jobs.iter().filter(|j| j.enabled) {
-            let live = live_of(&rows, &j.name);
             if j.always {
-                let words = always_words(&live);
+                let words = always_words(always_session(j, &jobs::load_state(&j.name), &rows));
                 out.push(BotHealth {
                     name: j.name.clone(),
                     ok: words.starts_with("live"),
@@ -1517,7 +1633,7 @@ pub fn health() -> Vec<crate::cli::hosts::BotHealth> {
                 continue;
             }
             let Some(on) = &j.slack else { continue };
-            let words = resident_words(on, &live, &links);
+            let words = resident_words(j, on, &links);
             out.push(BotHealth {
                 name: j.name.clone(),
                 ok: words.starts_with("linked"),
@@ -1881,39 +1997,148 @@ mod tests {
     }
 
     #[test]
-    fn a_resident_is_linked_only_by_a_whole_channel_link_of_its_own_session() {
-        let on =
-            jobs::SlackOn::parse(&json!({ "channel": "https://t.slack.com/archives/C0123ABCDEF" }))
-                .unwrap();
-        let me = Session {
-            session_id: Some("s-me".into()),
-            ..Default::default()
+    fn a_resident_is_its_channels_connection_not_a_session_it_spawned() {
+        let s = jobs::Settings::from_value(
+            &json!({ "desk": { "on": { "slack": { "channel": "https://t.slack.com/archives/C0123ABCDEF" } }, "dir": "/tmp" } }),
+            "bots",
+        );
+        let j = s.get("desk").unwrap();
+        let on = j.slack.as_ref().unwrap();
+        let link = |id: &str, session: &str, thread: Value, extra: Value| {
+            let mut l = json!({ "id": id, "session": session, "sessionName": "desk", "channel": "C0123ABCDEF", "threadTs": thread, "task": "other", "asleep": false, "waking": null });
+            if let (Value::Object(a), Value::Object(b)) = (&mut l, extra) {
+                a.extend(b);
+            }
+            l
         };
-        let live = [&me];
-        let link = |id: &str, session: &str, channel: &str, thread: Value| json!({ "id": id, "session": session, "channel": channel, "threadTs": thread });
-        let words = |links: Vec<Value>| resident_words(&on, &live, &Some(links));
+        let words = |links: Vec<Value>| resident_words(j, on, &Some(links));
+        let ours = json!({ "bot": "desk" });
+        // Its connection: linked, whether its session is live, asleep (gone, the bridge brings it
+        // back) or waking.
         assert_eq!(
-            words(vec![link("sl-1", "s-me", "C0123ABCDEF", Value::Null)]),
+            words(vec![link("sl-1", "s-root", Value::Null, ours.clone())]),
             "linked sl-1"
         );
         assert_eq!(
-            words(vec![link("sl-1", "s-other", "C0123ABCDEF", Value::Null)]),
-            "live, not linked"
+            words(vec![link(
+                "sl-1",
+                "s-root",
+                Value::Null,
+                json!({ "bot": "desk", "asleep": true })
+            )]),
+            "linked sl-1, asleep"
         );
         assert_eq!(
-            words(vec![link("sl-1", "s-me", "C0123ABCDEF", json!("1.2"))]),
-            "live, not linked"
+            words(vec![link(
+                "sl-1",
+                "s-root",
+                Value::Null,
+                json!({ "bot": "desk", "waking": { "tries": 1 } })
+            )]),
+            "linked sl-1, waking"
+        );
+        // A session it spawned, linked to a thread of the channel, is not the resident.
+        let child = link(
+            "sl-2",
+            "s-child",
+            json!("1.2"),
+            json!({ "sessionName": "digest" }),
+        );
+        assert_eq!(words(vec![child.clone()]), "not linked");
+        assert_eq!(
+            resident_step(j, on, std::slice::from_ref(&child)),
+            ResidentStep::Start
         );
         assert_eq!(
-            words(vec![link("sl-1", "s-me", "C9999999999", Value::Null)]),
-            "live, not linked"
+            resident_step(j, on, &[child, link("sl-1", "s-root", Value::Null, ours)]),
+            ResidentStep::Nothing
         );
-        assert_eq!(resident_words(&on, &live, &None), "live, link unknown");
-        assert_eq!(resident_words(&on, &[], &Some(vec![])), "no session");
+        // Another session holds the whole channel: never a second one; a person decides.
+        let other = link(
+            "sl-3",
+            "s-x",
+            Value::Null,
+            json!({ "bot": "someone", "sessionName": "x" }),
+        );
+        assert_eq!(words(vec![other.clone()]), "channel held by sl-3 (x)");
+        assert_eq!(resident_step(j, on, &[other]), ResidentStep::Nothing);
+        assert_eq!(resident_words(j, on, &None), "link unknown");
+    }
+
+    #[test]
+    fn a_connection_from_before_bots_were_marked_is_claimed_only_when_it_is_the_residents() {
+        let s = jobs::Settings::from_value(
+            &json!({ "desk": { "on": { "slack": { "channel": "https://t.slack.com/archives/C0123ABCDEF" } }, "dir": "/tmp" } }),
+            "bots",
+        );
+        let j = s.get("desk").unwrap();
+        let on = j.slack.as_ref().unwrap();
+        let old = |session: &str, task: &str| json!({ "id": "sl-1", "session": session, "channel": "C0123ABCDEF", "threadTs": null, "task": task });
+        let task = resident_task(j, on);
+        // The bot's task: claimed.
         assert_eq!(
-            resident_words(&on, &[&me, &me], &Some(vec![])),
-            "2 sessions (one expected)"
+            resident_step(j, on, &[old("s-a", &task)]),
+            ResidentStep::Claim("s-a".into())
         );
+        // Another task: someone's own link to the channel, or one a session of the bot made for
+        // itself (it carries the bot's tag): left alone.
+        assert_eq!(
+            resident_step(j, on, &[old("s-a", "x")]),
+            ResidentStep::Nothing
+        );
+        assert_eq!(
+            resident_step(j, on, &[old("pid-1", &task)]),
+            ResidentStep::Nothing
+        );
+    }
+
+    #[test]
+    fn an_always_on_resident_is_its_runs_first_session_not_what_it_spawned() {
+        let s = jobs::Settings::from_value(
+            &json!({ "steward": { "on": { "always": {} }, "dir": "/tmp" } }),
+            "bots",
+        );
+        let j = s.get("steward").unwrap();
+        let rs = |tmux: &str, parent: Option<&str>| jobs::RunSession {
+            tmux_session: tmux.into(),
+            parent: parent.map(String::from),
+            ..Default::default()
+        };
+        let mut st = jobs::JobState {
+            runs: vec![Run {
+                id: "20261201-0900".into(),
+                trigger: "resident".into(),
+                sessions: vec![rs("steward", None), rs("digest", Some("steward"))],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let tagged = |tmux: &str, sid: &str| Session {
+            session_id: Some(sid.into()),
+            tmux_session: Some(tmux.into()),
+            status: "idle".into(),
+            origin: jobs::Origin::parse("steward/20261201-0900"),
+            ..Default::default()
+        };
+        let (root, child) = (tagged("steward", "s-root"), tagged("digest", "s-child"));
+        let both = vec![child.clone(), root.clone()];
+        assert_eq!(
+            always_session(j, &st, &both).and_then(|s| s.session_id.as_deref()),
+            Some("s-root")
+        );
+        // Its own session closed, a child live: none — the tick starts it again.
+        assert!(always_session(j, &st, std::slice::from_ref(&child)).is_none());
+        assert_eq!(
+            always_words(always_session(j, &st, std::slice::from_ref(&child))),
+            "no session"
+        );
+        // Once seen, its session id names it, whatever tmux session it is in now.
+        st.resident = Some("s-root".into());
+        let moved = Session {
+            tmux_session: Some("steward-2".into()),
+            ..root
+        };
+        assert_eq!(always_words(always_session(j, &st, &[moved])), "live, idle");
     }
 
     #[test]
@@ -1941,13 +2166,6 @@ mod tests {
             "{p}"
         );
         assert!(p.contains("bots.kept: keep: a resident bot (on.always) keeps its session — pause the bot to stop it"), "{p}");
-        let me = Session {
-            status: "idle".into(),
-            ..Default::default()
-        };
-        assert_eq!(always_words(&[]), "no session");
-        assert_eq!(always_words(&[&me]), "live, idle");
-        assert_eq!(always_words(&[&me, &me]), "2 sessions (one expected)");
     }
 
     #[test]
@@ -1967,7 +2185,8 @@ mod tests {
         );
         let j = s.get("ci").unwrap();
         let l = resident_link(j, j.slack.as_ref().unwrap());
-        assert_eq!(l.keep.as_deref(), Some("never"));
+        assert_eq!(l.keep.as_deref(), Some("0"));
+        assert_eq!(l.bot.as_deref(), Some("ci"));
         assert_eq!(l.duration, "forever");
     }
 

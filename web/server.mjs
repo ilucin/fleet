@@ -374,6 +374,22 @@ if (config.slack.enabled) {
       if (r.status !== 200) throw spawnFailure(r, `HTTP ${r.status} from ${host}`);
       return r.body;
     },
+    // A resident bot's link whose session cannot come back: that bot starts again on its host
+    // (`POST …/jobs/:name/run { takeover }`), from its recipe, and the link moves to it.
+    runBot: async (host, name, link) => {
+      const local = !host || host === config.self;
+      const loopback = loopbackFor(config.bind);
+      const base = local ? `http://${loopback.includes(':') ? `[${loopback}]` : loopback}:${config.port}` : config.peers[host];
+      if (!base) throw new Error(`${host} is not a peer with a web url`);
+      const r = await proxyToPeer(base, {
+        method: 'POST',
+        pathname: `/api/hosts/${encodeURIComponent(local ? config.self : host)}/jobs/${encodeURIComponent(name)}/run`,
+        body: JSON.stringify({ takeover: link }),
+        timeoutMs: 120000,
+      });
+      if (r.status !== 200) throw spawnFailure(r, `HTTP ${r.status} from ${host || config.self}`);
+      return r.body;
+    },
     // A message for a link whose session is asleep wakes it (`fleet restore` on its host).
     restore: restoreLinked,
     // An idle linked session sleeps after its link's keep (default `connections.keep`, read live).

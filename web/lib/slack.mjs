@@ -40,6 +40,11 @@
 // When it cannot be restored (WAKE_TRIES real failures), a new session takes the link over and
 // reads the conversation first. Never left pending for a session that will not come back.
 //
+// One place, one session: a thread, a channel or a DM has at most one active link on a bridge
+// (one Slack app); linking another session there is refused (409, HELD_MARK) until that link
+// ends. A thread a link of its own follows belongs to that link: its messages reach a link of
+// the whole channel only as context, marked as that thread's, and never wake it.
+//
 // Held mentions: a mention that would open a session (`slack.spawn`) while that host holds new
 // sessions is kept in the state file (`held`) — a restart does not lose it — and opens its
 // session once the host recovers; the thread is told once.
@@ -74,6 +79,9 @@ export const MODES = Object.freeze(['mention', 'proactive']);
 /** After the session replied, this long counts as an ongoing exchange (mention mode). */
 export const MAX_REPLY = 3900; // Slack truncates a message's text past 40k; keep replies readable
 export const MAX_HEADLINE = 300; // a top-level post where several people read: one short line, details in its thread
+/** The 409 a link gets for a place another session holds: what a caller that retries on 409 must not retry. */
+export const HELD_MARK = 'is already connected to';
+const BOT_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
 /** A one-on-one DM: the only place a session may post outside a thread at length. */
 export function oneOnOne(link) {
@@ -259,8 +267,9 @@ function whoLine(m, link, names) {
 
 function messageLine(m, link, names) {
   const files = m.files?.length ? ` [attached: ${m.files.map(sanitizeName).join(', ')}]` : '';
-  const thread = link.threadTs || (link.dm && m.threadTs === m.ts) ? '' : ` · thread ${m.threadTs}`;
-  const mark = m.mention ? ' → mentions you' : m.direct ? ' → to you' : '';
+  const held = m.heldBy ? ` (followed by session "${sanitizeName(m.heldBy.name)}" through ${m.heldBy.id}: it answers there — context for you)` : '';
+  const thread = link.threadTs || (link.dm && m.threadTs === m.ts) ? '' : ` · thread ${m.threadTs}${held}`;
+  const mark = m.heldBy ? '' : m.mention ? ' → mentions you' : m.direct ? ' → to you' : '';
   return `• ${whoLine(m, link, names)} at ${clock(Number(m.ts) * 1000)} (ts ${m.ts})${thread}${mark}:\n${clip(sanitizeText(plainText(m.text, names), Infinity), MAX_MESSAGE)}${files}`;
 }
 
@@ -294,6 +303,7 @@ export function linkPrompt(link, { history = [], names = {}, first = '', resumed
     `Each message carries who wrote it (their Slack name and id, checked by fleet; "→ mentions you" / "→ to you" when it mentions you or is a DM to you). Until the connection ends:`,
     ...(link.dm ? [`This is a direct conversation between ${sanitizeName(link.dm.name)} and you (the app): what they write there is for you. They may not know they can write to you yet — if the instructions say to start, post a short opener now.`] : []),
     `- Post in Slack only with \`${reply}\`${link.threadTs || link.dm || !oneOnOne(link) ? '' : ' (add `--thread <ts>` to answer in a message\'s thread)'} — Slack mrkdwn, in the language they write in. Never post to Slack any other way; your answer here in the terminal is not seen there.`,
+    ...(link.threadTs ? [] : ['- A thread another session follows through a connection of its own is that session\'s to answer: its messages reach you marked `(followed by session "…")` as context only, and they never wake you. Step in there only when that session asks you to, or once it is gone and a question is left open.']),
     ...(oneOnOne(link) || link.threadTs ? [] : [`- Threads first (the company's rule: several people read this conversation, and posts in it bury each other). Answer a message in its thread: \`${reply} --thread <its ts>\` (that opens the thread if it has none). To bring up something new, post one short headline line first, then the details in its thread (\`--thread <the ts the headline printed>\`). Fleet refuses a longer post outside a thread.`]),
     `- Say as little as you can: people are overwhelmed by how much there is to read in Slack. When a reaction is enough, react instead of posting: \`${react}\` (e.g. white_check_mark: done, thumbsup: ok / agreed, the message's ts from its line). Posts are short by default — a sentence or a few lines, the answer first; details only when someone asks for them. No filler: no hello or intro when you connect, no "on it" / "let me check", no thanks-only or agree-only posts, no recap of what was said.`,
     `- To catch up on or look something up in ${link.threadTs ? 'the thread' : 'the conversation'} (read-only): \`fleet slack history ${link.id}\` (a page at a time, \`--cursor\` for the next)${link.threadTs ? '' : `, \`fleet slack thread ${link.id} <ts>\` for a thread`}, \`fleet slack file ${link.id} <file-id>\` for a file it lists. Read only when it helps you answer, not every message.`,
@@ -309,6 +319,7 @@ export function linkPrompt(link, { history = [], names = {}, first = '', resumed
   ];
   if (resumed) {
     lines.push('', `This is a new session taking over the connection from one that is gone (it could not be restored). Before you answer anything, catch up: \`fleet slack history ${link.id}\` — what was asked, and what the earlier session already said there. The messages waiting for it follow.`);
+    if (first) lines.push('', 'Your standing instructions for this connection (follow them once you have caught up):', first);
   }
   const by = link.startedBy && { ...link.startedBy, name: sanitizeName(link.startedBy.name) };
   const tail = resumed ? [] : !by
@@ -329,7 +340,7 @@ export function linkPrompt(link, { history = [], names = {}, first = '', resumed
 
 /** The prompt that delivers new messages (the newest that fit). */
 export function messagesPrompt(link, messages, { names = {} } = {}) {
-  const addressed = messages.some((m) => m.mention || m.direct);
+  const addressed = messages.some((m) => (m.mention || m.direct) && !m.heldBy);
   const why = addressed
     ? 'something for you'
     : link.mode === 'proactive'
@@ -340,6 +351,11 @@ export function messagesPrompt(link, messages, { names = {} } = {}) {
   const head = `[slack ${link.id}] New in ${link.threadTs ? 'the thread' : link.dm ? `the DM with ${sanitizeName(link.dm.name)}` : 'the conversation'} — ${why} (until ${ends(link)}; post with \`fleet slack reply ${link.id} "…"${link.threadTs || oneOnOne(link) ? '' : ' --thread <ts>'}\`${link.threadTs || oneOnOne(link) ? '' : " in the message's thread"}, react with \`fleet slack react ${link.id} <ts> <emoji>\`, or post nothing):`;
   const { shown, left } = fitNewest(messages.map((m) => messageLine(m, link, names)), MAX_PROMPT - head.length - 60);
   return [head, ...(left ? [`(${left} earlier messages left out)`] : []), ...shown].join('\n');
+}
+
+/** What a session kept awake for good (`keep: forever`) is told once it was brought back. */
+export function restoredNotice(link) {
+  return `[slack ${link.id}] Your session stopped and was brought back (resumed); you are still connected. Whatever you had scheduled in it (CronCreate jobs, ScheduleWakeup, background agents or shells) ended with it: set up again what your instructions ask for. New Slack messages, if any, follow.`;
 }
 
 const HELD = 'hourglass_flowing_sand';
@@ -553,7 +569,7 @@ export function createSocketClient({ getAppToken, onEvent, fetch = globalThis.fe
  *   sleepSession  async (sessionId, host) => `fleet sleep` on that host (null: links never put a session to sleep)
  *   defaultKeep   () => minutes an idle linked session stays up when its link sets no `keep` (0: never)
  */
-export function createSlackBridge({ settings = {}, self = null, call, socket = null, listSessions, send, spawn = null, restore = null, sleepSession = null, defaultKeep = () => 0, file, download = null, sessionUrl = null, now = Date.now, log = () => {}, tickMs = TICK_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export function createSlackBridge({ settings = {}, self = null, call, socket = null, listSessions, send, spawn = null, runBot = null, restore = null, sleepSession = null, defaultKeep = () => 0, file, download = null, sessionUrl = null, now = Date.now, log = () => {}, tickMs = TICK_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   let links = []; // active
   let ended = [];
   let held = []; // mentions waiting for a host under heavy load: { ev, threadTs, at }
@@ -699,6 +715,8 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     endedAt: l.endedAt ?? null,
     endReason: l.endReason ?? null,
     startedBy: l.startedBy ?? null,
+    // The resident bot whose connection this is (bots module): a takeover starts that bot again.
+    bot: l.bot ?? null,
     blocked: l.blocked ? { at: l.blocked.at, what: l.blocked.what } : null,
     // Its session is gone and the bridge is bringing it back (a restore; `why`: what holds it).
     waking: l.wake ? { since: l.wake.since ?? null, tries: l.wake.tries ?? 0, why: l.wake.why ?? null } : null,
@@ -736,7 +754,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
    * POST link: the session (on `host`, default this one) follows the Slack link for `minutes`. `first`: the
    * owner's first request, for a session spawned linked (it has had no prompt yet).
    */
-  async function link({ session: sessionId, pane, tmuxSession, url, user, minutes, task, mode, keep, host, first, firstFrom }, again = null) {
+  async function link({ session: sessionId, pane, tmuxSession, url, user, minutes, task, mode, keep, host, first, firstFrom, bot: botName }, again = null) {
     await load();
     const person = again ? null : user ?? (isPersonTarget(url) ? url : null);
     const target = again ? { channel: again.channel, threadTs: again.threadTs } : person != null ? null : parseSlackUrl(url);
@@ -749,6 +767,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     const firstText = first?.trim() ?? '';
     if (firstText.length > MAX_FIRST) throw new SlackError(`the first prompt is too long for a spawn connected to Slack (max ${MAX_FIRST} chars)`);
     if (firstFrom != null && (typeof firstFrom !== 'string' || !USER_RE.test(firstFrom))) throw new SlackError('firstFrom must be a Slack user id (U…)');
+    if (botName != null && (typeof botName !== 'string' || !BOT_RE.test(botName))) throw new SlackError('bot must be a bot name (letters, digits, ., _ or -)');
     host = host || self;
     const session = await findLinkSession({ sessionId, pane, tmuxSession, host });
     await whoami();
@@ -805,8 +824,15 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       if (taskText) same.task = taskText;
       if (mode) same.mode = mode;
       if (keepMin !== undefined) same.keep = keepMin;
+      if (botName) same.bot = botName;
       await save();
       return { ...view(same), renewed: true };
+    }
+    // One place, one session: another session's active link there holds it.
+    const holder = links.find((l) => isActive(l) && l.channel === conv.channel && l.threadTs === conv.threadTs);
+    if (holder) {
+      const place = conv.threadTs ? 'this thread' : dm || String(conv.channel).startsWith('D') ? 'this DM' : 'this channel';
+      throw new SlackError(`${place} ${HELD_MARK} ${holder.sessionName ?? holder.session} on ${holder.host || self || 'this host'} (${holder.id}) — one session per place: disconnect it first (fleet slack disconnect ${holder.id})`, 409);
     }
 
     const people = history.filter(isPerson);
@@ -828,6 +854,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       until,
       minutes: mins,
       ...(Number.isInteger(keepMin) ? { keep: keepMin } : {}),
+      ...(botName ? { bot: botName } : {}),
       lastActive: now(),
       pending: [],
       intro: null,
@@ -867,7 +894,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     if (!l) throw new SlackError(`no connection ${id}`, 404);
     const mins = minutes === undefined ? view(l).minutes ?? FOREVER : minutes;
     return link(
-      { session: l.session, minutes: mins, task: l.task, mode: l.mode ?? 'mention', keep: Number.isInteger(l.keep) ? l.keep : undefined, host: l.host },
+      { session: l.session, minutes: mins, task: l.task, mode: l.mode ?? 'mention', keep: Number.isInteger(l.keep) ? l.keep : undefined, host: l.host, ...(l.bot ? { bot: l.bot } : {}) },
       { channel: l.channel, threadTs: l.threadTs, dm: l.dm ?? null, permalink: l.permalink },
     );
   }
@@ -1268,6 +1295,9 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
         m.direct = !m.mention && (ev.channel_type === 'im' || ev.channel?.startsWith('D'));
         m.joined = Boolean(l.postedIn?.includes(threadTs));
       }
+      // A thread another link follows is that link's: here it is context only, never a wake.
+      const owner = !l.threadTs && threadOwner(l, ev.channel, threadTs);
+      if (owner) m.heldBy = { id: owner.id, name: owner.sessionName || owner.id };
       l.pending.push(m);
       if (l.pending.length > MAX_CONTEXT) l.pending = l.pending.slice(-MAX_CONTEXT);
       if ((l.blocked || l.wake?.told) && forIt(l, m)) hold(l, m);
@@ -1280,6 +1310,15 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     const covered = links.some((l) => isActive(l) && l.channel === ev.channel && (!l.threadTs || l.threadTs === threadTs));
     // Not awaited: a spawn waits for the session to register (≤ ~1 min); events keep flowing.
     if (!covered) track(startFromMention(ev, threadTs).catch((err) => log(`[slack] mention: ${err?.message ?? err}`)));
+  }
+
+  /**
+   * The link that follows thread `threadTs` of `channel` on its own, for `l` (a link of the whole
+   * channel or DM): its messages are that link's to answer. Not one whose session is gone for good
+   * (no takeover could start): the thread falls back to `l` then.
+   */
+  function threadOwner(l, channel, threadTs) {
+    return links.find((x) => x !== l && isActive(x) && x.channel === channel && x.threadTs && x.threadTs === threadTs && !x.wake?.gaveUp) ?? null;
   }
 
   /** Who may open a session with a mention (`slack.spawn.from`): anyone, a list, else an owner. */
@@ -1489,9 +1528,22 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       if (s) {
         seenAlive(l, s);
         await rest(l, s);
-      } else if (!l.asleep) {
+        continue;
+      }
+      if (!l.asleep) {
         l.asleep = true;
         await save();
+      }
+      // Kept awake for good (`keep: forever`): brought back now, not at the next message.
+      if (l.keep === 0 && !l.wake?.gaveUp && !busy.has(l.id)) {
+        busy.add(l.id);
+        try {
+          await wake(l, { quiet: true });
+        } catch (err) {
+          log(`[slack] ${l.id}: wake failed: ${err?.message ?? err}`);
+        } finally {
+          busy.delete(l.id);
+        }
       }
     }
     for (const l of waiting) {
@@ -1575,8 +1627,8 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
    * recently closed list). Under heavy load the host refuses: told once, tried again — that never
    * counts as a failure. After WAKE_TRIES real failures a new session takes the link over.
    */
-  async function wake(l) {
-    if (!restore && !spawn) return;
+  async function wake(l, { quiet = false } = {}) {
+    if (!restore && !spawn && !runBot) return;
     if (l.wake && now() - (l.wake.at ?? 0) < WAKE_RETRY_MS) return;
     const w = (l.wake = { since: now(), tries: 0, ...(l.wake ?? {}), at: now() });
     const host = l.host || self;
@@ -1589,6 +1641,8 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
           const id = r.restored.flatMap((x) => x.launched ?? []).find((x) => x?.sessionId)?.sessionId;
           if (id && id !== l.session) l.session = id;
           w.restoredAt = now();
+          // A session kept awake for good is told it was brought back: what it scheduled ended with it.
+          if (l.keep === 0) l.notice = restoredNotice(l);
           await save();
           log(`[slack] ${l.id}: woke ${l.sessionName ?? l.session} on ${host ?? 'this host'} (restored)`);
           return; // delivered once it is listed idle
@@ -1606,6 +1660,12 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     }
     if (overloaded) {
       if (!w.told) log(`[slack] ${l.id}: ${l.sessionName ?? l.session} asleep, held: ${overloaded.message}`);
+      // Nothing waits in Slack (a session kept awake for good): nobody to tell.
+      if (quiet && !l.pending.some((m) => forIt(l, m))) {
+        w.why = clip(String(overloaded.message ?? ''), 300);
+        await save();
+        return;
+      }
       await heldNotice(l, overloaded.message);
       return;
     }
@@ -1635,9 +1695,15 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     await end(l, 'closed-by-owner');
   }
 
-  /** The session cannot come back: a new one on the same host takes the link over, the thread so far first. */
+  /**
+   * The session cannot come back: a new one on the same host takes the link over, the thread so far
+   * first. A resident bot's link (`bot`): that bot starts again on its host, from its recipe
+   * (launcher, dir, model, prompt, run tag), and its prompt goes in with the intro; when it cannot,
+   * the link ends, and the bot's tick starts it afresh.
+   */
   async function takeOver(l) {
     const w = l.wake;
+    if (l.bot) return takeOverByBot(l);
     if (!spawn) {
       if (!w.gaveUp) log(`[slack] ${l.id}: ${l.sessionName ?? l.session} cannot be restored, and no spawn to take over`);
       w.gaveUp = true;
@@ -1664,15 +1730,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
           if (err?.overloaded || i >= dirs.length) throw err;
         }
       }
-      const deadline = now() + SPAWN_WAIT_MS;
-      let s = null;
-      while (!s) {
-        const sessions = (await listSessions(host)) ?? [];
-        s = sessions.find((x) => x.tmux_session && x.tmux_session === r?.tmuxSession && x.session_id && !x.session_id.startsWith('pid-')) ?? null;
-        if (s) break;
-        if (now() >= deadline) throw new Error(`${r?.name ?? 'the session'} started but never showed a session id`);
-        await sleep(1000);
-      }
+      const s = await registered(host, r?.tmuxSession, r?.name);
       const from = l.sessionName ?? l.session;
       l.session = s.session_id;
       l.sessionName = sessionTitle(s) || r?.name || null;
@@ -1701,6 +1759,47 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       }
       w.gaveUp = true;
       await save();
+    }
+  }
+
+  async function takeOverByBot(l) {
+    const w = l.wake;
+    const host = l.host || self;
+    try {
+      if (!runBot) throw new Error('this bridge cannot start a bot');
+      const r = await runBot(host, l.bot, l.id);
+      const s = await registered(host, r?.tmuxSession, r?.name);
+      const from = l.sessionName ?? l.session;
+      l.session = s.session_id;
+      l.sessionName = sessionTitle(s) || r?.tmuxSession || null;
+      if (s.cwd) l.cwd = s.cwd;
+      delete l.wake;
+      delete l.blocked;
+      delete l.notice;
+      l.intro = linkPrompt(l, { names, resumed: true, first: typeof r?.prompt === 'string' ? r.prompt : '' });
+      if (w.told) unheld(l);
+      await save();
+      log(`[slack] ${l.id}: ${from} could not be restored; bot ${l.bot} started again as ${l.sessionName ?? l.session}`);
+      schedule(0);
+    } catch (err) {
+      if (err?.overloaded) {
+        if (l.pending.some((m) => forIt(l, m))) await heldNotice(l, err.message);
+        return;
+      }
+      log(`[slack] ${l.id}: bot ${l.bot} could not take it over: ${err?.message ?? err} — the connection ends, the bot's tick starts it again`);
+      await end(l, 'gone');
+    }
+  }
+
+  /** The session a spawn or a bot run started in tmux session `tmux`, once it shows a session id. */
+  async function registered(host, tmux, name) {
+    const deadline = now() + SPAWN_WAIT_MS;
+    for (;;) {
+      const sessions = (await listSessions(host)) ?? [];
+      const s = sessions.find((x) => x.tmux_session && x.tmux_session === tmux && x.session_id && !x.session_id.startsWith('pid-'));
+      if (s) return s;
+      if (now() >= deadline) throw new Error(`${name ?? tmux ?? 'the session'} started but never showed a session id`);
+      await sleep(1000);
     }
   }
 
@@ -1738,10 +1837,10 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
 
   /** Whether the session should get what waits: the intro, else (mention mode) a message for it. */
   function wakes(l) {
-    if (l.intro) return true;
+    if (l.intro || l.notice) return true;
     if (!l.pending.length) return false;
-    if ((l.mode ?? 'mention') === 'proactive') return l.pending.some((m) => !m.capped);
-    return l.pending.some((m) => m.mention || m.direct || m.joined);
+    if ((l.mode ?? 'mention') === 'proactive') return l.pending.some((m) => !m.capped && !m.heldBy);
+    return l.pending.some((m) => !m.heldBy && (m.mention || m.direct || m.joined));
   }
 
   async function deliver(l, s) {
@@ -1751,18 +1850,21 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     // `slack.owner(s)` as they are now (they change without a restart)
     l.owner = settings.owner ?? null;
     l.owners = ownerIds();
-    const text = l.intro ?? messagesPrompt(l, msgs, { names });
+    const text = l.intro ?? l.notice ?? messagesPrompt(l, msgs, { names });
     await send(s, text, l.host || self);
     lastDelivery.set(l.id, now());
     l.lastActive = now();
     if (l.intro) {
       l.intro = null;
+      delete l.notice; // the intro says it all
       l.delivered = (l.delivered ?? 0) + 1;
+    } else if (l.notice) {
+      delete l.notice;
     } else {
       const sent = new Set(msgs.map((m) => m.ts));
       l.pending = l.pending.filter((m) => !sent.has(m.ts));
       l.delivered = (l.delivered ?? 0) + msgs.length;
-      for (const m of msgs.filter((x) => x.mention || x.direct)) {
+      for (const m of msgs.filter((x) => (x.mention || x.direct) && !x.heldBy)) {
         call('reactions.add', { channel: l.channel, timestamp: m.ts, name: 'eyes' }).catch(() => {});
       }
       for (const m of msgs.filter((x) => x.held)) {
@@ -1774,7 +1876,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
 
   /** A message the session would be woken for (mention mode), or any (proactive). */
   function forIt(l, m) {
-    if (m.capped) return false;
+    if (m.capped || m.heldBy) return false;
     return (l.mode ?? 'mention') === 'proactive' || m.mention || m.direct || m.joined;
   }
 

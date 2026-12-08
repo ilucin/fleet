@@ -60,6 +60,9 @@ function fakeRun(h) {
       if (args[2] === '--json') return { stdout: JSON.stringify(h.jobs ?? [JOB]), stderr: '' };
       if (name !== 'triage') throw fail(`Error: no bot \`${name}\` — configured: triage\n`);
       if (args[2] === 'show') return { stdout: JSON.stringify({ ...JOB, enabled: h.enabled }), stderr: '' };
+      if (args[2] === 'run' && args[3] === '--takeover') {
+        return { stdout: JSON.stringify({ name, run: { id: '20260101-0905', trigger: 'takeover' }, tmuxSession: 'triage', prompt: 'Read the channel.' }), stderr: '' };
+      }
       if (args[2] === 'run') {
         if (h.busy && !args.includes('--force')) throw fail('Error: triage: a session of the job is working — pass --force to start another run anyway\n');
         return { stdout: '→ triage — run 20260101-0900 in tmux session triage-0101-0900\n', stderr: '' };
@@ -231,4 +234,15 @@ test('an older CLI without `jobs` → 501', async (t) => {
     assert.equal(r.status, 501, path);
     assert.match(r.body.error, /no `jobs` command/);
   }
+});
+
+test('POST jobs/:name/run { takeover }: a resident started again for its Slack connection, with its run, tmux session and prompt', async (t) => {
+  const { hosts, urls } = await startPair(t);
+  const r = await call(`${urls.laptop}/api/hosts/workstation/jobs/triage/run`, 'POST', { takeover: 'sl-abc123' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.tmuxSession, 'triage');
+  assert.equal(r.body.prompt, 'Read the channel.');
+  assert.equal(r.body.run.trigger, 'takeover');
+  assert.ok(hosts.workstation.calls.some((c) => c.join(' ') === '--local jobs run --takeover sl-abc123 --json -- triage'));
+  assert.equal((await call(`${urls.laptop}/api/hosts/laptop/jobs/triage/run`, 'POST', { takeover: 'nope' })).status, 400);
 });

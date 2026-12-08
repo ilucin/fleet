@@ -52,7 +52,9 @@ requires:
   - A :Host: whose :WebServer: does not run the Inbox removes that bot when its `dir` is this host's :StewardWorkspace:, and ends its live sessions.
 
 > spec: §stew.identify
-- A :Session: is the :Steward: when its `origin` is the bot `inbox-steward`, or its :Harness: is `claude` and its cwd is the :StewardWorkspace: or that directory's resolved path.
+- A :Session: is the :Steward: when it is the bot `inbox-steward`'s own session: the `resident` of its row in `fleet jobs --json` (§bots.always), by session id.
+  - A session the :Steward: spawned carries the bot's `origin` too, but it is never the :Steward:, even in the :StewardWorkspace:.
+  - Before the CLI names one (no `resident` yet, or an older CLI): a :Session: whose :Harness: is `claude` and whose cwd is the :StewardWorkspace: or that directory's resolved path.
   - Its rows in `GET /api/fleet` carry `steward: true`; the :WebUi: lists it as a bot session (§bots.web-session-list).
 
 > spec: §stew.restart-route
