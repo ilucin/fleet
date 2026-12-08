@@ -575,7 +575,7 @@ export function createInbox({
       return response();
     },
     status() {
-      return { enabled: true, items: ledger ? ledger.count() : 0, steward: steward ? steward.state().error ? 'failed' : 'on' : null };
+      return { enabled: true, items: ledger ? ledger.count() : 0, steward: steward ? 'on' : null };
     },
     // Tests.
     pass,

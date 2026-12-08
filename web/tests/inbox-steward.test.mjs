@@ -75,28 +75,37 @@ test('§stew.digest-when: work time 10 min, outside 60, refresh at once, nothing
   assert.equal(digestDue({ pending: 1, lastDigestAt: TUE(10), now: TUE(10, 1), settings: s, force: true }), true);
 });
 
-function rig({ now = TUE(10), live = true, status = 'idle', spawnFails = null, cfg = {} } = {}) {
+function rig({ now = TUE(10), live = true, status = 'idle', listFails = null, bot: botOver = undefined, runFails = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-steward-'));
   const clock = { t: now };
   const sessions = [];
-  const row = { session_id: 'sid-1', cwd: dir, harness: 'claude', status, tmux_session: STEWARD_NAME };
+  const row = { session_id: 'sid-1', cwd: dir, harness: 'claude', status, tmux_session: STEWARD_NAME, origin: { job: STEWARD_NAME, run: 'r1' } };
   if (live) sessions.push(row);
   const queued = [];
   const sent = [];
-  const spawns = [];
+  const sets = [];
+  const runs = [];
   const killed = [];
   const state = {};
+  const jobs = { list: botOver === undefined ? [] : [botOver] };
   const s = createSteward({
     dir,
-    config: { self: 'workstation', bind: '127.0.0.1', port: 7777, ...cfg },
+    config: { self: 'workstation', bind: '127.0.0.1', port: 7777 },
     settings: settings(),
     state,
     fleet: { localHost: async () => ({ ok: true, sessions }) },
-    spawner: {
-      spawn: async (o) => {
-        spawns.push(o);
-        if (spawnFails) throw new Error(spawnFails);
-        return { tmuxSession: o.name };
+    bots: {
+      list: async () => {
+        if (listFails) throw new Error(listFails);
+        return jobs.list;
+      },
+      set: async (recipe) => {
+        sets.push(recipe);
+        jobs.list = [{ name: STEWARD_NAME, enabled: recipe.enabled ?? true, dir: recipe.dir, on: recipe.on, harness: recipe.harness, model: recipe.model, prompt: { inline: recipe.prompt }, sessionName: recipe.sessionName, runs: [], live: [] }];
+      },
+      run: async () => {
+        runs.push(clock.t);
+        if (runFails) throw new Error(runFails);
       },
     },
     queue: {
@@ -114,49 +123,46 @@ function rig({ now = TUE(10), live = true, status = 'idle', spawnFails = null, c
     killTmux: async (name) => killed.push(name),
     now: () => clock.t,
   });
-  return { s, dir, clock, sessions, row, queued, sent, spawns, killed, state };
+  return { s, dir, clock, sessions, row, queued, sent, sets, runs, killed, state, jobs };
 }
 
-test('§stew.identify: rows in the workspace are the steward, stamped steward: true', () => {
+test('§stew.identify: the bot\'s session (or a Claude session in the workspace) is the steward, stamped steward: true', () => {
   const { s, dir } = rig();
+  assert.equal(s.isSteward({ origin: { job: STEWARD_NAME } }), true);
   assert.equal(s.isSteward({ cwd: dir, harness: 'claude' }), true);
   assert.equal(s.isSteward({ cwd: dir, harness: 'codex' }), false);
   const h = s.stamp({ sessions: [{ cwd: dir }, { cwd: '/x' }] });
   assert.deepEqual(h.sessions.map((r) => Boolean(r.steward)), [true, false]);
 });
 
-test('§stew.start: no steward → a start with the model and first prompt; a failure waits 10 minutes', async () => {
-  const { s, spawns, clock, dir } = rig({ live: false, spawnFails: 'boom' });
+test('§stew.bot: the workspace and an always-on bot recipe, rewritten only when it differs; a paused bot stays paused', async () => {
+  const { s, sets, dir, jobs } = rig({ live: false });
   await s.tick();
-  assert.equal(spawns.length, 1);
-  assert.deepEqual([spawns[0].name, spawns[0].model, spawns[0].prompt, spawns[0].harness, spawns[0].noFallback, spawns[0].force], [STEWARD_NAME, 'opus', FIRST_PROMPT, 'claude', true, true]);
+  assert.deepEqual(sets, [{ on: { always: {} }, dir, prompt: FIRST_PROMPT, harness: 'claude', model: 'opus', sessionName: STEWARD_NAME }]);
   assert.ok(fs.existsSync(path.join(dir, 'CLAUDE.md')));
   assert.equal(fs.statSync(path.join(dir, 'api')).mode & 0o777, 0o755);
-  let r = await s.response();
-  assert.deepEqual([r.state, r.error], ['failed', 'boom']);
-  clock.t += 5 * 60e3;
   await s.tick();
-  assert.equal(spawns.length, 1);
-  clock.t += 6 * 60e3;
-  await s.tick();
-  assert.equal(spawns.length, 2);
-});
-
-test('§stew.start: a start that gives no steward within 2 minutes fails', async () => {
-  const { s, clock } = rig({ live: false });
-  await s.tick();
+  assert.equal(sets.length, 1, 'the same recipe is not written again');
   assert.equal((await s.response()).state, 'starting');
-  clock.t += 2 * 60e3 + 1;
+  jobs.list[0].enabled = false;
+  jobs.list[0].model = 'sonnet';
   await s.tick();
+  assert.equal(sets.length, 2);
+  assert.equal(sets[1].enabled, false);
   const r = await s.response();
-  assert.deepEqual([r.state, r.error], ['failed', 'the steward did not start within 2 minutes']);
+  assert.deepEqual([r.state, r.error, r.bot], ['stopped', 'the inbox-steward bot is paused (Bots)', STEWARD_NAME]);
 });
 
-test('§stew.start: a host with spawn: false never starts it', async () => {
-  const { s, spawns } = rig({ live: false, cfg: { spawn: false } });
-  await s.tick();
-  assert.equal(spawns.length, 0);
-  assert.equal((await s.response()).error, 'the steward needs spawn on workstation');
+test('§stew.response: a failed start of the bot, or a CLI that cannot list bots, is a failed steward', async () => {
+  const failed = rig({ live: false, bot: { name: STEWARD_NAME, enabled: true, on: { always: {} }, dir: 'x', runs: [{ outcome: 'failed', reason: 'spawn is off on this host' }] } });
+  failed.jobs.list[0].dir = failed.dir;
+  Object.assign(failed.jobs.list[0], { harness: 'claude', model: 'opus', prompt: { inline: FIRST_PROMPT }, sessionName: STEWARD_NAME });
+  await failed.s.tick();
+  assert.equal(failed.sets.length, 0);
+  assert.deepEqual([(await failed.s.response()).state, (await failed.s.response()).error], ['failed', 'spawn is off on this host']);
+  const nocli = rig({ live: false, listFails: 'no jobs command' });
+  await nocli.s.tick();
+  assert.deepEqual([(await nocli.s.response()).state, (await nocli.s.response()).error], ['failed', 'no jobs command']);
 });
 
 test('§stew.calendar-task, §stew.mail-task, §stew.new-day, §stew.digest-text: one digest queued, none while it waits', async () => {
@@ -195,8 +201,8 @@ test('§stew.say-route: types at once when idle, joins a waiting digest, checks 
   await assert.rejects(none.s.say('hej'), /the steward is not running/);
 });
 
-test('§stew.response, §stew.restart-route: state, working, a restart that keeps pending events', async () => {
-  const { s, killed, spawns, sessions, row } = rig({ status: 'busy' });
+test('§stew.response, §stew.restart-route: state, working, a restart that ends the session, starts the bot and keeps pending events', async () => {
+  const { s, killed, runs, sessions } = rig({ status: 'busy' });
   s.add('user', 'You added #1 “A” (today)');
   let r = await s.response();
   assert.equal(r.state, 'running');
@@ -208,7 +214,8 @@ test('§stew.response, §stew.restart-route: state, working, a restart that keep
   sessions.splice(0, 1);
   await s.restart();
   assert.deepEqual(killed, [STEWARD_NAME]);
-  assert.equal(spawns.length, 1);
+  assert.equal(runs.length, 1);
   assert.equal((await s.response()).pending, 1);
-  assert.ok(row);
+  const bad = rig({ runFails: 'boom' });
+  await assert.rejects(bad.s.restart(), /the steward did not start again: boom/);
 });

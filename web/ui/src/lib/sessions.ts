@@ -95,7 +95,7 @@ export function findStatusFilter(id: string | null | undefined): StatusFilter {
 /** Every session across hosts (unreachable hosts contribute none), voice operators left out (they live in #/operator). */
 export function allSessions(fleet: FleetResponse | null | undefined): Session[] {
   const out: Session[] = []
-  for (const host of fleet?.hosts ?? []) for (const s of host.sessions ?? []) if (!s.operator && !s.steward) out.push({ ...s, host: s.host ?? host.name })
+  for (const host of fleet?.hosts ?? []) for (const s of host.sessions ?? []) if (!s.operator) out.push({ ...s, host: s.host ?? host.name })
   return out
 }
 

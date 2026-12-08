@@ -100,6 +100,11 @@ export function InboxScreen({ layout = 'screen' }: { layout?: 'screen' | 'pane' 
             ))}
             {data?.host ? <span>on {data.host}</span> : null}
             {steward ? <span className={cn(steward.warn && 'text-status-waiting')}>{steward.text}</span> : null}
+            {data?.steward?.sessionId && data.steward.host ? (
+              <a className="underline-offset-2 hover:underline" href={`#/s/${encodeURIComponent(data.steward.host)}/${encodeURIComponent(data.steward.sessionId)}`}>
+                open session
+              </a>
+            ) : null}
           </p>
         ) : null}
       </div>

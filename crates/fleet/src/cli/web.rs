@@ -255,10 +255,11 @@ pub fn launchd_plist(
     )
 }
 
-/// A systemd user unit, printed for non-macOS hosts.
+/// A systemd user unit, printed for non-macOS hosts. `KillMode=process`: a restart stops the
+/// server only — the tmux server its spawns started (and every session in it) lives on.
 pub fn systemd_unit(exe: &Path, config_path: &Path) -> String {
     format!(
-        "[Unit]\nDescription=fleet web UI\nAfter=network-online.target\n\n[Service]\nExecStart={} web serve\nEnvironment=FLEET_CONFIG={}\nRestart=always\n\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription=fleet web UI\nAfter=network-online.target\n\n[Service]\nExecStart={} web serve\nEnvironment=FLEET_CONFIG={}\nRestart=always\nKillMode=process\n\n[Install]\nWantedBy=default.target\n",
         exe.display(),
         config_path.display()
     )

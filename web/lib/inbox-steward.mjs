@@ -41,8 +41,6 @@ export const STEWARD_DENIED = [
 /** The digest's event budget: the prompt queue takes 8000 characters a message (§stew.digest-text). */
 export const DIGEST_CHARS = 6000;
 export const SAY_MAX = 1500;
-export const START_WAIT_MS = 2 * 60 * 1000;
-export const RETRY_MS = 10 * 60 * 1000;
 const GROUPS = [
   ['slack', 'Slack:'],
   ['gone', 'Gone:'],
@@ -177,22 +175,26 @@ export class StewardError extends Error {
 /**
  * deps:
  *   dir        the workspace
- *   config     normalized config (self, bind, port, authKeychain, authTokenFile, spawn)
+ *   config     normalized config (self, bind, port, authKeychain, authTokenFile)
  *   settings   config.inbox (live: the settings route changes it)
  *   state      the persisted steward state (from the inbox state file), changed in place
  *   save       () => persists it
  *   fleet      lib/fleet.mjs instance (localHost)
- *   spawner    lib/spawn.mjs spawner
+ *   bots       { list() → `fleet jobs --json`, set(recipe) → writes bots.inbox-steward,
+ *                run() → starts it now (`fleet jobs run`) }
  *   queue      lib/queue.mjs prompt queue
  *   backend    lib/backends.mjs (send)
  *   transcripts transcript reader (messages)
  *   killTmux   (name) => Promise — ends a tmux session
  */
-export function createSteward({ dir, config, settings, state, save = () => {}, fleet, spawner, queue, backend, transcripts = null, killTmux = async () => {}, now = Date.now, log = () => {} }) {
-  Object.assign(state, { pending: state.pending ?? [], lastDigestAt: state.lastDigestAt ?? null, mailAt: state.mailAt ?? null, calendarDay: state.calendarDay ?? null, calendarAt: state.calendarAt ?? null, newDay: state.newDay ?? null, queued: state.queued ?? null, error: state.error ?? null, failedAt: state.failedAt ?? null });
+export function createSteward({ dir, config, settings, state, save = () => {}, fleet, bots, queue, backend, transcripts = null, killTmux = async () => {}, now = Date.now, log = () => {} }) {
+  Object.assign(state, { pending: state.pending ?? [], lastDigestAt: state.lastDigestAt ?? null, mailAt: state.mailAt ?? null, calendarDay: state.calendarDay ?? null, calendarAt: state.calendarAt ?? null, newDay: state.newDay ?? null, queued: state.queued ?? null });
+  delete state.error;
+  delete state.failedAt;
   let real = dir;
-  let startingAt = null;
   let session = null;
+  let bot = null; // the bot's row of `fleet jobs --json`, from the latest ensure()
+  let botError = null;
   let reply = null;
   let replyAt = 0;
   let ticking = null;
@@ -205,8 +207,8 @@ export function createSteward({ dir, config, settings, state, save = () => {}, f
     real = await fs.realpath(dir).catch(() => dir);
   }
 
-  /** §stew.identify */
-  const isSteward = (s) => Boolean(s?.cwd && (s.cwd === dir || s.cwd === real) && (s.harness ?? 'claude') === 'claude');
+  /** §stew.identify: the bot's session, or (before the bot) a Claude session in the workspace. */
+  const isSteward = (s) => Boolean(s?.origin?.job === STEWARD_NAME || (s?.cwd && (s.cwd === dir || s.cwd === real) && (s.harness ?? 'claude') === 'claude'));
   const stamp = (host) => (Array.isArray(host?.sessions) && host.sessions.some(isSteward) ? { ...host, sessions: host.sessions.map((s) => (isSteward(s) ? { ...s, steward: true } : s)) } : host);
 
   async function find({ force = false } = {}) {
@@ -221,50 +223,27 @@ export function createSteward({ dir, config, settings, state, save = () => {}, f
     save();
   }
 
-  /** §stew.start */
-  async function start() {
-    if (config.spawn === false) {
-      state.error = `the steward needs spawn on ${config.self}`;
-      state.failedAt = now();
-      return;
-    }
-    await prepare();
-    try {
-      await spawner.spawn({ name: STEWARD_NAME, dir, prompt: FIRST_PROMPT, nameGiven: true, model: settings.stewardModel, harness: 'claude', force: true, noFallback: true, ctx: 'inbox' });
-      startingAt = now();
-      state.error = null;
-      log(`[inbox] steward starting (${settings.stewardModel})`);
-    } catch (err) {
-      state.error = /already exists|duplicate session/i.test(String(err?.message)) ? `tmux session "${STEWARD_NAME}" already exists` : String(err?.message ?? err).slice(0, 300);
-      state.failedAt = now();
-      log(`[inbox] steward start failed: ${state.error}`);
-    }
-    save();
-  }
+  /** §stew.bot: the recipe Fleet keeps running (an always-on bot). */
+  const recipe = () => ({ on: { always: {} }, dir, prompt: FIRST_PROMPT, harness: 'claude', model: settings.stewardModel, sessionName: STEWARD_NAME });
+  const sameRecipe = (b) => Boolean(b && b.on?.always && b.dir === dir && b.prompt?.inline === FIRST_PROMPT && b.harness === 'claude' && (b.model ?? null) === settings.stewardModel && b.sessionName === STEWARD_NAME);
 
+  /** §stew.bot: the workspace written, the bot's recipe in the config as the settings say. */
   async function ensure() {
-    const s = await find({ force: true });
-    if (s) {
-      startingAt = null;
-      if (state.error) {
-        state.error = null;
-        state.failedAt = null;
-        save();
+    try {
+      await prepare();
+      bot = ((await bots.list()) ?? []).find((j) => j?.name === STEWARD_NAME) ?? null;
+      if (!sameRecipe(bot)) {
+        // A paused bot stays paused: only the recipe changes.
+        await bots.set({ ...recipe(), ...(bot?.enabled === false ? { enabled: false } : {}) });
+        log(`[inbox] steward bot ${bot ? 'updated' : 'added'} (bots.${STEWARD_NAME}, ${settings.stewardModel})`);
+        bot = ((await bots.list()) ?? []).find((j) => j?.name === STEWARD_NAME) ?? null;
       }
-      return s;
+      botError = null;
+    } catch (err) {
+      botError = String(err?.message ?? err).slice(0, 300);
+      log(`[inbox] steward bot: ${botError}`);
     }
-    const t = now();
-    if (startingAt) {
-      if (t - startingAt < START_WAIT_MS) return null;
-      startingAt = null;
-      state.error = 'the steward did not start within 2 minutes';
-      state.failedAt = t;
-      save();
-      return null;
-    }
-    if (state.failedAt && t - state.failedAt < RETRY_MS) return null;
-    await start();
-    return null;
+    return find({ force: true });
   }
 
   /** Tasks that come due by time (§stew.mail-task, §stew.calendar-task, §stew.new-day). */
@@ -351,16 +330,20 @@ export function createSteward({ dir, config, settings, state, save = () => {}, f
     return { queued: true };
   }
 
-  /** §stew.restart-route */
+  /** §stew.restart-route: its session ended, the bot started again at once. */
   async function restart() {
     const s = await find({ force: true });
     await killTmux(s?.tmux_session ?? STEWARD_NAME).catch(() => {});
     session = null;
-    startingAt = null;
-    state.failedAt = null;
-    state.error = null;
     state.queued = null;
-    await start();
+    save();
+    await ensure();
+    try {
+      await bots.run();
+    } catch (err) {
+      throw new StewardError(`the steward did not start again: ${String(err?.message ?? err).slice(0, 300)}`, 502);
+    }
+    await ensure();
   }
 
   async function refreshReply() {
@@ -375,21 +358,28 @@ export function createSteward({ dir, config, settings, state, save = () => {}, f
     }
   }
 
-  /** §stew.response */
+  /** §stew.response: its state from the bot's row (latest ensure) and the live session. */
   async function response() {
     await find().catch(() => null);
     await refreshReply();
-    const st = session ? 'running' : startingAt ? 'starting' : state.error ? 'failed' : 'stopped';
+    const last = bot?.runs?.[0] ?? null;
+    let st = 'starting';
+    let error = null;
+    if (session) st = 'running';
+    else if (botError) [st, error] = ['failed', botError];
+    else if (bot?.enabled === false) [st, error] = ['stopped', `the ${STEWARD_NAME} bot is paused (Bots)`];
+    else if (last?.outcome === 'failed') [st, error] = ['failed', last.reason ?? 'its last start failed'];
     return {
       state: st,
       host: config.self,
+      bot: STEWARD_NAME,
       tmuxSession: session?.tmux_session ?? null,
       sessionId: session?.session_id ?? null,
       model: settings.stewardModel,
       lastDigestAt: state.lastDigestAt,
       pending: state.pending.length,
       reply,
-      error: state.error,
+      error,
       working: Boolean(session && (state.queued || session.status === 'busy')),
     };
   }

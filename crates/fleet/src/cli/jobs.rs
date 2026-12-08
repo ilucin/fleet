@@ -101,6 +101,7 @@ fn job_json(j: &Job, st: &jobs::JobState, rows: &[Session], runs: usize) -> Valu
             (None, Some(sl)) => json!({ "slack": {
                 "channel": sl.url, "channelId": sl.channel, "mode": sl.mode, "task": sl.task,
             } }),
+            (None, None) if j.always => json!({ "always": {} }),
             (None, None) => Value::Null,
         },
         "sessionName": j.session_name,
@@ -158,6 +159,8 @@ pub fn list(json_out: bool) -> Result<()> {
                 &live_of(&rows, &j.name),
                 links.get_or_insert_with(crate::cli::slack::active_links),
             )
+        } else if j.always {
+            always_words(&live_of(&rows, &j.name))
         } else if j.github.is_some() {
             poll_words(st.github.as_ref())
         } else {
@@ -180,7 +183,7 @@ pub fn list(json_out: bool) -> Result<()> {
         } else {
             j.name.dimmed()
         };
-        let next_label = if j.slack.is_some() {
+        let next_label = if j.is_resident() {
             "now "
         } else if j.github.is_some() {
             "poll"
@@ -239,8 +242,16 @@ pub fn show(name: &str, json_out: bool) -> Result<()> {
             println!("  task      {}", crate::cli::render::fit(t, 80));
         }
     }
+    if j.always {
+        println!("  trigger   Always on");
+        println!("  now       {}", always_words(&live_of(&rows, &j.name)));
+        println!(
+            "  session   {}",
+            j.session_name.as_deref().unwrap_or(&j.name)
+        );
+    }
     match &j.github {
-        _ if j.slack.is_some() => {}
+        _ if j.is_resident() => {}
         Some(g) => {
             println!(
                 "  trigger   {} (every {})",
@@ -498,7 +509,7 @@ fn start(j: &Job, trigger: &str, slot: Option<i64>, branch: Option<&Branch>) -> 
     };
     // A bot session closes itself once its work is done and nothing waits on the user.
     // …but a resident's session stays: it has no work that ends.
-    let text = if text.trim().is_empty() || j.slack.is_some() {
+    let text = if text.trim().is_empty() || j.is_resident() {
         text
     } else {
         crate::core::done::with_bot_instruction(&text)
@@ -539,10 +550,10 @@ fn start(j: &Job, trigger: &str, slot: Option<i64>, branch: Option<&Branch>) -> 
             Ok(l) => l,
             Err(e) => return fail(run, e.to_string()),
         };
-    let name = match (branch, &j.slack) {
-        (Some(b), _) => session_name_for(j, b),
-        (None, Some(_)) => j.session_name.clone().unwrap_or_else(|| j.name.clone()),
-        (None, None) => jobs::session_name(&j.name, &id),
+    let name = match branch {
+        Some(b) => session_name_for(j, b),
+        None if j.is_resident() => j.session_name.clone().unwrap_or_else(|| j.name.clone()),
+        None => jobs::session_name(&j.name, &id),
     };
     let path_s = prompt_file.display().to_string();
     // A resident starts with no prompt: it goes in with the connection's intro, so the session never
@@ -661,13 +672,19 @@ fn resident_words(on: &jobs::SlackOn, live: &[&Session], links: &Option<Vec<Valu
     }
 }
 
+/// What an `on.always` resident is doing now, in a few words.
+fn always_words(live: &[&Session]) -> String {
+    match live.len() {
+        0 => "no session".into(),
+        1 => format!("live, {}", live[0].status),
+        n => format!("{n} sessions (one expected)"),
+    }
+}
+
 /// One tick of a resident: start its session when none is live; connect the live one again when it
-/// lost its connection. Never a second session. → whether it started (or failed to start) one.
+/// lost its connection (`on.slack`). Never a second session. → whether it started (or failed to start) one.
 fn resident_tick(j: &Job, quiet: bool, rows: &mut Option<Vec<Session>>) -> Result<(bool, usize)> {
-    let Some(on) = &j.slack else {
-        return Ok((false, 0));
-    };
-    if !j.enabled {
+    if !j.enabled || !j.is_resident() {
         return Ok((false, 0));
     }
     let now_ms = Local::now().timestamp_millis();
@@ -684,6 +701,22 @@ fn resident_tick(j: &Job, quiet: bool, rows: &mut Option<Vec<Session>>) -> Resul
     if live.len() > 1 {
         return Ok((false, 0)); // `fleet hosts` (health) says so; which one to keep is a person's call
     }
+    let Some(on) = &j.slack else {
+        // `on.always`: one live session is all it needs.
+        if !live.is_empty() {
+            return Ok((false, 0));
+        }
+        return match start(j, "resident", None, None) {
+            Ok(r) => {
+                log(quiet, &format!("{}: started {}", j.name, describe(&r)));
+                Ok((true, 0))
+            }
+            Err(e) => {
+                log(quiet, &format!("{}: failed — {e}", j.name));
+                Ok((true, 1))
+            }
+        };
+    };
     let Some(links) = crate::cli::slack::active_links() else {
         return Ok((false, 0)); // no bridge to ask: nothing to decide on
     };
@@ -772,7 +805,7 @@ pub fn run_now(name: &str, force: bool, prompt: Option<String>) -> Result<()> {
             j.name
         )));
     }
-    if j.slack.is_some() {
+    if j.is_resident() {
         let rows = discovery::discover();
         let live: Vec<String> = live_of(&rows, &j.name)
             .iter()
@@ -847,7 +880,7 @@ pub fn tick(quiet: bool) -> Result<()> {
         crate::core::fallback::hold_reason(j.harness, model.as_deref())
     };
     for j in &s.jobs {
-        if j.slack.is_some() {
+        if j.is_resident() {
             if let Some(why) = usage_hold(j) {
                 log(quiet, &format!("{}: holding — {why}", j.name));
                 continue;
@@ -1454,11 +1487,13 @@ pub fn health() -> Vec<crate::cli::hosts::BotHealth> {
     if !s.jobs.iter().any(|j| j.enabled) {
         return out;
     }
-    if cfg!(target_os = "macos")
-        && let Some(home) = dirs::home_dir()
-        && !home
-            .join(format!("Library/LaunchAgents/{LAUNCHD_LABEL}.plist"))
-            .exists()
+    let tick_file = if cfg!(target_os = "macos") {
+        format!("Library/LaunchAgents/{LAUNCHD_LABEL}.plist")
+    } else {
+        ".config/systemd/user/fleet-jobs.timer".to_string()
+    };
+    if let Some(home) = dirs::home_dir()
+        && !home.join(&tick_file).exists()
     {
         out.push(BotHealth {
             name: String::new(),
@@ -1467,12 +1502,21 @@ pub fn health() -> Vec<crate::cli::hosts::BotHealth> {
         });
     }
     let now_ms = Local::now().timestamp_millis();
-    if s.jobs.iter().any(|j| j.enabled && j.slack.is_some()) {
+    if s.jobs.iter().any(|j| j.enabled && j.is_resident()) {
         let rows = discovery::discover();
         let links = crate::cli::slack::active_links();
         for j in s.jobs.iter().filter(|j| j.enabled) {
-            let Some(on) = &j.slack else { continue };
             let live = live_of(&rows, &j.name);
+            if j.always {
+                let words = always_words(&live);
+                out.push(BotHealth {
+                    name: j.name.clone(),
+                    ok: words.starts_with("live"),
+                    line: format!("bot {} (always on): {words}", j.name),
+                });
+                continue;
+            }
+            let Some(on) = &j.slack else { continue };
             let words = resident_words(on, &live, &links);
             out.push(BotHealth {
                 name: j.name.clone(),
@@ -1758,13 +1802,44 @@ pub fn launchd_plist(exe: &Path, config_path: &Path, path_env: &str, log: &Path)
     )
 }
 
+/// The systemd user units that run the tick elsewhere than macOS: a oneshot service and its
+/// timer. `KillMode=process`: a tmux server a tick starts outlives it, as `AbandonProcessGroup`.
+pub fn systemd_tick_units(exe: &Path, config_path: &Path, path_env: &str) -> (String, String) {
+    (
+        format!(
+            "[Unit]\nDescription=fleet bots tick\n\n[Service]\nType=oneshot\nExecStart={} --local jobs tick --quiet\nEnvironment=FLEET_CONFIG={}\nEnvironment=PATH={}\nKillMode=process\n",
+            exe.display(),
+            config_path.display(),
+            path_env,
+        ),
+        format!(
+            "[Unit]\nDescription=fleet bots tick, every minute\n\n[Timer]\nOnBootSec=60\nOnUnitActiveSec={}\nAccuracySec=5\n\n[Install]\nWantedBy=timers.target\n",
+            jobs::TICK_SECS,
+        ),
+    )
+}
+
 /// `fleet jobs install-service`.
 pub fn install_service(o: ServiceOpts) -> Result<()> {
     if !cfg!(target_os = "macos") {
-        return Err(Error::exit(
-            1,
-            "install-service is macOS-only — elsewhere run `fleet bots tick --quiet` every minute from cron or a systemd timer",
-        ));
+        let exe = crate::cli::hosts::current_exe()?;
+        let tmux = tools::find_binary("tmux").unwrap_or_else(|| "/usr/bin/tmux".into());
+        let path = web::service_path(
+            &tmux,
+            &[tools::find_binary("claude"), tools::find_binary("node")],
+        );
+        let (service, timer) = systemd_tick_units(&exe, &config::path(), &path);
+        println!(
+            "# systemd user units — save as ~/.config/systemd/user/fleet-jobs.service and fleet-jobs.timer, then:"
+        );
+        println!(
+            "#   systemctl --user daemon-reload && systemctl --user enable --now fleet-jobs.timer"
+        );
+        println!("# --- fleet-jobs.service");
+        print!("{service}");
+        println!("# --- fleet-jobs.timer");
+        print!("{timer}");
+        return Ok(());
     }
     let exe = crate::cli::hosts::current_exe()?;
     let home = dirs::home_dir().ok_or_else(|| Error::Other("no home directory".into()))?;
@@ -1839,6 +1914,49 @@ mod tests {
             resident_words(&on, &[&me, &me], &Some(vec![])),
             "2 sessions (one expected)"
         );
+    }
+
+    #[test]
+    fn an_always_on_bot_is_a_resident_with_no_slack() {
+        let s = jobs::Settings::from_value(
+            &json!({
+                "steward": { "on": { "always": {} }, "dir": "/tmp", "prompt": "Read CLAUDE.md." },
+                "bad": { "on": { "always": true }, "dir": "/tmp" },
+                "both": { "on": { "always": {} }, "schedule": "@daily", "dir": "/tmp" },
+                "kept": { "on": { "always": {} }, "keep": "1h", "dir": "/tmp" },
+            }),
+            "bots",
+        );
+        let j = s.get("steward").unwrap();
+        assert!(j.always && j.is_resident() && j.slack.is_none());
+        assert_eq!(j.trigger_text(), "Always on");
+        assert_eq!((j.keep, j.close_done), (None, None));
+        let p = s.problems.join("\n");
+        assert!(
+            p.contains("bots.bad: on.always must be {}, not true"),
+            "{p}"
+        );
+        assert!(
+            p.contains("bots.both: set one of schedule, on.github, on.slack, on.always"),
+            "{p}"
+        );
+        assert!(p.contains("bots.kept: keep: a resident bot (on.always) keeps its session — pause the bot to stop it"), "{p}");
+        let me = Session {
+            status: "idle".into(),
+            ..Default::default()
+        };
+        assert_eq!(always_words(&[]), "no session");
+        assert_eq!(always_words(&[&me]), "live, idle");
+        assert_eq!(always_words(&[&me, &me]), "2 sessions (one expected)");
+    }
+
+    #[test]
+    fn the_tick_units_outlive_their_tmux_server() {
+        let (svc, timer) =
+            systemd_tick_units(Path::new("/x/fleet"), Path::new("/c.json"), "/usr/bin");
+        assert!(svc.contains("ExecStart=/x/fleet --local jobs tick --quiet"));
+        assert!(svc.contains("KillMode=process"));
+        assert!(timer.contains("OnUnitActiveSec=60"));
     }
 
     #[test]

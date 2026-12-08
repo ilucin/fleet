@@ -52,6 +52,10 @@
 //! its connection is connected again; never a second one. `keep` / `closeDone` don't apply: pause the bot to stop it.
 //! Its sessions run in this host's Slack bridge (`slack.host`).
 //!
+//! A bot with `on.always: {}` is a resident without Slack: Fleet keeps exactly one session of it
+//! live, started with the bot's prompt as its first prompt (another service talks to it through
+//! the session's prompt queue). `keep` / `closeDone` don't apply here either.
+//!
 //! State (`$FLEET_JOBS_DIR`, else `${XDG_STATE_HOME:-~/.local/state}/fleet/jobs`):
 //! `<job>.json` — the last slot seen and the latest [`KEEP_RUNS`] runs with their sessions;
 //! `<job>/<run>.md` — the prompt each run started with.
@@ -413,6 +417,8 @@ pub struct Job {
     pub github: Option<GithubOn>,
     /// `on.slack`: a resident bot — one session, always live, linked to a Slack channel.
     pub slack: Option<SlackOn>,
+    /// `on.always`: a resident bot with no Slack — one session, always live, started with its prompt.
+    pub always: bool,
     /// `sessionName`: the name of a triggered run's session, a template (`{branch}`, `{repo}`,
     /// `{sha}`, `{bot}`); default `<bot> {branch}`.
     pub session_name: Option<String>,
@@ -442,8 +448,14 @@ impl Job {
             (Some(c), _, _) => c.describe(),
             (None, Some(g), _) => g.describe(),
             (None, None, Some(s)) => s.describe(),
+            (None, None, None) if self.always => "Always on".into(),
             (None, None, None) => String::new(),
         }
+    }
+
+    /// A resident (`on.slack` or `on.always`): Fleet keeps exactly one session of it live.
+    pub fn is_resident(&self) -> bool {
+        self.slack.is_some() || self.always
     }
 
     /// Its next scheduled run (none for a triggered bot).
@@ -533,11 +545,14 @@ fn job_from_value(name: &str, v: &Value) -> std::result::Result<Job, String> {
         }
     };
     let schedule = text("schedule")?;
-    let (github, slack) = match o.get("on") {
-        None | Some(Value::Null) => (None, None),
+    let (github, slack, always) = match o.get("on") {
+        None | Some(Value::Null) => (None, None, false),
         Some(Value::Object(on)) => {
-            if let Some(k) = on.keys().find(|k| *k != "github" && *k != "slack") {
-                return Err(format!("on.{k}: unknown trigger (github, slack)"));
+            if let Some(k) = on
+                .keys()
+                .find(|k| !["github", "slack", "always"].contains(&k.as_str()))
+            {
+                return Err(format!("on.{k}: unknown trigger (github, slack, always)"));
             }
             let github = on
                 .get("github")
@@ -549,27 +564,38 @@ fn job_from_value(name: &str, v: &Value) -> std::result::Result<Job, String> {
                 .filter(|v| !v.is_null())
                 .map(SlackOn::parse)
                 .transpose()?;
-            (github, slack)
+            let always = match on.get("always") {
+                None | Some(Value::Null) => false,
+                Some(Value::Object(m)) if m.is_empty() => true,
+                Some(other) => return Err(format!("on.always must be {{}}, not {other}")),
+            };
+            (github, slack, always)
         }
         Some(other) => return Err(format!("on must be an object, not {other}")),
     };
-    let starts = [schedule.is_some(), github.is_some(), slack.is_some()]
-        .iter()
-        .filter(|x| **x)
-        .count();
+    let starts = [
+        schedule.is_some(),
+        github.is_some(),
+        slack.is_some(),
+        always,
+    ]
+    .iter()
+    .filter(|x| **x)
+    .count();
     if starts > 1 {
-        return Err("set one of schedule, on.github, on.slack".into());
+        return Err("set one of schedule, on.github, on.slack, on.always".into());
     }
     if starts == 0 {
-        return Err("schedule (or on.github, on.slack) is required".into());
+        return Err("schedule (or on.github, on.slack, on.always) is required".into());
     }
     let cron = schedule.as_deref().map(Cron::parse).transpose()?;
     // A resident's one session lives until the bot is paused: nothing closes it.
-    if slack.is_some() {
+    if slack.is_some() || always {
+        let on = if always { "on.always" } else { "on.slack" };
         for k in ["keep", "closeDone"] {
             if o.get(k).is_some_and(|v| !v.is_null()) {
                 return Err(format!(
-                    "{k}: a resident bot (on.slack) keeps its session — pause the bot to stop it"
+                    "{k}: a resident bot ({on}) keeps its session — pause the bot to stop it"
                 ));
             }
         }
@@ -605,7 +631,7 @@ fn job_from_value(name: &str, v: &Value) -> std::result::Result<Job, String> {
     {
         return Err(format!("ghIdentity `{g}` is not a valid name"));
     }
-    let (default_keep, default_close_done) = if slack.is_some() {
+    let (default_keep, default_close_done) = if slack.is_some() || always {
         ("never", "never")
     } else {
         (DEFAULT_KEEP, DEFAULT_CLOSE_DONE)
@@ -624,6 +650,7 @@ fn job_from_value(name: &str, v: &Value) -> std::result::Result<Job, String> {
         cron,
         github,
         slack,
+        always,
         session_name: text("sessionName")?,
         dir,
         prompt,

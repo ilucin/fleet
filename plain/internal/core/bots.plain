@@ -1,5 +1,5 @@
 ---
-description: "Bots (old name jobs): agent sessions a host starts from a recipe on a cron schedule, per new GitHub branch, or as one resident Slack session; their config, runs, the `fleet bots` commands, the launchd tick, and the web's jobs routes and Bots screen."
+description: "Bots (old name jobs): agent sessions a host starts from a recipe on a cron schedule, per new GitHub branch, or as one resident session (in Slack, or always on); their config, runs, the `fleet bots` commands, the launchd tick, and the web's jobs routes and Bots screen."
 key: bots
 import:
   - internal/fleet
@@ -12,7 +12,7 @@ requires:
 
 - :Bot: is one recipe under :Config: `bots.<name>` (or the old `jobs.<name>`) on the :Host: that runs it.
   - Name: 1–40 characters of `A–Z a–z 0–9 _ -`.
-  - How it starts: exactly one of `schedule` (a :CronSchedule:), `on.github` (a :GithubTrigger:) or `on.slack` (a :ResidentTrigger:).
+  - How it starts: exactly one of `schedule` (a :CronSchedule:), `on.github` (a :GithubTrigger:), `on.slack` (a :ResidentTrigger:) or `on.always` (an :AlwaysTrigger:).
   - `dir` (required), `prompt` or `promptFile` (at most one), `command`, `harness` (default `claude`), `model`, `ghIdentity`, `sessionName`.
   - `enabled`: default `true`; `pull`: default `false`; `keep`: default `72h`; `closeDone`: default `24h`.
   - Blank strings count as unset.
@@ -31,6 +31,10 @@ requires:
 - :ResidentTrigger: is `on.slack`: `{ channel, mode, task }`.
   - `channel` (required): a link `https://<workspace>.slack.com/archives/<id>`, the id at least 9 characters of `A–Z 0–9` starting with `C` or `G`, nothing after it.
   - `mode`: `mention` (default) or `proactive`; `task`: the connection's instructions.
+
+- :AlwaysTrigger: is `on.always`: `{}`, a resident with no Slack, which another service talks to through its session's prompt queue.
+
+- :Resident: is a :Bot: with a :ResidentTrigger: or an :AlwaysTrigger:.
 
 - :BotRun: is one start of a :Bot:: `{ id, trigger, startedAt, slot, outcome, reason, promptFile, sessions, subject?, pull? }`.
   - `trigger`: `schedule`, `manual`, `github`, `resident`, `relink` or `remote`.
@@ -74,7 +78,8 @@ requires:
   - Unknown keys: `on.github.<k>: unknown key (repo, branch, every, backfill)`, `on.slack.<k>: unknown key (channel, mode, task)`.
   - `on.github.repo is required (owner/repo)`; ``on.github.repo `<r>` is not owner/repo``; `on.github.branch is required (e.g. release/*)`; ``on.github.branch `<b>` is not a branch pattern``.
   - `on.slack.channel is required (the channel's link, …/archives/C…)`; ``on.slack.channel `<url>`: not a channel link (https://<workspace>.slack.com/archives/C…)``; ``on.slack.mode `<m>`: mention or proactive``.
-  - A resident with `keep` or `closeDone` set is refused: `<key>: a resident bot (on.slack) keeps its session — pause the bot to stop it`; its `keep` and `closeDone` are `never`.
+  - `on.always` other than `{}`: `on.always must be {}, not <value>`; an unknown trigger: `on.<k>: unknown trigger (github, slack, always)`.
+  - A :Resident: with `keep` or `closeDone` set is refused: `<key>: a resident bot (on.slack|on.always) keeps its session — pause the bot to stop it`; its `keep` and `closeDone` are `never`.
 
 > spec: §bots.cron-text
 - A :CronSchedule: is described in words as `scheduleText`.
@@ -110,7 +115,7 @@ requires:
 > spec: §bots.start-prompt
 - A run's first prompt is `prompt`, or `promptFile` read at run time with a leading YAML frontmatter block (`---` … `---`) left out.
   - It is saved as the run's prompt file and passed to the :Harness: through that file; an empty prompt starts the :Harness: without one.
-  - Except for a resident, the bot note and the ask-done instruction of the lifecycle module go below a non-empty prompt.
+  - Except for a :Resident:, the bot note and the ask-done instruction of the lifecycle module go below a non-empty prompt.
   - An unreadable file fails the run with `cannot read promptFile <f>: <error>`.
 
 > spec: §bots.start-fail
@@ -210,11 +215,19 @@ requires:
   - The connection's task is `on.slack.task`, else `You are the resident <bot> bot of this channel: follow the instructions that come with this message.`; `proactive` mode wakes it on every message.
   - The session name is `sessionName`, else the :Bot:'s name; the Slack side belongs to the slack-connections module.
 
+> spec: §bots.always
+- A :BotTick: keeps exactly one live session of an enabled `on.always` :Resident:.
+  - No live session: it starts one (`trigger: resident`) with the :Bot:'s prompt as its first prompt.
+  - One live session, or more than one: nothing.
+  - After any start, the next one waits 5 minutes; the session name is `sessionName`, else the :Bot:'s name.
+  - `fleet bots` shows it as `Always on`, its state `no session`, `live, <status>` or `<n> sessions (one expected)`; `--json` gives `on: { always: {} }`.
+  - Its session is never deactivated to relieve the host, like an `on.slack` :Resident:'s.
+
 > spec: §bots.run
 - `fleet bots run <name> [--force] [--prompt <text>]` starts a run now with `trigger: manual` and prints `→ <bot> — run <id> in tmux session <s>`.
   - `--prompt` goes after the recipe's prompt and a blank line; everything else stays the recipe's.
   - While a session of the :Bot: is `busy` it fails with `<bot>: still working: <sessions> — pass --force to start another run anyway`, unless `--force`.
-  - A resident with a live session fails with `<bot>: a resident bot keeps one session, and <sessions> is live — close it first to start a new one`.
+  - A :Resident: with a live session fails with `<bot>: a resident bot keeps one session, and <sessions> is live — close it first to start a new one`.
   - A GitHub :Bot: fails with ``<bot>: a GitHub bot runs once per branch, when a poll finds it — see `fleet bots check <bot>`; `fleet bots forget <bot> <branch>` makes the next poll start that branch again``.
   - An unknown name fails with ``no bot `<name>` — configured: <names>``, or ``no bot `<name>` — none configured (config `bots`)``.
 
@@ -253,12 +266,14 @@ requires:
   - The agent file is `~/Library/LaunchAgents/fleet.jobs.plist`; it sets `FLEET_CONFIG` and `PATH`, and logs to `~/Library/Logs/fleet.jobs.log`.
   - `--print` prints the file only; `--no-load` writes it without loading; `--uninstall` unloads and removes it, printing `removed <path>`.
   - On success it prints `runs due bots every minute — see them with: fleet bots`.
-  - Elsewhere it fails with ``install-service is macOS-only — elsewhere run `fleet bots tick --quiet` every minute from cron or a systemd timer``.
+  - Elsewhere it prints two systemd user units to save as `~/.config/systemd/user/fleet-jobs.service` (a oneshot running the same tick with `FLEET_CONFIG` and `PATH`) and `fleet-jobs.timer` (every 60 s), with the commands that enable them.
+  - Both units, and the web server's systemd unit, set `KillMode=process`: a tmux server a tick or a spawn started outlives the service.
 
 > spec: §bots.doctor
 - `fleet doctor` reports each :Host:'s bot health when any of its :Bot: entries is enabled.
-  - On macOS without the agent file: `bots: the tick service is not installed — nothing runs them; run: fleet bots install-service`.
-  - Each enabled resident: `bot <name> (<trigger in words, lowercase>): <state>`, healthy only when connected.
+  - Without the tick service's file (macOS: the agent file; elsewhere `~/.config/systemd/user/fleet-jobs.timer`): `bots: the tick service is not installed — nothing runs them; run: fleet bots install-service`.
+  - Each enabled `on.slack` :Resident:: `bot <name> (<trigger in words, lowercase>): <state>`, healthy only when connected.
+  - Each enabled `on.always` :Resident:: `bot <name> (always on): <state>`, healthy only when live.
   - Each enabled GitHub :Bot:: a failed poll, `not polled yet`, `last polled <ago> ago — is the tick service running?` when `lastOk` is older than three times `every` plus 2 minutes, else `polled <ago> ago, <n> branch(es) remembered, <m> started`, with `, rate limit left <r>`.
 
 > spec: §bots.web-routes

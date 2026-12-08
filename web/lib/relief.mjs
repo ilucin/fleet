@@ -161,7 +161,7 @@ export function planRestore({ slept = [], sessions = [], connected = null, roomM
  *   killBrowsers  async ([{ pid, pids }]) → void: SIGTERM each, SIGKILL what is left
  *   onRestored    async (entry) → void: a restored session that was working is told to go on
  *   sleepSession  async (row, pids) → void (`fleet sleep`, the iTerm tab, and what is left of `pids`)
- *   residents     async () → Set of resident bot names (`on.slack`); their sessions stay
+ *   residents     async () → Set of resident bot names (`on.slack`, `on.always`); their sessions stay
  *   isOperator    (row) → true for the voice operator
  *   file          where what it deactivated is kept until restored (null: memory only)
  *   restoreSession async (id) → `fleet restore` report; throws with `overloaded` under heavy load,

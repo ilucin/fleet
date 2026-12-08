@@ -44,7 +44,7 @@ import { createBeads } from './lib/beads.mjs';
 import { createBriefStore, createBriefs, createClaudeAsk, gitInfo } from './lib/briefs.mjs';
 import { createStacks } from './lib/stacks.mjs';
 import { createInbox, hasInboxToken, INBOX_TOKEN_HINT, inboxTokens } from './lib/inbox.mjs';
-import { createSteward } from './lib/inbox-steward.mjs';
+import { createSteward, STEWARD_NAME } from './lib/inbox-steward.mjs';
 import { SLACK_USER_TOKEN_NAME } from './lib/inbox-slack.mjs';
 import { createPromptQueue } from './lib/queue.mjs';
 import { TOKEN_NAMES, createSlackApi, createSlackBridge, createSlackDownload, createSocketClient } from './lib/slack.mjs';
@@ -573,7 +573,7 @@ const relief = createRelief({
     }
     fleet.invalidate?.();
   },
-  residents: async () => new Set((await cli.jobs()).filter((j) => j?.on?.slack).map((j) => j.name)),
+  residents: async () => new Set((await cli.jobs()).filter((j) => j?.on?.slack || j?.on?.always).map((j) => j.name)),
   isOperator: (s) => (operator?.isOperator(s) ?? false) || (inbox?.isSteward(s) ?? false),
   // Once the host recovers, what it deactivated comes back, one at a time.
   file: path.join(fleetStateDir(process.env), 'relief.json'),
@@ -621,8 +621,8 @@ async function connectedHere() {
 // One transcript reader: the chat and the review threads (their replies) share its cache.
 const transcripts = createTranscriptReader();
 // The inbox (after the queue, the spawner and the transcripts its steward needs): the ledger in
-// `<fleet state>/inbox.db`, and the steward — one resident Claude session in its own workspace
-// that keeps the ledger from digests typed through its prompt queue.
+// `<fleet state>/inbox.db`, and the steward — an always-on bot (`bots.inbox-steward`) in its own
+// workspace that keeps the ledger from digests typed through its prompt queue.
 const inbox = config.inbox.enabled && hasInboxToken(inboxTokenSources)
   ? createInbox({
       settings: config.inbox,
@@ -639,7 +639,12 @@ const inbox = config.inbox.enabled && hasInboxToken(inboxTokenSources)
           state,
           save,
           fleet,
-          spawner,
+          // An always-on bot (plain: internal/core/bots, `on.always`) that the bots tick keeps live.
+          bots: {
+            list: () => cli.jobs(),
+            set: (recipe) => cli.configSet({ key: `bots.${STEWARD_NAME}`, value: recipe, configFile: config.configFile ?? null }),
+            run: () => cli.jobRunNow(STEWARD_NAME, { ignoreLoad: true }),
+          },
           queue,
           backend,
           transcripts,
@@ -871,6 +876,20 @@ servers[0].listen(config.port, addresses[0], () => {
     log(`[fleet-web] inbox on (${inboxSlackApi ? `Slack poller every ${ib.slackMinutes}m; ` : 'no Slack token; '}steward ${ib.stewardModel}, digests ≥ ${ib.digestMinutes}m apart in working time, ≥ ${ib.digestMinutesOff}m outside${ib.comms ? `; mail every ${ib.scanMinutes}m` : ''})`);
   } else if (config.inbox.host && config.inbox.host !== config.self) {
     log(`[fleet-web] inbox: served by ${config.inbox.host}`);
+  }
+  // §stew.bot: no inbox here → no steward bot either (one left from when this host ran it).
+  if (!inbox) {
+    const stewardDir = path.join(fleetStateDir(process.env), 'inbox-steward');
+    cli
+      .jobs()
+      .then(async (list) => {
+        const bot = list.find((j) => j?.name === STEWARD_NAME && j.dir === stewardDir);
+        if (!bot) return;
+        await cli.configSet({ key: `bots.${STEWARD_NAME}`, value: null, configFile: config.configFile ?? null });
+        for (const s of bot.live ?? []) if (s.tmuxSession) await run(config.tmux ?? 'tmux', ['kill-session', '-t', `=${s.tmuxSession}`], { timeout: 5000 }).catch(() => {});
+        log(`[fleet-web] inbox: removed the steward bot (the inbox runs on ${config.inbox.host ?? 'no host'})`);
+      })
+      .catch(() => {});
   }
   queue.start();
   if (slack || github || productive || veranda) {

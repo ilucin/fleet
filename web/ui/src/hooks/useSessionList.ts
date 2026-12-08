@@ -70,7 +70,7 @@ export function useSessionList(now: number) {
     const out = new Map<string, number>()
     for (const h of hosts) {
       if (!isShared(h) || h.ok === false) continue
-      out.set(h.name, h.sessions.filter((s) => s.status === 'waiting' && !s.operator && !s.steward).length)
+      out.set(h.name, h.sessions.filter((s) => s.status === 'waiting' && !s.operator).length)
     }
     return out
   }, [hosts])

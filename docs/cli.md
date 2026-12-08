@@ -836,7 +836,7 @@ as `missed`; a slot that comes while a session of the bot is still working is `s
 | `fleet bots tick [-q]` | fire due bots, record missed / skipped slots, close sessions past `keep` or done for `closeDone` — what the service runs. Exits 1 when a bot failed to start |
 | `fleet bots set <name> [--keep <span>] [--close-done <span>]` | change `keep` / `closeDone` (`6h`, `2d`, `30m`, or `never`); the Bots screen edits them in place |
 | `fleet bots enable\|disable <name>` | set `<section>.<name>.enabled` (`bots`, or `jobs` for a bot still there) |
-| `fleet bots install-service` | macOS: a launchd agent `fleet.jobs` that runs `fleet --local jobs tick -q` every minute and at login (`--uninstall`, `--no-load`, `--print`); logs to `~/Library/Logs/fleet.jobs.log` |
+| `fleet bots install-service` | macOS: a launchd agent `fleet.jobs` that runs `fleet --local jobs tick -q` every minute and at login (`--uninstall`, `--no-load`, `--print`); logs to `~/Library/Logs/fleet.jobs.log`. Elsewhere: prints the systemd user units `fleet-jobs.service` + `fleet-jobs.timer` (`KillMode=process`, so the tmux server a tick starts outlives it) |
 
 A run's first session is the tmux session `<bot>-<MMDD>-<HHMM>` (Claude `-n` the same). Every bot
 session has `FLEET_JOB_RUN=<bot>/<run>` in its tmux environment and the pane option
@@ -992,6 +992,23 @@ server (`GET /api/slack` says `enabled: false`, as with `web.features.slack` fal
 decided. `fleet bots run`
 starts it now when none is live, and refuses when one is. To stop it, pause the bot
 (`fleet bots disable`) and close its session; disconnecting alone gets it connected again.
+
+
+## Always-on bots
+
+`on.always: {}` in place of `schedule` makes a resident without Slack: Fleet keeps **exactly one**
+session of it live, started with the bot's prompt as its first prompt. Something else talks to it
+through the session's prompt queue (the web's queue routes, or `fleet send`); the Inbox's steward
+is one (`bots.inbox-steward`, written by the inbox host itself).
+
+```json
+"bots": {
+  "watcher": { "on": { "always": {} }, "dir": "~/Code/project", "model": "sonnet", "prompt": "Read CLAUDE.md and wait." }
+}
+```
+
+Each tick starts it when no session is live (the next start waits 5 minutes); `keep` and `closeDone`
+are refused, as for a Slack resident; pause the bot to stop it. Host relief never deactivates it.
 
 ## Snooze
 

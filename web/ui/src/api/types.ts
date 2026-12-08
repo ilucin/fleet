@@ -127,7 +127,7 @@ export interface Session {
   unread?: boolean
   /** The host's voice operator (web/lib/operator.mjs): kept out of session lists. Older servers omit it. */
   operator?: boolean
-  /** The inbox steward (the inbox host's resident session that keeps the ledger): kept out of session lists. Older servers omit it. */
+  /** The inbox steward (the always-on bot `inbox-steward` that keeps the ledger); listed like any bot session. Older servers omit it. */
   steward?: boolean
 }
 
@@ -2602,10 +2602,14 @@ export interface InboxCalendar {
   events: { start: number; end: number; title: string }[]
 }
 
-/** The resident steward session that keeps the ledger. */
+/** The steward: the always-on bot `inbox-steward` whose session keeps the ledger. */
 export interface InboxSteward {
   state: 'running' | 'starting' | 'stopped' | 'failed'
   host: string | null
+  /** the bot's name (Bots) */
+  bot?: string
+  /** a message waits in its prompt queue, or it is busy */
+  working?: boolean
   tmuxSession: string | null
   sessionId: string | null
   model: string | null
