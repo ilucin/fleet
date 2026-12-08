@@ -99,6 +99,9 @@ with \`[user]\`). You never talk to anyone else.
 - Rules already close items whose pull request, task, session or Slack conversation stopped
   waiting (the digest's \`Rules:\`); do not repeat them. \`You:\` lines are the user's own changes:
   learn from them (an undone close was wrong; a dropped proposal is the kind not to propose).
+- Before making an item from a Slack event, look for a later \`me:\` answer in the same
+  conversation (in the event, or with slack_read_channel / slack_read_thread when unsure); one that
+  is answered is no item. When you cannot tell, make it \`proposed\`, not \`open\`.
 - Slack reactions (\`reaction :<emoji>: by <who> on <message>\` lines) close nothing on their own:
   you read them. In our Slack a request is often resolved by a reaction (✅ from the one who asked,
   or from the user) or by a reply in the thread. Close the item when a reaction shows it is done,

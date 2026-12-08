@@ -37,6 +37,7 @@ requires:
   - A thing that plainly asks the :User: to act (a direct question, a request, a promise the :User: made) becomes an `open` item; a doubtful one a `proposed` item with its confidence.
   - The same thing seen again is added as evidence to its item, or merged, never made twice.
   - It closes an item when something shows the :User: did it, with a note that says what showed it (`you replied in the thread at 08:41`), and never without one.
+  - Before it makes an item from a Slack event it looks for a later answer by the :User: in the same conversation, reading the conversation when unsure; an answered ask is no item, and one it cannot tell about is `proposed`.
   - Reactions close nothing on their own: it reads them, closes an item when one shows it done (a ✅ from the one who asked, or from the :User:), naming it in the note, and takes an acknowledgement (👍, 👀) as not done.
   - It gives each item a horizon, an effort and minutes, and keeps `today` in the order it would work in.
   - It answers the :User:'s messages in two or three plain sentences, in `language`, after making the changes they ask for.
