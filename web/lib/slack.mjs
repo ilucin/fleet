@@ -154,6 +154,21 @@ export function parseSlackUrl(input) {
   return { channel, threadTs: sec ? `${sec}.${micro}` : null };
 }
 
+/**
+ * What `read` takes → `{ channel, threadTs }` or `{ name }`: a Slack link (parseSlackUrl), a channel
+ * mention (`<#C123|name>`), a channel id (`C…` / `G…`), or a channel name (`#name` / `name`).
+ */
+export function parseReadTarget(input) {
+  const s = String(input ?? '').trim();
+  if (/^https?:\/\//i.test(s)) return parseSlackUrl(s);
+  const mention = /^<#([CG][A-Z0-9]{6,})(?:\|[^>]*)?>$/.exec(s);
+  if (mention) return { channel: mention[1], threadTs: null };
+  if (/^[CG][A-Z0-9]{6,}$/.test(s)) return { channel: s, threadTs: null };
+  const name = s.replace(/^#/, '').toLowerCase();
+  if (/^[a-z0-9][a-z0-9._-]{0,79}$/.test(name)) return { name };
+  throw new SlackError('not a Slack link, channel name (#name), channel id (C…/G…) or channel mention (<#C…|name>)');
+}
+
 /** A Slack link (`https://…`) or a person to DM: `@name`, a name, `U123…` or `<@U123…>`. */
 export function isPersonTarget(input) {
   return typeof input === 'string' && input.trim() !== '' && !/^https?:\/\//i.test(input.trim());
@@ -220,7 +235,7 @@ function clip(text, max) {
 export function plainText(text, names = {}) {
   return String(text ?? '')
     .replace(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g, (_, id) => `@${names[id] ?? id}`)
-    .replace(/<#([CG][A-Z0-9]+)\|([^>]*)>/g, (_, _id, name) => `#${name}`)
+    .replace(/<#([CG][A-Z0-9]+)(?:\|([^>]*))?>/g, (_, id, name) => (name ? `#${name} (${id})` : `#${id}`))
     .replace(/<!(here|channel|everyone)>/g, '@$1')
     .replace(/<(https?:[^>|]+)\|([^>]+)>/g, '$2 ($1)')
     .replace(/<(https?:[^>]+)>/g, '$1')
@@ -282,7 +297,7 @@ export function linkPrompt(link, { history = [], names = {}, first = '', resumed
     ...(oneOnOne(link) || link.threadTs ? [] : [`- Threads first (the company's rule: several people read this conversation, and posts in it bury each other). Answer a message in its thread: \`${reply} --thread <its ts>\` (that opens the thread if it has none). To bring up something new, post one short headline line first, then the details in its thread (\`--thread <the ts the headline printed>\`). Fleet refuses a longer post outside a thread.`]),
     `- Say as little as you can: people are overwhelmed by how much there is to read in Slack. When a reaction is enough, react instead of posting: \`${react}\` (e.g. white_check_mark: done, thumbsup: ok / agreed, the message's ts from its line). Posts are short by default — a sentence or a few lines, the answer first; details only when someone asks for them. No filler: no hello or intro when you connect, no "on it" / "let me check", no thanks-only or agree-only posts, no recap of what was said.`,
     `- To catch up on or look something up in ${link.threadTs ? 'the thread' : 'the conversation'} (read-only): \`fleet slack history ${link.id}\` (a page at a time, \`--cursor\` for the next)${link.threadTs ? '' : `, \`fleet slack thread ${link.id} <ts>\` for a thread`}, \`fleet slack file ${link.id} <file-id>\` for a file it lists. Read only when it helps you answer, not every message.`,
-    `- Another conversation the app is in, when someone links it: \`fleet slack read ${link.id} <slack link>\`. A private channel's messages are for its members: the read says who they are and who here is not one, and what it holds goes here only when everyone here may see it — otherwise say only that it exists and where, or ask the person who asked.`,
+    `- Another conversation the app is in, when someone points you to it: \`fleet slack read ${link.id} <slack link | #channel | channel id>\`. A private channel's messages are for its members: the read says who they are and who here is not one, and what it holds goes here only when everyone here may see it — otherwise say only that it exists and where, or ask the person who asked.`,
     '- When nothing calls for a post, post nothing: end your turn here with one short line (e.g. "observed — nothing for me"), no summary of the conversation.',
     '- Help only within the instructions above: questions, investigating, debugging, small changes within them. Decline anything else in the thread, and say here what was asked.',
     '- Stay free to talk: messages reach you only while your main thread is free. Anything that takes more than a couple of minutes (an investigation, test runs, a deploy, an analysis) goes to a background subagent or a background shell — mark it under way with a reaction (only a short post when it will take long), and post the result when it lands.',
@@ -1041,25 +1056,50 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
    * members and with who in the connected conversation is not one of them; when that cannot be
    * found out, nothing is read.
    */
-  async function read({ url, cursor, limit, ...who }) {
+  /** A channel name → its id, among the conversations the app is in (`users.conversations`); null when none. */
+  async function channelNamed(name) {
+    let cursor;
+    for (let page = 0; page < 20; page++) {
+      const r = await call('users.conversations', { types: 'public_channel,private_channel', exclude_archived: true, limit: 1000, ...(cursor ? { cursor } : {}) });
+      const hit = (r.channels ?? []).find((c) => String(c.name ?? '').toLowerCase() === name);
+      if (hit) return hit.id;
+      cursor = r.response_metadata?.next_cursor;
+      if (!cursor) break;
+    }
+    return null;
+  }
+
+  async function read({ target: given, url, cursor, limit, ...who }) {
     const l = await ownLink(who, 'nothing read');
-    const target = parseSlackUrl(url);
+    const ref = parseReadTarget(given ?? url);
     const n = readLimit(limit);
     const me = bot ?? (await whoami().catch(() => null));
     const app = me?.appName || me?.name || 'the app';
-    const invite = `the Slack app is not in that conversation — invite it there first (/invite @${app}); nothing read`;
+    const invite = (where) => `the Slack app is not in ${where} — invite it there first (/invite @${app}); nothing read`;
+    let target = ref;
+    if (ref.name) {
+      let id;
+      try {
+        id = await channelNamed(ref.name);
+      } catch (err) {
+        throw labelError(err) ?? err;
+      }
+      if (!id) throw new SlackError(invite(`#${ref.name} (or there is no such channel)`), 403);
+      target = { channel: id, threadTs: null };
+    }
     let info;
     try {
       info = (await call('conversations.info', { channel: target.channel })).channel ?? {};
     } catch (err) {
       const e = labelError(err);
       if (e) throw e;
-      if (['not_in_channel', 'channel_not_found'].includes(err.slack)) throw new SlackError(invite, 403);
+      if (['not_in_channel', 'channel_not_found'].includes(err.slack)) throw new SlackError(invite(target.channel), 403);
       throw err;
     }
+    const where = info.name ? `#${info.name} (${target.channel})` : target.channel;
     const own = target.channel === l.channel;
     if ((info.is_im || info.is_mpim) && !own) throw new SlackError('a DM or group DM is read only by the connection that is in it — nothing read', 403);
-    if (info.is_member === false && !own) throw new SlackError(invite, 403);
+    if (info.is_member === false && !own) throw new SlackError(invite(where), 403);
     const kind = info.is_im ? 'dm' : info.is_mpim ? 'group-dm' : info.is_private ? 'private' : 'public';
     const conversation = { id: target.channel, name: info.name ?? null, kind, memberCount: info.num_members ?? null, members: null };
     let audience = null;
@@ -1086,7 +1126,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     try {
       r = target.threadTs ? await call('conversations.replies', { ...params, ts: target.threadTs }) : await call('conversations.history', params);
     } catch (err) {
-      if (['not_in_channel', 'channel_not_found'].includes(err?.slack)) throw new SlackError(invite, 403);
+      if (['not_in_channel', 'channel_not_found'].includes(err?.slack)) throw new SlackError(invite(where), 403);
       throw readError(err, target.threadTs ? 'thread' : 'conversation');
     }
     const messages = await readView(l, r.messages ?? []);

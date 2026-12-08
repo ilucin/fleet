@@ -528,7 +528,7 @@ fn read_banner(v: &Value) -> String {
     }
 }
 
-/// `fleet slack read <link> <url>`: another conversation the app is in, by link.
+/// `fleet slack read <link> <target>`: another conversation the app is in, by link, name, id or mention.
 pub fn read(
     id: &str,
     url: &str,
@@ -537,7 +537,7 @@ pub fn read(
     json: bool,
 ) -> Result<()> {
     let mut body = read_body(id);
-    body["url"] = json!(url);
+    body["target"] = json!(url);
     if let Some(n) = limit {
         body["limit"] = json!(n);
     }

@@ -23,6 +23,7 @@ import {
   messagesPrompt,
   parseMinutes,
   parsePerson,
+  parseReadTarget,
   parseSlackUrl,
   plainText,
 } from '../lib/slack.mjs';
@@ -133,6 +134,8 @@ test('parseMinutes', () => {
 
 test('plainText: mentions, links and entities', () => {
   assert.equal(plainText('hi <@U1> see <https://a.test|docs> &amp; <https://b.test>', { U1: 'Alex' }), 'hi @Alex see docs (https://a.test) & https://b.test');
+  // A channel mention keeps its id, so a session can pass it to `fleet slack read`.
+  assert.equal(plainText('in <#C03ABCDEF1|team-x> and <#G0ABCDEF12>'), 'in #team-x (C03ABCDEF1) and #G0ABCDEF12');
 });
 
 test('link: reads the thread, types the intro into the idle session, then messages with 👀', async (t) => {
@@ -906,7 +909,18 @@ test('read: another conversation by link — a private one labelled with its mem
   assert.equal(fx.slack.calls.at(-1).params.ts, '1792777100.000001');
 
   // Where the app is not, another DM, another session's connection: nothing read.
-  await assert.rejects(fx.bridge.read({ link: l.id, session: SID, url: 'https://team.slack.com/archives/C0OUTSIDE01' }), (e) => e.status === 403 && /invite it there first \(\/invite @Mac Studio\)/.test(e.message));
+  await assert.rejects(fx.bridge.read({ link: l.id, session: SID, url: 'https://team.slack.com/archives/C0OUTSIDE01' }), (e) => e.status === 403 && /not in #elsewhere \(C0OUTSIDE01\) — invite it there first \(\/invite @Mac Studio\)/.test(e.message));
+
+  // A channel by name (among the app's own conversations), id or mention reads the same.
+  fx.slack.handlers['users.conversations'] = ({ cursor }) => (cursor ? { channels: [{ id: PRIV, name: 'team-x' }] } : { channels: [{ id: PUB, name: 'general' }], response_metadata: { next_cursor: 'p2' } });
+  for (const target of ['#team-x', 'team-x', 'Team-X', PRIV, `<#${PRIV}|team-x>`]) {
+    const r = await fx.bridge.read({ link: l.id, session: SID, target });
+    assert.equal(r.channel, PRIV, target);
+    assert.equal(r.conversation.kind, 'private', target);
+  }
+  assert.deepEqual(fx.slack.calls.find((c) => c.method === 'users.conversations').params.types, 'public_channel,private_channel');
+  await assert.rejects(fx.bridge.read({ link: l.id, session: SID, target: '#elsewhere' }), (e) => e.status === 403 && /not in #elsewhere \(or there is no such channel\) — invite it there first/.test(e.message));
+  await assert.rejects(fx.bridge.read({ link: l.id, session: SID, target: 'two words' }), /not a Slack link, channel name/);
   await assert.rejects(fx.bridge.read({ link: l.id, session: SID, url: 'https://team.slack.com/archives/C0NOWHERE01' }), (e) => e.status === 403);
   await assert.rejects(fx.bridge.read({ link: l.id, session: SID, url: 'https://team.slack.com/archives/D0OTHERDM01' }), (e) => e.status === 403 && /DM/.test(e.message));
   await assert.rejects(fx.bridge.read({ link: l.id, session: OTHER, url: `https://team.slack.com/archives/${PUB}` }), (e) => e.status === 403);
@@ -1545,4 +1559,15 @@ test('keep: a session its host holds awake (held: background work, a wake-up of 
   await fx.bridge.tick();
   assert.equal(tries.length, 2);
   assert.equal((await fx.bridge.list()).links[0].asleep, true);
+});
+
+test('parseReadTarget: a link, a channel mention, a channel id or a channel name', () => {
+  assert.deepEqual(parseReadTarget('https://team.slack.com/archives/C0123ABCDEF/p1700000000123456'), { channel: 'C0123ABCDEF', threadTs: THREAD });
+  assert.deepEqual(parseReadTarget('<#C0123ABCDEF|team-x>'), { channel: 'C0123ABCDEF', threadTs: null });
+  assert.deepEqual(parseReadTarget('<#G0123ABCDEF>'), { channel: 'G0123ABCDEF', threadTs: null });
+  assert.deepEqual(parseReadTarget(' C0123ABCDEF '), { channel: 'C0123ABCDEF', threadTs: null });
+  assert.deepEqual(parseReadTarget('#Team-Budgeting'), { name: 'team-budgeting' });
+  assert.deepEqual(parseReadTarget('team_x.2'), { name: 'team_x.2' });
+  assert.throws(() => parseReadTarget('two words'), /not a Slack link, channel name/);
+  assert.throws(() => parseReadTarget(''), /not a Slack link, channel name/);
 });

@@ -1012,15 +1012,17 @@ enum SlackCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Read another Slack conversation the app is in, by link: a message link its thread, a channel
-    /// link a page of it. A private channel's messages are for its members: the answer lists them and
+    /// Read another Slack conversation the app is in: a message link its thread; a channel (link,
+    /// #name, id or <#C…|name> mention) a page of it. A private channel's messages are for its members: the answer lists them and
     /// who in the connected conversation is not one, and its content goes into the connected
     /// conversation only when everyone there may see it — else say only that it exists and where
     Read {
         /// The connection id (sl-xxxxxx)
         #[arg(value_name = "CONNECTION")]
         link: String,
-        /// A Slack link: a message (its thread) or a channel
+        /// A Slack link (a message: its thread; a channel), or a channel as #name, id (C…/G…) or
+        /// mention (<#C…|name>); a name is found among the conversations the app is in
+        #[arg(value_name = "TARGET")]
         url: String,
         /// Messages per page (1–200, default 50)
         #[arg(long)]
