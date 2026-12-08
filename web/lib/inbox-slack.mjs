@@ -1,6 +1,6 @@
 // The inbox's Slack source: a poller that reads Slack as the user (a user token, read-only) and
-// decides what is answered without a model; a model only sorts the conversations that have new
-// messages from other people, from a compact digest, with no tools.
+// decides what is answered without a model; conversations with new messages from other people go
+// to the inbox steward (lib/inbox-steward.mjs), which decides whether they wait on the user.
 //
 // Every `slackMinutes`:
 //   1. three searches since the last poll: `to:me` (DMs), `<@me>` (mentions), `from:me` (what the
@@ -9,11 +9,11 @@
 //      (watched for TRACK_MS) is re-read: a DM's channel history, a channel message's thread
 //   3. a conversation is closed when the newest message from a person is the user's, or the user
 //      reacted to it — at once, no model
-//   4. an open conversation whose newest message from someone else is new since its last verdict
-//      goes to one model call (no tools) with its last messages → needsMe, title, ask, effort
+//   4. an open conversation whose newest message from someone else is new since it was last handed
+//      to the steward is handed over again (root + last messages)
 //
-// Items: the open conversations the model said need the user. Ids: `slack:<channel>:<root ts>` for
-// a thread or a channel message, `slack:<channel>` for a DM's top level.
+// Signals: the open conversations. Refs: `slack:<channel>:<root ts>` for a thread or a channel
+// message, `slack:<channel>` for a DM's top level.
 
 /** The Keychain item (or env var) with the user token (`xoxp-…`). */
 export const SLACK_USER_TOKEN_NAME = 'FLEET_INBOX_SLACK_TOKEN';
@@ -31,11 +31,9 @@ export const TRACK_MS = 3 * DAY_MS;
 export const MAX_TRACKED = 40;
 /** Messages per conversation in the model's digest, and characters per message. */
 export const DIGEST_MESSAGES = 8;
-/** Bumped when the digest changes so much that old verdicts no longer hold (2: the user's replies kept). */
-export const VERDICT_VERSION = 2;
 export const DIGEST_CHARS = 500;
-/** Conversations per model call. */
-export const CLASSIFY_BATCH = 15;
+/** Messages from people handed to the steward per conversation (besides its root). */
+export const STEWARD_MESSAGES = 5;
 /** A conversation nobody wrote in for this long drops off. */
 export const STALE_MS = 14 * DAY_MS;
 
@@ -99,62 +97,20 @@ export function permalink(base, channel, ts, root = null) {
   return root && root !== ts ? `${p}?thread_ts=${root}&cid=${channel}` : p;
 }
 
-/** The model's prompt over the conversations that need a verdict. Pure. */
-export function classifyPrompt({ convs, meName, rules = null, now = Date.now() }) {
-  const blocks = convs.map((c) => [
-    `=== ${c.key} · ${c.label}${c.root && !c.dm ? ' (thread)' : ''}${c.answeredBefore ? ' · the user already wrote here before' : ''}`,
-    ...c.digest.map((m) => `[${new Date(m.at).toISOString().slice(0, 16).replace('T', ' ')}] ${m.who}: ${m.text}`),
-  ].join('\n'));
-  return [
-    `You sort Slack conversations for the to-do inbox of ${meName} (written "me" / "@me" below). Now: ${new Date(now).toISOString()}.`,
-    'In each conversation below the newest message is from someone else; the user\'s own messages are shown as "me". Decide for each whether it waits on the user to act or answer now.',
-    'Read the user\'s earlier messages: when "me" already answered what was asked and what came after is an acknowledgement, agreement, a joke or talk among others, needsMe = false.',
-    'needsMe = true when someone asks the user something, asks them for a review, decision, approval or action, or clearly expects the user\'s reply.',
-    'needsMe = false for FYI and announcements, talk between other people that does not need the user, closers ("thanks", "ok", "np", 👍), things someone else already took over or answered, and automated posts.',
-    ...(String(rules ?? '').trim() ? ['', 'The user\'s own rules (they win):', String(rules).trim()] : []),
-    '',
-    'Answer with ONLY a JSON array (no prose, no code fence), one object per conversation, in any order:',
-    '{"key":"<the conversation key after ===>","needsMe":true|false,"title":"<what they want, ≤ 80 chars, in the conversation\'s language>","ask":"<one sentence: what exactly the user should do>","effort":"quick"|"medium"|"deep"}',
-    'quick = under ~5 minutes (a yes/no, a short answer, a link, a quick look). title and ask may be empty when needsMe is false.',
-    '',
-    ...blocks,
-  ].join('\n');
-}
-
-const EFFORTS = new Set(['quick', 'medium', 'deep']);
-const clip = (s, n) => {
-  const t = String(s ?? '').replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
-};
-
-/** The model's array → verdicts by key (only for the keys asked). Pure. */
-export function readVerdicts(raw, keys) {
-  const want = new Set(keys);
-  const out = {};
-  for (const r of raw ?? []) {
-    if (!r || typeof r !== 'object' || !want.has(r.key)) continue;
-    out[r.key] = {
-      needsMe: r.needsMe === true,
-      title: clip(r.title, 120),
-      ask: r.ask ? clip(r.ask, 240) : null,
-      effort: EFFORTS.has(r.effort) ? r.effort : 'medium',
-    };
-  }
-  return out;
-}
-
-/** An empty poller state (kept in the inbox's state file under `slack`). */
-export const emptySlackState = () => ({ at: null, me: null, meName: null, base: null, names: {}, convs: {}, tracked: {}, verdicts: {} });
+export const emptySlackState = () => ({ at: null, me: null, meName: null, base: null, names: {}, convs: {}, tracked: {}, told: {} });
 
 /**
  * deps:
  *   api        lib/slack.mjs createSlackApi with the user token → (method, params) => body
- *   classify   ({ prompt }) => Promise<{ text, … }> (a model call, no tools; counted by the caller)
  *   state      the persisted poller state (emptySlackState()), changed in place
- *   rules      () => the user's extra rules for the model, or null
- * → { poll(): Promise<{ items, classified, fetched }> , items() }
+ * → { poll(): Promise<{ signals, closed, fresh, fetched, errors }>, signals() }
+ *   closed: ref → 'answered' | 'quiet' for conversations that closed in this poll
+ *   fresh:  conversations with messages from someone else new since they were last handed over,
+ *           `{ ref, label, url, messages: [{ name, me, text }] }` (marked handed over)
  */
-export function createSlackPoller({ api, classify, state, rules = () => null, now = Date.now, log = () => {}, concurrency = 4 }) {
+export function createSlackPoller({ api, state, now = Date.now, log = () => {}, concurrency = 4 }) {
+  state.told ??= {};
+  delete state.verdicts;
   async function whoAmI() {
     if (state.me && state.base) return;
     const a = await api('auth.test');
@@ -250,11 +206,13 @@ export function createSlackPoller({ api, classify, state, rules = () => null, no
     for (const c of Object.values(state.convs)) if (c.open && !touched.has(c.key)) touched.set(c.key, c);
 
     let fetched = 0;
+    const closed = {};
     const errors = await pool([...touched.values()], async (c) => {
       const messages = await read(c);
       fetched++;
       const st = conversationState(messages, me);
       if (!st.open) {
+        if (state.convs[c.key]) closed[c.key] = 'answered';
         delete state.convs[c.key];
         return;
       }
@@ -266,6 +224,7 @@ export function createSlackPoller({ api, classify, state, rules = () => null, no
       // The user's own replies stay in: without them an answered question looks open.
       const tail = st.human.slice(-DIGEST_MESSAGES);
       const digest = [...(rootMsg && !tail.includes(rootMsg) ? [rootMsg] : []), ...tail].map((m) => ({
+        ...(rootMsg === m && !tail.includes(rootMsg) ? { root: true } : {}),
         at: tsMs(m.ts),
         who: m.user === me ? 'me' : (state.names[m.user] ?? m.user),
         text: plainText(m.text, state.names, me),
@@ -286,68 +245,46 @@ export function createSlackPoller({ api, classify, state, rules = () => null, no
     });
     if (errors.length) log(`[inbox] slack: ${errors.length} conversation(s) not read: ${errors[0]?.message ?? errors[0]}`);
 
-    // Stale conversations leave (closed ones already did); their verdicts too.
-    for (const [key, c] of Object.entries(state.convs)) if (started - tsMs(c.lastTs) > STALE_MS) delete state.convs[key];
-    for (const key of Object.keys(state.verdicts)) if (!state.convs[key]) delete state.verdicts[key];
+    // Stale conversations leave (closed ones already did).
+    for (const [key, c] of Object.entries(state.convs)) {
+      if (started - tsMs(c.lastTs) > STALE_MS) {
+        delete state.convs[key];
+        closed[key] = 'quiet';
+      }
+    }
+    for (const key of Object.keys(state.told)) if (!state.convs[key]) delete state.told[key];
 
-    // A verdict only for what has a new message from someone else since the last one.
-    // Verdicts from before the digest kept the user's replies are redone where the user had replied.
-    const pending = Object.values(state.convs).filter((c) => {
-      const v = state.verdicts[c.key];
-      return v?.lastTs !== c.lastTs || (c.answeredBefore && v.v !== VERDICT_VERSION);
-    });
-    let classified = 0;
-    for (let i = 0; i < pending.length; i += CLASSIFY_BATCH) {
-      const batch = pending.slice(i, i + CLASSIFY_BATCH);
-      const res = await classify({ prompt: classifyPrompt({ convs: batch, meName: state.meName ?? 'the user', rules: rules(), now: started }) });
-      const raw = extractArray(res?.text);
-      if (!raw) throw new Error(`the Slack sort answered no JSON array: ${String(res?.text ?? '').slice(0, 160)}`);
-      const v = readVerdicts(raw, batch.map((c) => c.key));
-      for (const c of batch) if (v[c.key]) state.verdicts[c.key] = { ...v[c.key], lastTs: c.lastTs, v: VERDICT_VERSION };
-      classified += batch.length;
+    // New messages from someone else since the last hand-over go to the steward.
+    const handed = [];
+    for (const c of Object.values(state.convs)) {
+      if (state.told[c.key] === c.lastTs) continue;
+      const root = c.root ? c.digest.find((m) => m.root) ?? null : null;
+      const tail = c.digest.filter((m) => !m.root).slice(-STEWARD_MESSAGES);
+      handed.push({ ref: c.key, label: c.label, url: c.url, messages: [...(root ? [root] : []), ...tail].map((m) => ({ name: m.who, me: m.who === 'me', text: m.text })) });
+      state.told[c.key] = c.lastTs;
     }
     state.at = started;
-    return { items: items(), classified, fetched, errors: errors.length };
+    return { signals: signals(), closed, fresh: handed, fetched, errors: errors.length };
   }
 
-  /** The open conversations that need the user → inbox items. */
-  function items() {
-    const out = [];
-    for (const c of Object.values(state.convs)) {
-      const v = state.verdicts[c.key];
-      // A newer message not sorted yet (a failed call) keeps the last verdict.
-      if (!c.open || !v?.needsMe) continue;
-      out.push({
-        id: c.key,
+  /** The open conversations → inbox signals (§inbox.slack-conversation). */
+  function signals() {
+    return Object.values(state.convs)
+      .filter((c) => c.open)
+      .map((c) => ({
+        ref: c.key,
         source: 'slack',
         kind: 'message',
-        section: v.effort === 'quick' ? 'quick' : 'waiting',
-        effort: v.effort,
-        title: v.title || `${c.from} in ${c.label}`,
-        ask: v.ask,
+        effort: null,
+        title: `${c.from} in ${c.label}`,
+        ask: null,
         url: c.url,
         href: null,
         from: c.from,
         at: tsMs(c.lastTs),
         meta: { channel: c.label },
-      });
-    }
-    return out;
+      }));
   }
 
-  return { poll, items };
-}
-
-/** The first JSON array in a model answer, or null. */
-function extractArray(text) {
-  const s = String(text ?? '');
-  const start = s.indexOf('[');
-  const end = s.lastIndexOf(']');
-  if (start < 0 || end <= start) return null;
-  try {
-    const v = JSON.parse(s.slice(start, end + 1));
-    return Array.isArray(v) ? v : null;
-  } catch {
-    return null;
-  }
+  return { poll, signals };
 }

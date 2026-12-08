@@ -22,7 +22,7 @@ import {
 import { createSnapshot } from './snapshot.mjs';
 import { DISABLED_GROUPS, LANES_OFF } from './grouping.mjs';
 import { DEFAULT_LANES, checkLanes, readLanes } from './lanes.mjs';
-import { checkInboxSettings, hasInboxToken, INBOX_TOKEN_HINT } from './inbox.mjs';
+import { checkInboxSettings, hasInboxToken, INBOX_TOKEN_HINT, InboxError } from './inbox.mjs';
 import { DEFAULT_CONNECTION_KEEP, DEFAULT_MODELS, noSpawnMessage, normalizeConfig, slackSpawn, spawnRoots } from './config.mjs';
 import { checkRoleWrites, fleetRoles, hostNames, hostsView } from './hosts.mjs';
 import { parseKeep } from './keep.mjs';
@@ -397,7 +397,11 @@ export function createApi({
     return list.length ? { architectures: list } : {};
   };
   // …and marks its voice operator's row (`operator: true`), which the UI keeps out of session lists.
-  const stampOperator = (host) => (operator ? operator.stamp(host) : host);
+  // …and the inbox steward's (`steward: true`), which it keeps out of session lists too.
+  const stampOperator = (host) => {
+    const h = operator ? operator.stamp(host) : host;
+    return inbox?.stamp ? inbox.stamp(h) : h;
+  };
 
   // `home`: a `~/…` path from the UI (the embed view's `dir`) is matched against the absolute
   // spawnDirs and session cwds.
@@ -912,45 +916,128 @@ export function createApi({
     throw new HttpError(target.error ?? 'smart grouping is not enabled on this fleet (web.grouping.enabled)', 501);
   }
 
-  // --- /api/inbox: served by the inbox host (config inbox.host), proxied from everywhere else
-  // action: get · refresh (Scan now) · dismiss `{ id }` · settings `{ scanMinutes?, workHours?, workDays? }`
-  const INBOX_PATHS = { get: ['GET', '/api/inbox'], refresh: ['POST', '/api/inbox/refresh'], dismiss: ['POST', '/api/inbox/dismiss'], settings: ['PUT', '/api/inbox/settings'] };
-  async function handleInbox(req, url, action) {
-    const body = action === 'get' ? null : await readJsonBody(req);
-    if (inbox) {
-      if (action === 'get') return { status: 200, body: inbox.response() };
-      if (action === 'refresh') return { status: 200, body: await inbox.refresh() };
-      if (action === 'dismiss') {
-        if (typeof body?.id !== 'string' || !body.id) throw new HttpError('id is required', 400);
-        const r = inbox.dismiss(body.id);
-        if (!r) throw new HttpError(`no inbox item ${body.id}`, 404);
-        return { status: 200, body: r };
-      }
-      const checked = checkInboxSettings(body);
-      if (checked.error) throw new HttpError(checked.error, 400);
-      // The CLI owns the config file: one `fleet config set inbox.<key>` per knob, then live.
-      if (typeof cli?.configSet !== 'function') throw new HttpError('config writes are not available on this server', 501);
-      try {
-        for (const [key, value] of Object.entries(checked.ok)) await cli.configSet({ key: `inbox.${key}`, value, configFile: config.configFile ?? null });
-      } catch (err) {
-        throw new HttpError(`could not save the inbox settings: ${err?.message ?? err}`, 502);
-      }
-      return { status: 200, body: inbox.updateSettings(checked.ok) };
+  // --- /api/inbox: served by the inbox host (config inbox.host), proxied from everywhere else.
+  // The ledger's routes (§inbox.routes) and the steward's (§stew.say-route, §stew.restart-route).
+  const INBOX_ITEM_ROUTE = /^\/api\/inbox\/items\/(\d+)(?:\/(move|merge|spawn))?$/;
+  /** The inbox route of a request → { action, id } or null (405 for a known path, wrong method). */
+  function inboxRoute(req, pathname) {
+    const fixed = {
+      '/api/inbox': ['GET', 'get'],
+      '/api/inbox/refresh': ['POST', 'refresh'],
+      '/api/inbox/dismiss': ['POST', 'dismiss'],
+      '/api/inbox/settings': ['PUT', 'settings'],
+      '/api/inbox/items': ['POST', 'create'],
+      '/api/inbox/undo': ['POST', 'undo'],
+      '/api/inbox/changes': ['GET', 'changes'],
+      '/api/inbox/calendar': ['PUT', 'calendar'],
+      '/api/inbox/say': ['POST', 'say'],
+      '/api/inbox/steward/restart': ['POST', 'restart'],
+    }[pathname];
+    if (fixed) {
+      if (req.method !== fixed[0]) throw new HttpError('method not allowed', 405);
+      return { action: fixed[1], id: null };
     }
+    const m = INBOX_ITEM_ROUTE.exec(pathname);
+    if (!m) return null;
+    const want = m[2] ? 'POST' : 'PATCH';
+    if (req.method !== want) throw new HttpError('method not allowed', 405);
+    return { action: m[2] ?? 'update', id: Number(m[1]) };
+  }
+
+  /** §inbox.item-spawn: a session for an item, through POST /api/hosts/:host/spawn. */
+  async function inboxSpawn(body, prompt) {
+    const host = typeof body?.host === 'string' && body.host ? body.host : config.self;
+    const payload = { ...body, prompt };
+    delete payload.host;
+    let r;
+    if (host === config.self) {
+      const fake = Readable.from([Buffer.from(JSON.stringify(payload))]);
+      fake.headers = { 'content-type': 'application/json' };
+      r = await localSpawn(fake);
+    } else {
+      const peerUrl = config.peers[host];
+      if (!peerUrl) throw new HttpError(`unknown host: ${host} (not a peer with a web url)`, 400);
+      r = await proxyToPeer(peerUrl, { method: 'POST', pathname: `/api/hosts/${encodeURIComponent(host)}/spawn`, body: JSON.stringify(payload), timeoutMs: Math.max(peerProxyTimeoutMs, 90 * 1000) });
+    }
+    if (r.status !== 200) throw new HttpError(r.body?.error ?? `HTTP ${r.status} from ${host}`, r.status);
+    return { ...r.body, host };
+  }
+
+  async function inboxHere(req, url, action, id, body) {
+    const ok = (b, status = 200) => ({ status, body: b });
+    try {
+      switch (action) {
+        case 'get':
+          return ok(await inbox.response());
+        case 'refresh':
+          return ok(await inbox.refresh());
+        case 'create':
+          return ok({ item: inbox.createItem(body) }, 201);
+        case 'update':
+          return ok({ item: inbox.updateItem(id, body) });
+        case 'move':
+          return ok({ item: inbox.moveItem(id, body) });
+        case 'merge':
+          return ok({ item: inbox.mergeItem(id, body) });
+        case 'spawn':
+          return ok(await inbox.spawnItem(id, body?.prompt ?? '', (prompt) => inboxSpawn(body, prompt)));
+        case 'dismiss': {
+          if (body?.id == null || body.id === '') throw new HttpError('id is required', 400);
+          const n = Number(String(body.id).replace(/^#/, ''));
+          if (!Number.isInteger(n)) throw new HttpError(`no inbox item #${body.id}`, 404);
+          inbox.dismiss(n);
+          return ok(await inbox.response());
+        }
+        case 'undo':
+          return ok({ item: inbox.undo(body?.change) });
+        case 'changes': {
+          const item = url.searchParams.get('item');
+          const limit = url.searchParams.get('limit');
+          return ok({ changes: inbox.changes({ item: item == null ? null : Number(item), limit: limit == null ? 50 : Number(limit) }) });
+        }
+        case 'calendar':
+          inbox.setCalendar(body);
+          return ok(await inbox.response());
+        case 'say':
+          return ok(await inbox.say(body?.text));
+        case 'restart':
+          return ok(await inbox.restartSteward());
+        default: {
+          const checked = checkInboxSettings(body);
+          if (checked.error) throw new HttpError(checked.error, 400);
+          // The CLI owns the config file: one `fleet config set inbox.<key>` per knob, then live.
+          if (typeof cli?.configSet !== 'function') throw new HttpError('config writes are not available on this server', 501);
+          try {
+            for (const [key, value] of Object.entries(checked.ok)) await cli.configSet({ key: `inbox.${key}`, value, configFile: config.configFile ?? null });
+          } catch (err) {
+            throw new HttpError(`could not save the inbox settings: ${err?.message ?? err}`, 502);
+          }
+          return ok(await inbox.updateSettings(checked.ok));
+        }
+      }
+    } catch (err) {
+      if (err instanceof InboxError) throw new HttpError(err.message, err.status);
+      throw err;
+    }
+  }
+
+  async function handleInbox(req, url, { action, id }) {
+    const body = req.method === 'GET' ? null : await readJsonBody(req);
+    if (inbox) return inboxHere(req, url, action, id, body);
     const host = config.inbox?.host ?? null;
-    const off = (error) => ({ status: 200, body: { enabled: false, host, ...(error ? { error } : {}), updatedAt: null, brief: null, sources: {}, items: [] } });
+    const off = (error) => ({ status: 200, body: { enabled: false, host, ...(error ? { error } : {}), updatedAt: null, sources: {}, items: [], closed: [], plan: null, calendar: null } });
     const fail = (error) => (action === 'get' ? off(error) : { status: 409, body: { error: error ?? 'no server runs the inbox (inbox.host)' } });
     if (!host) return fail(null);
     if (host === config.self) return fail(inboxTokens && !hasInboxToken(inboxTokens) ? `the inbox needs ${INBOX_TOKEN_HINT}` : 'the inbox is off on this server (FLEET_WEB_INBOX)');
     if (url.searchParams.get('local') === '1') return fail(null); // never chain
     const peerUrl = config.peers[host];
     if (!peerUrl) return fail(`inbox.host "${host}" is not a peer with a web URL`);
-    const [method, pathname] = INBOX_PATHS[action];
     const r = await proxyToPeer(peerUrl, {
-      method,
-      pathname,
+      method: req.method,
+      pathname: url.pathname,
+      search: url.search.replace(/^\?/, ''),
       ...(body == null ? {} : { body: JSON.stringify(body) }),
-      timeoutMs: action === 'refresh' ? 3 * 60 * 1000 : peerProxyTimeoutMs,
+      timeoutMs: action === 'refresh' ? 3 * 60 * 1000 : action === 'spawn' || action === 'restart' ? Math.max(peerProxyTimeoutMs, 120 * 1000) : peerProxyTimeoutMs,
     });
     if (action !== 'get' || r.status === 200) return { status: r.status, body: r.body };
     return off(r.body?.error ?? `HTTP ${r.status} from ${host}`);
@@ -2034,24 +2121,9 @@ export function createApi({
       return handleGroups(req, url, 'get');
     }
 
-    if (url.pathname === '/api/inbox') {
-      if (req.method !== 'GET') throw new HttpError('method not allowed', 405);
-      return handleInbox(req, url, 'get');
-    }
-
-    if (url.pathname === '/api/inbox/refresh') {
-      if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
-      return handleInbox(req, url, 'refresh');
-    }
-
-    if (url.pathname === '/api/inbox/dismiss') {
-      if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
-      return handleInbox(req, url, 'dismiss');
-    }
-
-    if (url.pathname === '/api/inbox/settings') {
-      if (req.method !== 'PUT') throw new HttpError('method not allowed', 405);
-      return handleInbox(req, url, 'settings');
+    if (url.pathname === '/api/inbox' || url.pathname.startsWith('/api/inbox/')) {
+      const route = inboxRoute(req, url.pathname);
+      if (route) return handleInbox(req, url, route);
     }
 
     if (url.pathname === '/api/github') {

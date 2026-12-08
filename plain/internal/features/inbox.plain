@@ -1,51 +1,87 @@
 ---
-description: "The Inbox: one live to-do list of what waits on the user, kept by one host's web server from pull requests, Productive tasks, sessions, Slack and mail, with an AI brief of the day; the `inbox` config, `/api/inbox`, the Inbox screen and Settings → Inbox."
+description: "The Inbox: one persistent to-do ledger of what waits on the user, kept on one host from pull requests, Productive tasks, sessions, Slack, mail and the calendar, by rules and by a resident steward session; the `inbox` config, `/api/inbox`, the day plan, a session per item, the Inbox screen and Settings → Inbox."
 key: inbox
 import:
   - internal/fleet
 requires:
   - internal/features/features
+exported_concepts:
+  - :InboxSettings:
+  - :InboxHost:
+  - :InboxSignal:
+  - :LedgerItem:
+  - :Evidence:
+  - :LedgerChange:
+  - :DayCalendar:
+  - :Ledger:
+  - :TrackedEvidence:
+  - :InboxResponse:
 ---
 
 ***definitions***
 
-- :InboxSettings: are the :Config: keys under `inbox`: which :Host: runs the Inbox and how often and with which models it reads its sources.
+- :InboxSettings: are the :Config: keys under `inbox`: which :Host: keeps the Inbox, when the :User: works, and how often and with which model it is kept.
   - `host`: the one :Host: whose :WebServer: runs it; unset means no Inbox.
-  - `scanMinutes`, `workHours` (`[from, to)` local hours), `workDays` (weekdays, 0 = Sunday), `model`: the :CommsScan:.
-  - `briefModel`, `briefMinutes`, `language`: the :InboxBrief:.
-  - `comms`: whether the :CommsScan: runs.
-  - `slackMinutes`, `slackModel`, `slackRules`: the :SlackPoller:.
-  - `scanRules`: the :CommsScan:'s own rules, or `null` for the built-in ones.
+  - `workHours` (`[from, to)` local hours) and `workDays` (weekdays, 0 = Sunday): the :User:'s working time, for the day plan and the steward's pace.
+  - `language`: the language of the titles and notes the steward writes.
+  - `slackMinutes`, `slackRules`: the :SlackPoller:'s pace, and the :User:'s own rules for what on Slack waits on them.
+  - `comms`, `scanMinutes`, `scanRules`: whether the steward reads mail, how often, and the :User:'s own rules for mail.
+  - `stewardModel`, `digestMinutes`, `digestMinutesOff`: the steward's model and its pace within and outside working time.
 
 - :InboxHost: is the :Host: named by `inbox.host`, the only one whose :WebServer: runs the Inbox; every other :WebServer: proxies `/api/inbox` to it.
 
-- :InboxItem: is one thing that waits on the :User:: `{ id, source, kind, section, effort, title, ask, url, href, from, at, firstSeen, meta }`.
-  - `source`: `github`, `productive`, `session`, `slack` or `email`.
-  - `kind`: `review`, `mention`, `myPr`, `task`, `session` or `message`.
-  - `section`: `quick` (quick wins), `waiting` (waiting on the :User:) or `mine` (the :User:'s own work).
-  - `effort`: `quick`, `medium`, `deep` or `null`.
-  - `url`: an outside link; `href`: a link inside the :WebUi:; `at`: its latest activity; `firstSeen`: when the Inbox first listed it (ms).
+- :InboxSignal: is one thing a source reports as waiting on the :User: in one :InboxPass: or Slack poll: `{ ref, source, kind, effort, title, ask, url, href, from, at, meta }`.
+  - `ref`: the source's own key, as §inbox.pr-items, §inbox.task-items, §inbox.session-items and §inbox.slack-conversation give it.
+  - `source`: `github`, `productive`, `session` or `slack`; `kind`: `review`, `mention`, `myPr`, `task`, `session` or `message`.
+  - `effort`: `quick`, `medium`, `deep` or `null`; `url`: an outside link; `href`: a link inside the :WebUi:; `at`: its latest activity.
+
+- :RuleSignal: is an :InboxSignal: of source `github`, `productive` or `session`, which rules turn into items without a model.
+
+- :Ledger: is the SQLite database `${XDG_STATE_HOME:-~/.local/state}/fleet/inbox.db` on the :InboxHost:, mode `0600`, that keeps every :LedgerItem:, its :Evidence:, every :LedgerChange: and the :DayCalendar:.
+
+- :LedgerItem: is one thing the :User: has to do, kept until it is closed: `{ id, state, title, why, horizon, rank, effort, minutes, due, confidence, evidence, session, waiting, createdAt, updatedAt, closedAt, closedBy, closeNote, mergedInto }`.
+  - `id`: a whole number from 1, never reused.
+  - `state`: `proposed` (waits for the :User:'s yes), `open`, `done`, `dropped` (not the :User:'s to do) or `merged` (joined into item `mergedInto`).
+  - `horizon`: `today`, `tomorrow`, `week` or `later`; `rank`: its place within its horizon, lowest first.
+  - `effort`: `quick`, `medium` or `deep`; `minutes`: the estimate, 1–480; `due`: a local date `YYYY-MM-DD` or `null`.
+  - `confidence`: the steward's 0–1 certainty that a `proposed` item is the :User:'s, else `null`.
+  - `session`: the :Session: started for it, `{ host, tmuxSession, id, at }`, or `null`; `waiting`: that :Session: waits on the :User:.
+  - `closedBy`: `rule`, `steward`, `user` or `session`; `closeNote`: what showed it was done.
+
+- :Evidence: is one source fact behind a :LedgerItem:: `{ ref, source, title, url, href, from, at, live }`; an item has none or many.
+  - `source`: an :InboxSignal: source, or `email`, `calendar`, `meeting` or `user`.
+  - `live`: whether its source still reports its `ref`, for evidence of source `github`, `productive`, `session` or `slack`; `null` for the others.
+
+- :TrackedEvidence: is :Evidence: of source `github`, `productive`, `session` or `slack`, whose `live` the Inbox keeps itself.
+
+- :LedgerChange: is one recorded change of one :LedgerItem:: `{ id, at, item, actor, op, before, after, note }`.
+  - `actor`: `rule`, `steward`, `user` or `session`.
+  - `op`: `create`, `update`, `move`, `accept`, `close`, `drop`, `reopen`, `merge`, `spawn` or `undo`.
+  - `before` and `after`: the changed fields only, evidence included.
+
+- :DayCalendar: is the :User:'s meetings of one local day, written by the steward: `{ date, at, events: [{ start, end, title }] }`, times in ms.
+
+- :DayPlan: is today's open items of horizon `today`, in rank order, laid into the free time between the :DayCalendar:'s events within `workHours`.
 
 - :InboxPass: is one read of the sources that need no model: pull requests, Productive tasks and sessions.
 
 - :SlackUserToken: is the Slack user token (`xoxp-…`) the Inbox reads Slack with as the :User:, from the environment variable or macOS Keychain item `FLEET_INBOX_SLACK_TOKEN`.
 
-- :SlackPoller: is the Inbox's Slack source when a :SlackUserToken: is there: it reads Slack without a model and asks a model only about conversations with new messages.
+- :SlackPoller: is the Inbox's Slack source when a :SlackUserToken: is there: it reads Slack without a model and hands new messages to the steward.
 
-- :CommsScan: is one `claude -p` call with read-only claude.ai Slack and Gmail connector tools that lists the messages waiting on the :User:.
+- :InboxStateFile: is `${XDG_STATE_HOME:-~/.local/state}/fleet/inbox.json` on the :InboxHost:: `{ slack, steward }`, the :SlackPoller:'s and the steward's own state.
 
-- :InboxBrief: is a few markdown bullets over all :InboxItem: entries that say what to do first, written by one model call.
+- :InboxResponse: is the JSON that `GET /api/inbox` and the other inbox routes answer: `{ enabled, host, error?, updatedAt, settings, sources, steward, items, closed, plan, calendar }`.
+  - `settings`: the :InboxSettings: keys other than `host`, each `null` when unset, plus `defaultScanRules`.
+  - `sources`: `github`, `productive`, `sessions`, and `slack` when it runs, each `{ at, ok, error, count }`.
+  - `steward`: §stew.response.
+  - `items`: the `open` and `proposed` items, by horizon (`today`, `tomorrow`, `week`, `later`), then rank.
+  - `closed`: the items closed, dropped or merged since the start of today (local), newest first, at most 50.
+  - `plan`: the :DayPlan: of §inbox.plan; `calendar`: today's :DayCalendar: or `null`.
 
-- :InboxModelCall: is a `claude -p --output-format json` call of the Inbox: a :CommsScan: (`scan`), a Slack sort (`slack`) or an :InboxBrief: (`brief`).
+***implementation reqs***
 
-- :InboxStateFile: is `${XDG_STATE_HOME:-~/.local/state}/fleet/inbox.json` on the :InboxHost:: `{ firstSeen, comms: { at, items, error }, brief, dismissed, usage, slack }`.
-
-- :InboxResponse: is the JSON of the Inbox that `GET /api/inbox` and the other inbox routes answer: `{ enabled, host, error?, updatedAt, brief, settings, usage, sources, items }`.
-  - `brief`: `{ text, at, model }` or `null`.
-  - `settings`: the twelve :InboxSettings: keys other than `host`, each `null` when unset, plus `defaultScanRules`.
-  - `usage`: `{ today, week, month, runs }`; each span holds `scan`, `slack`, `brief` and `total`, each `{ runs, input, output, cacheRead, cacheWrite, costUsd }`.
-  - `sources`: `github`, `productive`, `sessions`, and `slack` and `comms` when they run, each `{ at, ok, error, count }`; `comms` adds `nextAt` and `running`, `slack` adds `running`.
-  - `items`: the :InboxItem: entries.
+- The :Ledger: is read and written with `node:sqlite`; each change of an item and its :LedgerChange: is written in one transaction.
 
 ***functional specs***
 
@@ -53,16 +89,17 @@ requires:
 - The Inbox is the :OptionalFeature: `inbox`; switched off, no :WebServer: runs it and `inbox.host` reads as unset.
 
 > spec: §inbox.config-defaults
-- :InboxSettings: default to `scanMinutes` 60, `workHours` `[8, 18]`, `workDays` `[0, 1, 2, 3, 4, 5, 6]`, `model` `haiku`, `briefModel` `haiku`, `briefMinutes` 45, `language` `English`, `comms` `true`, `slackMinutes` 2, `slackModel` `haiku`, `slackRules` `null` and `scanRules` `null`.
+- :InboxSettings: default to `workHours` `[8, 18]`, `workDays` `[0, 1, 2, 3, 4, 5, 6]`, `language` `English`, `slackMinutes` 2, `slackRules` `null`, `comms` `true`, `scanMinutes` 60, `scanRules` `null`, `stewardModel` `opus`, `digestMinutes` 10 and `digestMinutesOff` 60.
+  - The former keys `model`, `briefModel`, `briefMinutes` and `slackModel` are ignored, never refused.
 
 > spec: §inbox.config-check
 - The :WebServer: refuses to start on a bad `inbox` value.
-  - `inbox` not an object: `config.inbox must be an object { host, scanMinutes, workHours, workDays, … }`.
+  - `inbox` not an object: `config.inbox must be an object { host, workHours, workDays, stewardModel, … }`.
   - `host` not a non-empty string: `config.inbox.host must be a host name`.
-  - `scanMinutes`, `briefMinutes` or `slackMinutes` below 1 or not a number: `config.inbox.<key> must be a number >= 1: <value>`.
+  - `scanMinutes`, `slackMinutes`, `digestMinutes` or `digestMinutesOff` below 1 or not a number: `config.inbox.<key> must be a number >= 1: <value>`.
   - `workHours` not two whole hours 0–24 with from before to: `config.inbox.workHours must be [from, to] hours, 0–24, from < to`.
   - `workDays` not an array of whole numbers 0–6: `config.inbox.workDays must be an array of weekdays 0–6 (0 = Sunday)`.
-  - `model`, `briefModel` or `slackModel` not a model id: `config.inbox.<key> must be a model id (letters, digits and ._[]-)`.
+  - `stewardModel` not a model id: `config.inbox.stewardModel must be a model id (letters, digits and ._[]-)`.
   - `language` empty: `config.inbox.language must be a non-empty string`; `comms` not a boolean: `config.inbox.comms must be true or false`.
   - `scanRules` or `slackRules` not text: `config.inbox.<key> must be text (or null for the default)`; blank text reads as `null`.
 
@@ -87,125 +124,177 @@ requires:
   - `github`: `fleet --local prs --json`, read as §inbox.pr-items says.
   - `productive`: `fleet --local tasks --json`, read as §inbox.task-items says.
   - `sessions`: the merged `GET /api/fleet` body, read as §inbox.session-items says.
-  - A failing source keeps its last list and reports `ok: false` with its message, cut to 300 characters.
-  - After a pass the Slack poll, the :CommsScan: and the :InboxBrief: each start when due.
+  - A failing source keeps its last signals and reports `ok: false` with its message, cut to 300 characters.
+  - After a pass the :Ledger: is updated from the signals (§inbox.rule-items to §inbox.item-session-state), then the Slack poll and the steward's digest each start when due.
 
 > spec: §inbox.pr-items
-- Each `fleet prs --json` row becomes at most one :InboxItem: with id `pr:<url>`, source `github`, `at` its `updatedAt` and `meta` `{ repo, number, size, additions, deletions, checks, draft }`.
-  - With the `github` feature switched off on the inbox host, no `fleet prs` runs, there are no PR items and a GitHub login is no token source.
-  - In `unseenMentions` with a mention: kind `mention`, section `waiting`, from the mention's author, ask `@mention: <excerpt>`, the mention's url and time.
+- Each `fleet prs --json` row becomes at most one :InboxSignal: with ref `pr:<url>`, source `github`, `at` its `updatedAt` and `meta` `{ repo, number, size, additions, deletions, checks, draft }`.
+  - With the `github` feature switched off on the inbox host, no `fleet prs` runs, there are no PR signals and a GitHub login is no token source.
+  - In `unseenMentions` with a mention: kind `mention`, effort `quick`, from the mention's author, ask `@mention: <excerpt>`, the mention's url and time.
   - In `waitingOnMe`: kind `review`, from its author, ask `Review · +<additions> −<deletions> in <n> file(s)`.
-  - A `waitingOnMe` review that is not a draft, with at most 150 changed lines in at most 6 files, is section `quick`, effort `quick`; any other is `waiting`, effort `deep` for size `L` or `XL`, else `medium`.
-  - In `readyToMergeMine`: kind `myPr`; with checks `failure` or `error`, section `waiting`, effort `medium`, ask `Approved, but CI is failing`; else `quick`, `quick`, `Approved — merge it`.
-  - In `reviewMine` with changes requested or failing checks: kind `myPr`, section `waiting`, effort `medium`, ask `Changes requested` or `CI is failing`.
+  - A `waitingOnMe` review that is not a draft, with at most 150 changed lines in at most 6 files, is effort `quick`; any other is effort `deep` for size `L` or `XL`, else `medium`.
+  - In `readyToMergeMine`: kind `myPr`; with checks `failure` or `error`, effort `medium`, ask `Approved, but CI is failing`; else effort `quick`, ask `Approved — merge it`.
+  - In `reviewMine` with changes requested or failing checks: kind `myPr`, effort `medium`, ask `Changes requested` or `CI is failing`.
   - Every other row is left out.
 
   ***acceptance tests***
-  - A review request of +40 −10 in 3 files is a quick win `Review · +40 −10 in 3 files`; one of +900 −100 in 20 files with size `XL` waits, effort `deep`; an approved PR of the :User: with failing CI waits with `Approved, but CI is failing`.
+  - A review request of +40 −10 in 3 files is a quick signal `Review · +40 −10 in 3 files`; one of +900 −100 in 20 files with size `XL` is effort `deep`; an approved PR of the :User: with failing CI asks `Approved, but CI is failing`.
 
 > spec: §inbox.task-items
-- Each `fleet tasks --json` task becomes at most one :InboxItem: with id `task:<id>`, source and kind `productive` / `task`, `at` its `lastActivityAt` (else `updatedAt`) and `meta` `{ project, due, overdue, status }`.
-  - In column `due`: overdue when its due date is before today (local); overdue ones are section `waiting`, others `mine`.
+- Each `fleet tasks --json` task becomes at most one :InboxSignal: with ref `task:<id>`, source and kind `productive` / `task`, `at` its `lastActivityAt` (else `updatedAt`) and `meta` `{ project, due, overdue, status }`.
+  - In column `due`: overdue when its due date is before today (local).
   - Its ask is `Overdue <date>`, `Due today` or `Due <date>`, then ` · <status name>`.
-  - In column `inProgress`, touched within the last 3 days: section `mine`, ask its status name, else `In progress`.
-  - Every other task is left out.
+  - In column `inProgress`, touched within the last 3 days: its ask is its status name, else `In progress`.
+  - Its effort is `null`; every other task is left out.
 
 > spec: §inbox.session-items
-- Each :Session: with status `waiting` becomes an :InboxItem: with id `session:<host>/<session id>`, source and kind `session`, section `quick`, effort `quick`.
+- Each :Session: with status `waiting` becomes an :InboxSignal: with ref `session:<host>/<session id>`, source and kind `session`, effort `quick`.
   - Its title is the display title, else its name, else its title, else the first 8 characters of its session id.
   - Its ask is `Waiting: <what it waits for>`, else `Waiting for your answer`.
   - Its `href` is `#/s/<host>/<session id>`; `meta` is `{ host, sessionId }`; `at` its `updated_at`.
-  - Left out: :Session: items on a :Host: with `shared` `true`, on a :Host: that did not answer, the voice operator's, and ones without a session id.
+  - Left out: :Session: items on a :Host: with `shared` `true`, on a :Host: that did not answer, the voice operator's, the steward's, ones without a session id, and ones linked to an open item (§inbox.item-session-state).
 
   ***acceptance tests***
-  - `workstation` has a session waiting on `Allow Bash?` and the shared host `teamshed` has another waiting one: the Inbox lists one quick win `Waiting: Allow Bash?` linking to `#/s/workstation/<id>`.
+  - `workstation` has a session waiting on `Allow Bash?` and the shared host `teamshed` has another waiting one: the pass gives one signal `Waiting: Allow Bash?` linking to `#/s/workstation/<id>`.
 
-> spec: §inbox.merge
-- After each source update the Inbox merges all lists into one, sorted by section (`quick`, `waiting`, `mine`), then newest `at` first.
-  - The :CommsScan:'s items join only while `comms` is on; with the :SlackPoller: running, its `slack` items are left out.
-  - An id seen for the first time gets `firstSeen` now; an id no source reports any more loses its `firstSeen`.
-  - Every merge writes the :InboxStateFile:.
+> spec: §inbox.ledger-store
+- The :Ledger: keeps every :LedgerItem:, its :Evidence:, every :LedgerChange: and the :DayCalendar: of the last 7 days, so a restart of the :WebServer: loses nothing.
+  - A :Ledger: that cannot be opened stops the Inbox with the error `cannot open the inbox ledger <path>: <message>`, shown as the :InboxResponse:'s `error`.
+
+> spec: §inbox.rule-items
+- Each :RuleSignal: whose ref is the :Evidence: of no item creates an `open` item, actor `rule`.
+  - Title: the signal's title; why: its ask; effort: its effort, else `medium`; minutes: by effort; evidence: the signal.
+  - Horizon: `today`, except a task whose due date is after today: `tomorrow` when due tomorrow, `week` when due within 7 days, else `later`; its `due` is the task's due date.
+  - It goes last in its horizon.
+
+> spec: §inbox.rule-reopen
+- A :RuleSignal: whose ref is the :Evidence: of a `done` item reopens the item, actor `rule`, note `new activity: <ask>`, when its `at` is later than the item's `closedAt`.
+  - On a `dropped` or `merged` item it changes nothing but the evidence.
+  - A ref that stays unreported for a whole pass is forgotten by `dropped` items, so its next report creates a new item.
+
+> spec: §inbox.evidence-live
+- After each pass and each Slack poll, every :TrackedEvidence: of that source gets `live` true when the source reports its ref and false when it does not, and takes the signal's title, url, from and `at`.
+  - Slack reports a ref while its conversation is open (§inbox.slack-close).
+  - A failing source changes no `live`.
+
+> spec: §inbox.rule-close
+- An `open` item whose :Evidence: is all :TrackedEvidence:, none of it live, is closed: state `done`, `closedBy` `rule`, with the note of the last source to stop reporting it.
+  - `github`: `the pull request no longer waits on you`; `productive`: `the task left your open tasks`; `session`: `the session no longer waits`.
+  - `slack`: `you answered in the conversation` when its newest message from a person is the :User:'s or the :User: reacted to it, else `the conversation went quiet`.
+  - An item with other :Evidence: is not closed by rule; the steward is told that its evidence went (§stew.events).
+  - A proposed item with only :TrackedEvidence:, none live, is dropped with the same note.
+
+  ***acceptance tests***
+  - Item #12 has as its evidence the review request of pull request https://github.com/acme/app/pull/7. The :User: approves the PR; the next pass no longer reports it, and #12 is `done`, `closedBy` `rule`, note `the pull request no longer waits on you`, with one :LedgerChange: `close` by `rule`.
+
+> spec: §inbox.new-day
+- The first pass of a new local day moves items, each with a :LedgerChange: by `rule`, note `new day`.
+  - An open item of horizon `tomorrow` set on an earlier day moves to `today`, after the items already there.
+  - An open item due on or before today moves to `today` from any other horizon.
+
+> spec: §inbox.item-defaults
+- A new item takes `minutes` 10 for effort `quick`, 30 for `medium` and 90 for `deep`, unless it gives its own.
+  - Without a horizon it goes to `today`, without an effort it is `medium`, without a state it is `open`.
+
+> spec: §inbox.create-route
+- `POST /api/inbox/items` with `{ title, why?, horizon?, effort?, minutes?, due?, state?, confidence?, evidence?, by? }` creates an item and answers 201 `{ item }`.
+  - `state` is `open` or `proposed`; `by` is `user` (the default) or `steward`, and is the change's actor.
+  - Each `evidence` entry needs a `source` and either a `ref` or a `title`; one without `ref` gets `<source>:<n>`, unique.
+  - An evidence `ref` that is already on an `open` or `proposed` item answers 409 `<ref> is already on item #<id>`.
+  - The new item goes last in its horizon.
+
+> spec: §inbox.item-checks
+- The item routes check each field they are given and answer 400 with the field's message.
+  - `title`: 1–200 characters after trimming: `title must be 1–200 characters`; `why`: up to 500: `why must be at most 500 characters`.
+  - `horizon`: `horizon must be one of today, tomorrow, week, later`; `effort`: `effort must be quick, medium or deep`.
+  - `minutes`: `minutes must be a whole number 1–480`; `due`: `due must be a date YYYY-MM-DD or null`.
+  - `confidence`: `confidence must be a number 0–1`; `by`: `by must be user or steward`; `note`: up to 300 characters: `note must be at most 300 characters`.
+  - An unknown item answers 404 `no inbox item #<id>`.
+
+> spec: §inbox.update-route
+- `PATCH /api/inbox/items/:id` with any of `{ title, why, horizon, effort, minutes, due, state, evidence, note, by }` changes the item and answers `{ item }`.
+  - `evidence` entries are added to the item's evidence; the ref check of §inbox.create-route applies.
+  - A change of `horizon` puts the item last in the new horizon.
+  - A body that changes nothing answers 400 `nothing to change`.
+
+> spec: §inbox.states
+- An item moves between states only along these steps; any other answers 409 `item #<id> is <state>; it cannot become <new state>`.
+  - `proposed` → `open` (op `accept`), → `dropped` (op `drop`), → `merged`.
+  - `open` → `done` (op `close`), → `dropped` (op `drop`), → `merged`.
+  - `done` or `dropped` → `open` (op `reopen`).
+  - Becoming `done` or `dropped` sets `closedAt`, `closedBy` (the actor) and `closeNote` (the `note`, else `null`); `open` clears them.
+  - `merged` is reached only through §inbox.merge-route and left only through §inbox.undo.
+
+> spec: §inbox.move-route
+- `POST /api/inbox/items/:id/move` with `{ horizon, before }` puts the item in that horizon just before item `before`, or last when `before` is `null`; it answers `{ item }`.
+  - `before` must be an `open` or `proposed` item in that horizon: else 400 `before must be an item in <horizon>`.
+  - The change is op `move` by `user`, or by `by` when given.
+
+> spec: §inbox.merge-route
+- `POST /api/inbox/items/:id/merge` with `{ into, by?, note? }` moves all :Evidence: of the item to item `into`, sets the item `merged` with `mergedInto`, and answers `{ item: <into> }`.
+  - `into` must be another `open` or `proposed` item: else 400 `into must be another open item`.
+  - Both items get a :LedgerChange: `merge`.
 
 > spec: §inbox.dismiss
-- `POST /api/inbox/dismiss` with `{ id }` marks one :InboxItem: done: it leaves the list at once and the answer is the :InboxResponse:.
-  - A `pr` review, `myPr` or task stays off until its source stops reporting it.
-  - A Slack or mail message, a session or a PR mention comes back when its `at` is newer than at the dismissal.
-  - A dismissal is forgotten once its source stops reporting the id.
-  - A missing `id` answers 400 `id is required`; an id not on the list answers 404 `no inbox item <id>`.
+- `POST /api/inbox/dismiss` with `{ id }` closes item `id` by `user`, as `PATCH` with `state: "done"` does; a `proposed` item is dropped instead.
+  - A missing `id` answers 400 `id is required`.
+
+> spec: §inbox.changes-route
+- `GET /api/inbox/changes[?item=<id>][&limit=<n>]` answers `{ changes }`, the :LedgerChange: entries newest first, of one item when `item` is given.
+  - `limit` defaults to 50, at most 500; another value answers 400 `limit must be a whole number 1–500`.
+
+> spec: §inbox.undo
+- `POST /api/inbox/undo` with `{ change }` gives the item back the `before` of that :LedgerChange: and answers `{ item }`, as a new change op `undo` by `user`.
+  - Only the item's latest change can be undone: else 409 `item #<id> changed since; undo #<latest change id> first`.
+  - Undoing a merge gives the evidence back to the merged item and takes it from the other one; undoing a `create` drops the item.
+  - An unknown change answers 404 `no inbox change #<id>`.
+  - The steward is told of every undo of its own change (§stew.events).
 
   ***acceptance tests***
-  - The :User: marks the mail item `email:18c2` done: it leaves the list, the next :CommsScan: is told it was done at its time, and it stays off until a newer message comes in that thread.
+  - The steward closes #31 with note `you replied in the thread at 08:41` (change #205). The :User: presses Undo: #31 is `open` again with `closedAt` `null`, change #206 is `undo` by `user`, and the next digest says `You undid the steward's close of #31`.
+
+> spec: §inbox.calendar-route
+- `PUT /api/inbox/calendar` with `{ date, events }` stores the :DayCalendar: of that local date, replacing the earlier one, with `at` now, and answers the :InboxResponse:.
+  - `date` must be `YYYY-MM-DD`: else 400 `date must be a date YYYY-MM-DD`.
+  - Each event needs `start` before `end` (ms) and a title of up to 200 characters: else 400 `events[<n>] must be { start, end, title } with start before end`.
+  - At most 50 events: else 400 `at most 50 events a day`.
+
+> spec: §inbox.plan
+- The :DayPlan: lays today's open `today` items, in rank order, into the free time of today's `workHours`.
+  - Free time starts at the later of now and the start of `workHours`, ends at its end, and leaves out every event of today's :DayCalendar:; without one, no events.
+  - Each item goes at the first free moment after the previous item's end where all of its `minutes` fit without crossing an event; one that fits nowhere is `overflow`.
+  - `plan` is `{ date, from, to, blocks, overflow, workMinutes, freeMinutes, calendarAt }`: `blocks` are the events and the placed items by start, each `{ kind, start, end, title, id? }`, `kind` `event` or `item`.
+  - `workMinutes` is the sum of `minutes` of all today's open items; `freeMinutes` the free time left out of events.
+
+  ***acceptance tests***
+  - At 09.00 with `workHours` `[9, 18]`, events 10.00–10.15 and 11.30–12.30, and today's items A (15 min), B (90 min) and C (480 min) in that order: A is 09.00–09.15, B 12.30–14.00, because 09.15–10.00 and 10.15–11.30 are too short for it, and C is `overflow`.
+
+> spec: §inbox.item-spawn
+- `POST /api/inbox/items/:id/spawn` with `{ host, dir, prompt?, name?, model?, harness? }` starts a session for an `open` item through `POST /api/hosts/:host/spawn` and answers `{ item, spawn }`.
+  - The fields are checked as that route checks them, and its errors are answered as they come.
+  - The first prompt is `Inbox item #<id> “<title>”`, then `: <why>` when there is one, then `. Evidence: <url, else title>; …` for each piece of evidence, then ` When you are done, run fleet done --note "<what you did>".`, then a space and the trimmed `prompt` when it is not empty.
+  - The item's `session` becomes `{ host, tmuxSession, id: null, at }` from the spawn's answer, with a :LedgerChange: `spawn` by `user`.
+  - An item that is not `open` answers 409 `item #<id> is <state>; only an open item gets a session`.
+
+  ***acceptance tests***
+  - Item #7 `Apply 2 and 4 from brain dreams`, why `follow-up of the brain-dream session`, no evidence url: spawning on `workstation` in `~/Code/brain` with prompt ` Start with 2. ` starts a session whose first prompt is `Inbox item #7 “Apply 2 and 4 from brain dreams”: follow-up of the brain-dream session. When you are done, run fleet done --note "<what you did>". Start with 2.`
+
+> spec: §inbox.item-session-state
+- After each pass, an item with a `session` follows that :Session: in the merged `GET /api/fleet` body.
+  - Its `id` is filled in from the row of the same host and tmux session once that row has a session id.
+  - The :Session: done (`done` set and status `idle`): the item is closed, `closedBy` `session`, note the done note, else `the session is done`.
+  - The :Session: `waiting`: the item gets `waiting: true` and, the first time in each wait, moves to the top of `today` with a :LedgerChange: by `session`, note `the session waits on you`.
+  - The :Session: gone for a whole pass while the item is open: `session` becomes `null`, note `the session ended without done`.
 
 > spec: §inbox.state
-- The :InboxStateFile: keeps the :CommsScan:'s items, time and error, the :InboxBrief:, `firstSeen` per id, dismissals, the usage log and the :SlackPoller:'s state, so a restart keeps them.
+- The :InboxStateFile: keeps the :SlackPoller:'s and the steward's state, so a restart keeps them.
   - It is written to a temporary file, then renamed into place; an unreadable file reads as empty.
-
-> spec: §inbox.scan-when
-- The :CommsScan: runs while `comms` is on, only within `workHours` on a `workDays` day (local time on the :InboxHost:).
-  - It is due when there was none yet or the last one started at least `scanMinutes` ago.
-  - A failed scan counts as a run: the next try waits for the next slot.
-  - `nextAt` in its source is the first time from now, at or after the last start plus `scanMinutes`, that falls within work hours, moved forward in 15-minute steps; `null` while one runs.
-
-  ***acceptance tests***
-  - `workDays` `[1, 2, 3, 4, 5]`, `workHours` `[8, 19]`: on Sunday at 10.00 no scan runs, and `nextAt` is Monday at 8.00.
-
-> spec: §inbox.scan-window
-- A :CommsScan: looks at activity since the last scan's start minus 2 hours; with no scan in the last 3 days, since 3 days ago.
-
-> spec: §inbox.scan-call
-- A :CommsScan: is one :InboxModelCall: with `model` and only read-only tools allowed.
-  - Allowed: `slack_search_public_and_private`, `slack_read_thread`, `slack_read_channel`, `slack_read_user_profile`, `search_threads` and `get_thread` of the claude.ai Slack and Gmail connectors.
-  - With the :SlackPoller: running, only the two Gmail tools are allowed and the prompt says to skip Slack.
-  - Denied outright: `Bash`, `Edit`, `Write`, `Read`, `WebFetch`, `WebSearch`, `Task`, `NotebookEdit`, and every connector tool that sends, drafts, reacts, labels, trashes or edits.
-
-> spec: §inbox.scan-prompt
-- The :CommsScan:'s prompt is a fixed frame around the rules.
-  - The frame: read only, the current time and the window since when, the answer format, and what `quick` means.
-  - The rules: `scanRules`, else the built-in rules (what counts on Slack and Gmail, how an answered conversation is told apart).
-  - The open items of the last scan, each with id, url, from, title and time, are listed to be checked again and kept with the same id while open.
-  - Items the :User: marked done are listed with their time, to be left out unless a newer message came.
-
-> spec: §inbox.scan-answer
-- The :CommsScan:'s answer is read from the first `[` to the last `]` as a JSON array; without one, the scan fails with `the scan answered no JSON array: <first 160 characters>`.
-  - An entry needs `source` `slack` or `email`, a title and an id; others are dropped, and so is a repeated id.
-  - The id gets the prefix `<source>:` when it lacks it.
-  - A url is kept only when it starts with `https://`; a mail item without one links to `https://mail.google.com/mail/u/0/#all/<thread id>`.
-  - Effort other than `quick`, `medium` or `deep` reads as `medium`; `quick` items are section `quick`, others `waiting`.
-  - Title is cut to 120 characters, ask to 240, from to 60; an unreadable time reads as the scan's start.
-  - A failed scan keeps the last items and reports its error, cut to 300 characters.
-
-> spec: §inbox.brief-when
-- The :InboxBrief: is written when the list is not empty, no brief is being written, and the set of ids per section differs from the last brief's.
-  - On the same local day as the last brief, it waits until `briefMinutes` have passed since it.
-  - On the same day outside work hours it is not written; on a new day neither wait applies.
-  - After a Scan now, both waits are skipped.
-
-> spec: §inbox.brief-call
-- The :InboxBrief: is one :InboxModelCall: with `briefModel`, no connectors and no tools (`--strict-mcp-config`), and a 2-minute limit.
-  - The prompt lists the items numbered from 1, grouped `Quick wins`, `Waiting on you`, `Your work`, and asks for 3–8 bullets in `language`, most urgent first, each thing linked as `[name](#<n>)`.
-  - Only the answer's bullet lines (`-`, `*` or `1.`) are kept; code fences are dropped.
-  - Each `](#<n>)` link becomes that item's `url`, else its `href`; a number with no item leaves only the link text.
-  - An answer with no bullets keeps the last brief.
-
-  ***acceptance tests***
-  - The answer `- Merge [the login fix](#2)` over a list whose item 2 is `https://github.com/acme/app/pull/7` becomes `- Merge [the login fix](https://github.com/acme/app/pull/7)`.
-
-> spec: §inbox.model-call
-- An :InboxModelCall: runs `claude -p --model <model> --no-session-persistence --output-format json --permission-mode default`, the prompt on stdin, in the temporary directory.
-  - It adds `--allowed-tools <tools>` when it has tools, `--strict-mcp-config` when it has no connectors, and always `--disallowed-tools` with the denied list.
-  - A :CommsScan: or Slack sort may take 6 minutes, after which it fails with `` `claude` did not finish within 360s ``.
-  - An answer with `is_error` fails with `` `claude -p` failed: <reason> ``, plus the login hint when the reason is a login error.
-
-> spec: §inbox.usage
-- Every :InboxModelCall: is logged in the :InboxStateFile: by local day and kind (`scan`, `slack`, `brief`): runs, input, output, cache read and cache write tokens, and `total_cost_usd`.
-  - Days older than 31 days before the newest call are dropped; the last 30 calls are kept as `{ kind, at, model, ok, costUsd, turns, durationMs, input, output, cacheRead, cacheWrite }`.
-  - The :InboxResponse: sums them over today, the last 7 and the last 30 days, per kind and in `total`.
 
 > spec: §inbox.slack-when
 - With a :SlackUserToken: found at start, the :SlackPoller: polls at any time of day, every `slackMinutes`.
   - A poll starts on the pass when at least `slackMinutes` minus 1 minute have passed since the last one.
-  - Scan now always starts a poll.
-  - A failed poll keeps the last list and reports its error; reading errors report `<n> conversation(s) could not be read`.
+  - Refresh always starts a poll.
+  - A failed poll keeps the last state and reports its error; reading errors report `<n> conversation(s) could not be read`.
 
 > spec: §inbox.slack-find
 - A Slack poll finds conversations with three searches since the last poll minus 10 minutes, or the last 7 days the first time.
@@ -215,33 +304,22 @@ requires:
   - Every conversation a search touched, every watched thread and every open conversation is read again.
 
 > spec: §inbox.slack-conversation
-- A Slack conversation's key is `slack:<channel>:<root ts>` for a thread or a channel message, and `slack:<channel>` for a direct or group DM's top level.
+- A Slack conversation's key, its signal ref, is `slack:<channel>:<root ts>` for a thread or a channel message, and `slack:<channel>` for a direct or group DM's top level.
   - A thread is read with `conversations.replies` (up to 5 pages of 200); a DM's top level with the last 30 messages of `conversations.history`.
   - Only messages from people count: no bot messages, joins or topic changes; a broadcast reply, a file share and a `/me` message count.
+  - Its signal has source `slack`, kind `message`, title `<from> in <channel label>`, the permalink of the newest message from someone else as `url`, and that message's time as `at`; the channel label is `#<name>`, `group DM` or `DM with <name>`.
 
 > spec: §inbox.slack-close
 - A conversation is closed without a model when its newest message from a person is the :User:'s, when the :User: reacted to that message, or when it has none.
   - A conversation with no message from anyone else for 14 days drops off.
+  - An open conversation with a message from someone else that is new since the last digest goes to the steward (§stew.events), which decides whether it waits on the :User:.
 
   ***acceptance tests***
-  - Ana writes `možeš?` in a DM and the poll lists it after the model's verdict; the :User: answers there, and the next poll closes it with no model call.
-
-> spec: §inbox.slack-sort
-- An open conversation goes to the Slack sort only when its newest message from someone else is new since its last verdict.
-  - The sort is one :InboxModelCall: with `slackModel` and no tools for up to 15 conversations.
-  - Each conversation is a digest of its root and its last 8 messages from people, the :User:'s own as `me`, names resolved, each cut to 500 characters.
-  - `slackRules` is added as the :User:'s own rules, which win.
-  - Each verdict is `needsMe`, title, ask and effort; an answer with no JSON array fails the poll with `the Slack sort answered no JSON array: <first 160 characters>`.
-
-> spec: §inbox.slack-items
-- Each open conversation whose last verdict says `needsMe` is an :InboxItem: with source `slack`, kind `message`, its key as id.
-  - Section `quick` for effort `quick`, else `waiting`.
-  - Title: the verdict's, else `<from> in <channel label>`; the channel label is `#<name>`, `group DM` or `DM with <name>`.
-  - `url`: the permalink of the newest message from someone else; `at`: that message's time; `meta.channel`: the channel label.
+  - Ana writes `možeš?` in a DM; the poll hands it to the steward, which creates an item with that conversation's evidence. The :User: answers there, and the next poll closes the item by rule, note `you answered in the conversation`, with no model call.
 
 > spec: §inbox.not-here
 - A :WebServer: that does not run the Inbox answers each inbox route itself only when it cannot proxy it.
-  - Without an :InboxHost:: `GET` gives `{ enabled: false, host: null, updatedAt: null, brief: null, sources: {}, items: [] }`; the others 409 `no server runs the inbox (inbox.host)`.
+  - Without an :InboxHost:: `GET` gives `{ enabled: false, host: null, updatedAt: null, sources: {}, items: [], closed: [], plan: null, calendar: null }`; the others 409 `no server runs the inbox (inbox.host)`.
   - On the :InboxHost: without a token: the error `the inbox needs <token line>`, the token line of the `inbox` :FeatureMissing: in §feat.missing.
   - On the :InboxHost: turned off by `FLEET_WEB_INBOX`: the error `the inbox is off on this server (FLEET_WEB_INBOX)`.
   - An :InboxHost: that is not a :Peer:: the error `inbox.host "<host>" is not a peer with a web URL`.
@@ -249,68 +327,82 @@ requires:
 
 > spec: §inbox.proxy
 - Every other :WebServer: proxies the inbox routes to the :InboxHost: with `local=1`, which the :InboxHost: never proxies further.
-  - Scan now waits up to 3 minutes for the answer.
+  - Refresh waits up to 3 minutes for the answer.
   - A proxied `GET` that fails answers the `enabled: false` body with the :InboxHost:'s error, else `HTTP <status> from <host>`.
 
   ***acceptance tests***
   - `inbox.host` is `workstation`; `GET /api/inbox` on `laptop` answers `workstation`'s :InboxResponse:, `host: "workstation"`. With `workstation` down, it answers `enabled: false` with the error.
 
 > spec: §inbox.routes
-- The inbox routes answer the :InboxResponse:.
-  - `GET /api/inbox`: the current list.
-  - `POST /api/inbox/refresh` (Scan now): starts a :CommsScan: also outside work hours when `comms` is on, re-reads pull requests and tasks with `--refresh` and sessions, and answers after that pass.
-  - `POST /api/inbox/dismiss`: §inbox.dismiss.
-  - `PUT /api/inbox/settings`: §inbox.settings-route.
+- The inbox routes and what they answer.
+  - `GET /api/inbox`: the :InboxResponse:.
+  - `POST /api/inbox/refresh`: re-reads pull requests and tasks with `--refresh`, sessions and Slack, makes the steward's digest due now, and answers the :InboxResponse: after that pass.
+  - `POST /api/inbox/items`, `PATCH /api/inbox/items/:id`, `POST …/move`, `…/merge`, `…/spawn`, `POST /api/inbox/dismiss`, `POST /api/inbox/undo`: the item routes above.
+  - `GET /api/inbox/changes`, `PUT /api/inbox/calendar`, `PUT /api/inbox/settings`: above and §inbox.settings-route.
+  - `POST /api/inbox/say` and `POST /api/inbox/steward/restart`: the steward module.
   - A route called with another method answers 405.
-  - `/api/health`'s `inbox` is `{ enabled: true, items, scanning, lastScan, brief }` where it runs, else `{ enabled: false, host }`.
+  - `/api/health`'s `inbox` is `{ enabled: true, items, steward }` where it runs (`steward` its state), else `{ enabled: false, host }`.
 
 > spec: §inbox.settings-route
 - `PUT /api/inbox/settings` takes any of the :InboxSettings: keys but `host`, writes each with `fleet config set inbox.<key>`, and applies them at once.
-  - `scanMinutes`: whole minutes 15–1440; `briefMinutes`: 5–1440; `slackMinutes`: 1–120.
+  - `scanMinutes`: whole minutes 15–1440; `slackMinutes`: 1–120; `digestMinutes`: 1–120; `digestMinutesOff`: 5–1440.
   - `workHours`: two whole hours 0–24, from before to; `workDays`: at least one weekday 0–6, stored without repeats in ascending order.
-  - `model`, `briefModel`, `slackModel`: a model id; `comms`: a boolean; `language`: 1–40 characters, trimmed.
+  - `stewardModel`: a model id; `comms`: a boolean; `language`: 1–40 characters, trimmed.
   - `scanRules`, `slackRules`: text up to 8000 characters, trimmed; `null` or blank stores `null`, and so does `scanRules` equal to the built-in rules.
-  - A bad value answers 400 with the message for its key; a body with none of the keys answers 400 `nothing to change (<the twelve keys>)`.
-  - Turning `comms` off drops the `comms` source from the answer; turning it on brings it back.
+  - A bad value answers 400 with the message for its key; a body with none of the keys answers 400 `nothing to change (<the keys>)`.
   - No `fleet config set`: 501 `config writes are not available on this server`; a failed one: 502 `could not save the inbox settings: <message>`.
 
   ***acceptance tests***
-  - `PUT /api/inbox/settings` `{ "scanMinutes": 30, "workDays": [5, 1, 1] }` writes `inbox.scanMinutes` `30` and `inbox.workDays` `[1, 5]`; `{ "briefMinutes": 1 }` answers 400 `briefMinutes must be a whole number of minutes, 5–1440`.
+  - `PUT /api/inbox/settings` `{ "digestMinutes": 15, "workDays": [5, 1, 1] }` writes `inbox.digestMinutes` `15` and `inbox.workDays` `[1, 5]`; `{ "digestMinutesOff": 1 }` answers 400 `digestMinutesOff must be a whole number of minutes, 5–1440`.
 
 > spec: §inbox.screen
-- The Inbox screen `#/inbox` shows the :InboxResponse: of the server the :WebUi: loaded from, polled every 30 seconds, every 10 seconds while a :CommsScan: runs.
-  - On top, a status line per source and `on <host>`, then the brief card with its age, then the items.
-  - A source line reads `scanning…` while it runs (never for Slack), its error when it failed, else `<age> ago` or `not read yet`, plus ` · next <time>` for a later scan.
-  - The `comms` source is labelled `Email` when the :SlackPoller: runs, else `Slack & email`.
-  - A `Scan now` button calls `POST /api/inbox/refresh`; it is disabled while a scan runs or the Inbox is not set up.
-  - An empty list shows `Nothing waits on you.`.
+- The Inbox screen `#/inbox` shows the :InboxResponse: of the server the :WebUi: loaded from, polled every 15 seconds.
+  - On top: the title `Today` with the local date, a status line per source with `on <host>` and the steward's state, and a Refresh button that calls `POST /api/inbox/refresh`.
+  - Below it the steward bar of §stew.screen-bar.
+  - Then two columns, the list (§inbox.screen-list) and the day plan (§inbox.screen-plan); below them two more, the proposals (§inbox.screen-proposals) and the closed items (§inbox.screen-closed).
+  - Under 760px wide the four stack in that order.
 
 > spec: §inbox.screen-not-set-up
 - When the answer is `enabled: false`, the Inbox screen shows `The inbox is not set up`, the answer's error (else `No server runs the inbox.`) and `Pick the always-on host that builds it: fleet config set inbox.host <host>`.
 
-> spec: §inbox.screen-groups
-- The Inbox screen groups items by `Section`, `Source` or `Project`, as a list or as a board with one column per group; both choices are kept in the browser.
-  - Section: `Quick wins`, `Waiting on you`, `Your work`, in that order.
-  - Source: `GitHub`, `Productive`, `Slack`, `Email`, `Sessions`, in that order.
-  - Project: the repo name, the Productive project, the Slack channel (every DM in `Slack DMs`), else `Sessions`, `Email` or `Other`; the biggest group first, ties by name.
-  - Empty groups are not shown; items keep the server's order within a group.
+> spec: §inbox.screen-list
+- The list shows the open items of one horizon, picked by the tabs `Today`, `Tomorrow`, `This week` and `Later`, each with its count; `Today` is picked at first.
+  - A row shows the title, the why, a chip per evidence source, the effort with its minutes (`quick · 10m`), `due <date>` when due, `doesn't fit today` for an `overflow` item, and `session waits` or `session running` for an item with a session.
+  - A row opens the url of its first evidence with one, in a new tab, or its session's chat.
+  - Dragging a row onto another calls §inbox.move-route with that row as `before`; the list shows the new order at once.
+  - Each row has `Done` (§inbox.dismiss), `Tomorrow` (or `Today` outside the `Today` tab) through §inbox.move-route, and `Session` when it has no session.
+  - Its minutes open a field that saves through §inbox.update-route.
+  - An empty horizon shows `Nothing here.`.
 
-> spec: §inbox.screen-rows
-- Each row opens its `href` in the app, else its `url` in a new tab, and has a Done button that removes it at once and calls §inbox.dismiss.
-  - A row carries a dot when its `firstSeen` is after the :User:'s previous visit to the screen and less than an hour ago.
-  - A task row shows `overdue <n>d`, `overdue`, `due today`, `due tomorrow` or `due in <n>d`.
+> spec: §inbox.screen-session
+- `Session` on a row opens the New session form of the :WebUi:, its prompt empty, and starts the session through §inbox.item-spawn.
+  - Host and directory start at the last ones picked from this form, else at the form's own defaults.
 
-  ***acceptance tests***
-  - The :User: last opened the Inbox at 9.00; at 9.40 a review request first seen at 9.30 shows the dot. Pressing Done removes the row before the server answers.
+> spec: §inbox.screen-plan
+- The day plan shows `<work> of work · <free> free besides meetings` and `<n> don't fit (<minutes>)` or `everything fits`, a bar of meeting time and planned time over the working hours, then the blocks of the :DayPlan:.
+  - Each block hangs its start time on the left; free time of 10 minutes or more between blocks shows as `free <minutes>`.
+  - Events are grey, items in the accent colour.
+  - Without a :DayCalendar: for today it reads `No calendar yet — the steward reads it at the next digest`.
+
+> spec: §inbox.screen-proposals
+- The proposals list the `proposed` items, newest first, each with its title, why, chips, effort, the proposed horizon and `<confidence>% sure`.
+  - `Accept` makes it `open`; `Not mine` drops it; both by `user`.
+  - `Merge with …` opens a picker of the open items and calls §inbox.merge-route.
+  - With none it shows `No new proposals.`.
+
+> spec: §inbox.screen-closed
+- The closed list shows the :InboxResponse:'s `closed`, each struck through with its chips, its `closeNote` and who closed it (`by rule`, `by the steward`, `by you`, `by its session`), and `Undo`.
+  - `Undo` calls §inbox.undo with the item's latest change; a 409 shows its message under the row.
+  - With none it shows `Nothing closed today.`.
 
 > spec: §inbox.entry
 - The Inbox is listed with a `Beta` badge in the module menu and as `Inbox… (beta)` in the command palette, and opens with the shortcut mod+shift+I, while its :FeaturesView: entry is `active`.
 
 > spec: §inbox.settings-screen
 - Settings → Inbox, below the `inbox` feature's switch and its `inbox.host` field (§feat.ui-page), edits the :InboxSettings: through §inbox.settings-route, each change saved at once; it shows `The inbox is not set up on this fleet.` when the Inbox does not run.
-  - `Slack`, only with the :SlackPoller:: check every 2, 5, 10 or 30 minutes; the model (`haiku`, `sonnet`, `opus`); `Your rules`.
-  - `Slack & email scan` (`Email scan` with the poller): the `comms` switch; every 15m, 30m, 1h, 2h or 4h; the hours between; the days, Monday first, at least one; the model; the rules.
+  - `Steward`: the model (`opus`, `sonnet`, `haiku`); a digest at most every 5, 10, 15 or 30 minutes in working time and every 30, 60, 120 or 240 minutes outside it; `Restart steward`.
+  - `Working time`: the hours between; the days, Monday first, at least one; the language.
+  - `Slack`, only with the :SlackPoller:: check every 2, 5, 10 or 30 minutes; `Your rules`.
+  - `Mail`: the `comms` switch; every 15m, 30m, 1h, 2h or 4h; the rules.
   - The rules box shows the built-in rules until the :User: saves their own; `Reset to default` stores `null`.
-  - `Brief`: the model; at most every 15, 30, 45, 60 or 120 minutes.
   - A current value not among the offered ones is offered too.
-  - `Usage`: scans, Slack sorts (when any this month), briefs, tokens, output tokens and cost for today, 7 and 30 days, then the last calls.

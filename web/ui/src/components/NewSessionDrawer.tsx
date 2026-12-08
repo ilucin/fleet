@@ -113,6 +113,8 @@ export interface SpawnPrefill {
   reviewRoot?: string
   /** New meeting: recording starts at once and the new session is linked to it (no first prompt: the meeting brief is its first). */
   meeting?: boolean
+  /** A session for this inbox item: started through POST /api/inbox/items/:id/spawn, which links it to the item (no Later, no Slack link). */
+  inboxItem?: number
 }
 
 export interface NewSessionDrawerProps {
@@ -420,15 +422,26 @@ function NewSessionForm({
     try {
       const sent = withContinueTask(prompt)
       const linkTo = slackOffered ? slackUrl.trim() : ''
-      const res = await api.spawn(host, {
-        dir: dir.path,
-        prompt: sent.trim() ? sent : undefined,
-        model: model || undefined,
-        harness: harness === 'claude' ? undefined : harness,
-        embed: prefill?.embed || undefined,
-        ...(linkTo ? { slack: { url: linkTo, minutes: slackMinutes, mode: slackMode } } : {}),
-        ...(keepPrimary ? { noFallback: true } : {}),
-      })
+      const res =
+        prefill?.inboxItem != null
+          ? (
+              await api.spawnInboxItem(prefill.inboxItem, {
+                host,
+                dir: dir.path,
+                prompt: sent.trim() ? sent : undefined,
+                model: model || undefined,
+                harness: harness === 'claude' ? undefined : harness,
+              })
+            ).spawn
+          : await api.spawn(host, {
+              dir: dir.path,
+              prompt: sent.trim() ? sent : undefined,
+              model: model || undefined,
+              harness: harness === 'claude' ? undefined : harness,
+              embed: prefill?.embed || undefined,
+              ...(linkTo ? { slack: { url: linkTo, minutes: slackMinutes, mode: slackMode } } : {}),
+              ...(keepPrimary ? { noFallback: true } : {}),
+            })
       if (res.slack) void refreshSlack()
       // The draft stays until the session registers: a spawn that never shows up must not lose the prompt.
       onDone()
@@ -475,7 +488,7 @@ function NewSessionForm({
   }
 
   // Shown until the bridge says it is off (`null` = not asked yet), so the row does not pop in.
-  const slackOffered = slackOn && slack?.enabled !== false && !laterAt && !prefill?.embed
+  const slackOffered = slackOn && slack?.enabled !== false && !laterAt && !prefill?.embed && prefill?.inboxItem == null
   const slackField = slackOffered ? (
     <Field label="Slack" hint={slackUrl.trim() ? 'starts connected: the prompt goes in with the connection' : 'optional'}>
       <Input
@@ -912,7 +925,7 @@ function NewSessionForm({
 
           {prefill?.meeting ? null : slackField}
 
-          {fixed || prefill?.embed || prefill?.meeting ? null : whenField}
+          {fixed || prefill?.embed || prefill?.meeting || prefill?.inboxItem != null ? null : whenField}
 
           {prefill?.meeting ? null : promptField}
 

@@ -30,6 +30,10 @@ import type {
   HarnessDefaults,
   HarnessesResponse,
   Health,
+  InboxChange,
+  InboxHorizon,
+  InboxItem,
+  InboxItemInput,
   InboxResponse,
   InboxSettings,
   Job,
@@ -145,7 +149,7 @@ export function isAbortError(err: unknown): boolean {
 
 export interface RequestOptions {
   signal?: AbortSignal
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
   /** A raw body (a File for uploads), sent as-is with its own type. */
   file?: Blob
@@ -690,13 +694,29 @@ export const api = {
   connectionsSettings: (o: Opts = {}) => request<ConnectionsSettings>('/api/connections/settings', o),
   setConnectionsSettings: (keep: string | number | null, o: Opts = {}) =>
     request<ConnectionsSettings>('/api/connections/settings', { ...o, method: 'PUT', body: { keep } }),
-  /** The live inbox: brief + everything waiting on you, from the inbox host (proxied). */
+  /** The inbox ledger: open and proposed items, today's closed ones, the day plan and the steward, from the inbox host (proxied). */
   inbox: (o: Opts = {}) => request<InboxResponse>('/api/inbox', o),
-  /** Scan now: the Slack & email scan starts in the background, every other source is re-read. */
+  /** Re-read every source and send the steward its digest now. */
   refreshInbox: (o: Opts = {}) => request<InboxResponse>('/api/inbox/refresh', { ...o, method: 'POST', body: {} }),
-  /** Done: off the list until its source drops it (messages and sessions: or until newer activity). */
-  dismissInbox: (id: string, o: Opts = {}) => request<InboxResponse>('/api/inbox/dismiss', { ...o, method: 'POST', body: { id } }),
-  /** Change the scan schedule (saved in the inbox host's config). */
+  /** Done (a proposed item is dropped instead). */
+  dismissInbox: (id: number, o: Opts = {}) => request<InboxResponse>('/api/inbox/dismiss', { ...o, method: 'POST', body: { id } }),
+  createInboxItem: (body: InboxItemInput, o: Opts = {}) => request<{ item: InboxItem }>('/api/inbox/items', { ...o, method: 'POST', body }),
+  updateInboxItem: (id: number, body: InboxItemInput, o: Opts = {}) => request<{ item: InboxItem }>(`/api/inbox/items/${id}`, { ...o, method: 'PATCH', body }),
+  /** Into `horizon`, just before item `before` (null: last). */
+  moveInboxItem: (id: number, horizon: InboxHorizon, before: number | null, o: Opts = {}) =>
+    request<{ item: InboxItem }>(`/api/inbox/items/${id}/move`, { ...o, method: 'POST', body: { horizon, before } }),
+  /** Its evidence goes to item `into`; it becomes `merged`. */
+  mergeInboxItem: (id: number, into: number, o: Opts = {}) => request<{ item: InboxItem }>(`/api/inbox/items/${id}/merge`, { ...o, method: 'POST', body: { into } }),
+  /** A session for an open item (its first prompt names the item and its evidence). */
+  spawnInboxItem: (id: number, body: SpawnRequest & { host: string }, o: Opts = {}) =>
+    request<{ item: InboxItem; spawn: SpawnResponse }>(`/api/inbox/items/${id}/spawn`, { ...o, method: 'POST', body }),
+  /** Give the item back the `before` of that change (only the item's latest change). */
+  undoInbox: (change: number, o: Opts = {}) => request<{ item: InboxItem }>('/api/inbox/undo', { ...o, method: 'POST', body: { change } }),
+  inboxChanges: (item: number, limit = 1, o: Opts = {}) => request<{ changes: InboxChange[] }>(`/api/inbox/changes?item=${item}&limit=${limit}`, o),
+  /** Tell the steward (typed into it at once, or as soon as its run ends). */
+  sayInbox: (text: string, o: Opts = {}) => request<{ queued: true }>('/api/inbox/say', { ...o, method: 'POST', body: { text } }),
+  restartSteward: (o: Opts = {}) => request<InboxResponse>('/api/inbox/steward/restart', { ...o, method: 'POST', body: {} }),
+  /** Change the inbox settings (saved in the inbox host's config). */
   setInboxSettings: (patch: Partial<InboxSettings>, o: Opts = {}) => request<InboxResponse>('/api/inbox/settings', { ...o, method: 'PUT', body: patch }),
 }
 

@@ -43,7 +43,8 @@ import { createBriefExtractor } from './lib/brief-extract.mjs';
 import { createBeads } from './lib/beads.mjs';
 import { createBriefStore, createBriefs, createClaudeAsk, gitInfo } from './lib/briefs.mjs';
 import { createStacks } from './lib/stacks.mjs';
-import { createAgentAsk, createInbox, hasInboxToken, INBOX_TOKEN_HINT, inboxTokens } from './lib/inbox.mjs';
+import { createInbox, hasInboxToken, INBOX_TOKEN_HINT, inboxTokens } from './lib/inbox.mjs';
+import { createSteward } from './lib/inbox-steward.mjs';
 import { SLACK_USER_TOKEN_NAME } from './lib/inbox-slack.mjs';
 import { createPromptQueue } from './lib/queue.mjs';
 import { TOKEN_NAMES, createSlackApi, createSlackBridge, createSlackDownload, createSocketClient } from './lib/slack.mjs';
@@ -199,9 +200,9 @@ const stacks = createStacks({
   syncIntervalMs: config.stacks.syncMinutes * 60 * 1000,
   log,
 });
-// Inbox: the live to-do list, run by the `inbox.host` server only (the others proxy to it).
+// Inbox: the persistent to-do ledger, run by the `inbox.host` server only (the others proxy to it).
 // Its Slack poller reads Slack as the user (FLEET_INBOX_SLACK_TOKEN, env or Keychain) — only when
-// the token is there at start; without it the connector scan reads Slack too.
+// the token is there at start; without it the steward reads no Slack but what it is told.
 // It runs only with a token for at least one source (Slack, Productive, GitHub): without one,
 // its page in Settings says what it needs.
 const inboxSlackToken = config.inbox.enabled ? await createKeySource({ name: SLACK_USER_TOKEN_NAME, run })() : null;
@@ -217,19 +218,6 @@ const inboxTokenSources = config.inbox.enabled
   : null;
 if (inboxTokenSources && !githubOn) inboxTokenSources.github = false;
 if (config.inbox.enabled && !hasInboxToken(inboxTokenSources)) log(`[fleet-web] inbox off: no token (needs ${INBOX_TOKEN_HINT})`);
-const inbox = config.inbox.enabled && hasInboxToken(inboxTokenSources)
-  ? createInbox({
-      settings: config.inbox,
-      cli,
-      getFleet: async () => fleetAccess.peekFleet() ?? (await fleetAccess.buildFleet()),
-      // The brief: no connectors, no tools — through the JSON runner so its tokens are counted.
-      ask: ((agent) => ({ prompt, model }) => agent({ prompt, model, mcp: false }))(createAgentAsk({ bin: claudeBin, run, timeoutMs: 2 * 60 * 1000 })),
-      agent: createAgentAsk({ bin: claudeBin, run }),
-      slackApi: inboxSlackApi,
-      file: path.join(fleetStateDir(process.env), 'inbox.json'),
-      log,
-    })
-  : null;
 // A linked session (Slack, Veranda) may run on any host: a peer is asked, and typed into, through
 // its web server.
 async function linkedSessions(host) {
@@ -586,7 +574,7 @@ const relief = createRelief({
     fleet.invalidate?.();
   },
   residents: async () => new Set((await cli.jobs()).filter((j) => j?.on?.slack).map((j) => j.name)),
-  isOperator: (s) => operator?.isOperator(s) ?? false,
+  isOperator: (s) => (operator?.isOperator(s) ?? false) || (inbox?.isSteward(s) ?? false),
   // Once the host recovers, what it deactivated comes back, one at a time.
   file: path.join(fleetStateDir(process.env), 'relief.json'),
   restoreSession: async (id) => {
@@ -632,6 +620,35 @@ async function connectedHere() {
 }
 // One transcript reader: the chat and the review threads (their replies) share its cache.
 const transcripts = createTranscriptReader();
+// The inbox (after the queue, the spawner and the transcripts its steward needs): the ledger in
+// `<fleet state>/inbox.db`, and the steward — one resident Claude session in its own workspace
+// that keeps the ledger from digests typed through its prompt queue.
+const inbox = config.inbox.enabled && hasInboxToken(inboxTokenSources)
+  ? createInbox({
+      settings: config.inbox,
+      cli,
+      getFleet: async () => fleetAccess.peekFleet() ?? (await fleetAccess.buildFleet()),
+      slackApi: inboxSlackApi,
+      file: path.join(fleetStateDir(process.env), 'inbox.json'),
+      ledgerFile: path.join(fleetStateDir(process.env), 'inbox.db'),
+      makeSteward: ({ state, save }) =>
+        createSteward({
+          dir: path.join(fleetStateDir(process.env), 'inbox-steward'),
+          config,
+          settings: config.inbox,
+          state,
+          save,
+          fleet,
+          spawner,
+          queue,
+          backend,
+          transcripts,
+          killTmux: (name) => run(config.tmux ?? 'tmux', ['kill-session', '-t', `=${name}`], { timeout: 5000 }),
+          log,
+        }),
+      log,
+    })
+  : null;
 // Files each session worked on: file links resolve against them, the diff reviewer finds the checkouts it edits.
 const touched = createTouchedIndex();
 
@@ -851,7 +868,7 @@ servers[0].listen(config.port, addresses[0], () => {
   if (inbox) {
     inbox.start();
     const ib = config.inbox;
-    log(`[fleet-web] inbox on (${inboxSlackApi ? `Slack poller every ${ib.slackMinutes}m, ${ib.slackModel}; ` : ''}${ib.comms ? `${inboxSlackApi ? 'mail' : 'Slack + mail'} every ${ib.scanMinutes}m in work hours, ${ib.model}` : 'no connector scan'}; brief ${ib.briefModel}, ≥ ${ib.briefMinutes}m apart)`);
+    log(`[fleet-web] inbox on (${inboxSlackApi ? `Slack poller every ${ib.slackMinutes}m; ` : 'no Slack token; '}steward ${ib.stewardModel}, digests ≥ ${ib.digestMinutes}m apart in working time, ≥ ${ib.digestMinutesOff}m outside${ib.comms ? `; mail every ${ib.scanMinutes}m` : ''})`);
   } else if (config.inbox.host && config.inbox.host !== config.self) {
     log(`[fleet-web] inbox: served by ${config.inbox.host}`);
   }

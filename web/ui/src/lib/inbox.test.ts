@@ -1,109 +1,145 @@
 import { expect, test } from 'vitest'
 
-import type { InboxItem } from '@/api/types'
-import { briefMarkdown, dueChip, inboxGroups, inboxSections, isNewItem, itemProject, itemTarget, sourceLines } from './inbox'
+import type { InboxItem, InboxPlan } from '@/api/types'
+import {
+  closedByLabel,
+  effortLabel,
+  horizonCounts,
+  itemTarget,
+  itemsIn,
+  minutesLabel,
+  planBar,
+  planRows,
+  planSummary,
+  proposals,
+  reorder,
+  sessionChip,
+  sourceChips,
+  sourceLines,
+  stewardLine,
+} from './inbox'
 
 const item = (over: Partial<InboxItem>): InboxItem => ({
-  id: 'pr:x',
-  source: 'github',
-  kind: 'review',
-  section: 'quick',
+  id: 1,
+  state: 'open',
   title: 'Fix it',
-  ask: null,
-  url: null,
-  href: null,
-  from: null,
-  at: 1,
-  firstSeen: 1,
-  effort: null,
-  meta: {},
+  why: null,
+  horizon: 'today',
+  rank: 0,
+  effort: 'medium',
+  minutes: 30,
+  due: null,
+  confidence: null,
+  evidence: [],
+  session: null,
+  waiting: false,
+  createdAt: 1,
+  updatedAt: 1,
+  closedAt: null,
+  closedBy: null,
+  closeNote: null,
+  mergedInto: null,
   ...over,
 })
 
-test('inboxSections keeps section order and drops empty ones', () => {
-  const s = inboxSections([item({ id: 'a', section: 'mine' }), item({ id: 'b', section: 'quick' }), item({ id: 'c', section: 'mine' })])
-  expect(s.map((x) => [x.id, x.items.map((i) => i.id)])).toEqual([
-    ['quick', ['b']],
-    ['mine', ['a', 'c']],
+const ev = (over: Partial<InboxItem['evidence'][number]>): InboxItem['evidence'][number] => ({
+  ref: 'x',
+  source: 'github',
+  title: null,
+  url: null,
+  href: null,
+  from: null,
+  at: null,
+  live: null,
+  ...over,
+})
+
+test('§inbox.screen-list: a horizon lists its open items by rank, with counts per tab', () => {
+  const items = [
+    item({ id: 1, rank: 2 }),
+    item({ id: 2, rank: 0 }),
+    item({ id: 3, horizon: 'week', rank: 0 }),
+    item({ id: 4, state: 'proposed', rank: 1 }),
+  ]
+  expect(itemsIn(items, 'today').map((i) => i.id)).toEqual([2, 1])
+  expect(horizonCounts(items)).toEqual({ today: 2, tomorrow: 0, week: 1, later: 0 })
+})
+
+test('§inbox.screen-list: dropping a row before another reorders the horizon at once', () => {
+  const items = [item({ id: 1, rank: 0 }), item({ id: 2, rank: 1 }), item({ id: 3, rank: 2 })]
+  expect(itemsIn(reorder(items, 3, 'today', 1), 'today').map((i) => i.id)).toEqual([3, 1, 2])
+  expect(itemsIn(reorder(items, 1, 'today', null), 'today').map((i) => i.id)).toEqual([2, 3, 1])
+  const moved = reorder(items, 2, 'tomorrow', null)
+  expect(itemsIn(moved, 'today').map((i) => i.id)).toEqual([1, 3])
+  expect(itemsIn(moved, 'tomorrow').map((i) => i.id)).toEqual([2])
+})
+
+test('§inbox.screen-list: row labels — effort with minutes, one chip per source, session state', () => {
+  expect(effortLabel({ effort: 'quick', minutes: 10 })).toBe('quick · 10m')
+  expect(minutesLabel(90)).toBe('1h 30m')
+  expect(minutesLabel(120)).toBe('2h')
+  expect(sourceChips(item({ evidence: [ev({ source: 'slack' }), ev({ source: 'github' }), ev({ source: 'slack' })] })).map((c) => c.label)).toEqual(['Slack', 'GitHub'])
+  expect(sessionChip(item({}))).toBeNull()
+  const session = { host: 'workstation', tmuxSession: 'fw-1', id: 'abc', at: 1 }
+  expect(sessionChip(item({ session }))).toBe('session running')
+  expect(sessionChip(item({ session, waiting: true }))).toBe('session waits')
+})
+
+test('§inbox.screen-list: a row opens its first evidence url, else its session chat', () => {
+  expect(itemTarget(item({ evidence: [ev({ title: 'x' }), ev({ url: 'https://github.com/a/b/pull/1' })] }))).toEqual({ href: 'https://github.com/a/b/pull/1', external: true })
+  expect(itemTarget(item({ session: { host: 'workstation', tmuxSession: 't', id: 'abc', at: 1 } }))).toEqual({ href: '#/s/workstation/abc', external: false })
+  expect(itemTarget(item({}))).toBeNull()
+})
+
+test('§inbox.screen-proposals: proposed items, newest first', () => {
+  const items = [item({ id: 1, state: 'proposed', createdAt: 5 }), item({ id: 2, state: 'proposed', createdAt: 9 }), item({ id: 3 })]
+  expect(proposals(items).map((i) => i.id)).toEqual([2, 1])
+})
+
+test('§inbox.screen-closed: who closed it', () => {
+  expect(closedByLabel('rule')).toBe('by rule')
+  expect(closedByLabel('steward')).toBe('by the steward')
+  expect(closedByLabel('user')).toBe('by you')
+  expect(closedByLabel('session')).toBe('by its session')
+})
+
+const H = 3600_000
+const T = new Date(2026, 11, 8, 0, 0).getTime()
+const plan: InboxPlan = {
+  date: '2026-12-08',
+  from: T + 9 * H,
+  to: T + 18 * H,
+  blocks: [
+    { kind: 'item', start: T + 9 * H, end: T + 9.25 * H, title: 'A', id: 1 },
+    { kind: 'event', start: T + 10 * H, end: T + 10.25 * H, title: 'Standup' },
+    { kind: 'event', start: T + 11.5 * H, end: T + 12.5 * H, title: 'Lunch' },
+    { kind: 'item', start: T + 12.5 * H, end: T + 14 * H, title: 'B', id: 2 },
+  ],
+  overflow: [3],
+  workMinutes: 585,
+  freeMinutes: 465,
+  calendarAt: 1,
+}
+
+test('§inbox.screen-plan: the summary, what does not fit, and free gaps of 10 minutes or more', () => {
+  const s = planSummary(plan, [item({ id: 3, minutes: 480 })])
+  expect(s.work).toBe('9h 45m of work · 7h 45m free besides meetings')
+  expect(s.fit).toBe("1 don't fit (8h)")
+  expect(planSummary({ ...plan, overflow: [] }, []).fit).toBe('everything fits')
+  const rows = planRows(plan)
+  expect(rows.map((r) => (r.kind === 'free' ? `free ${r.minutes}` : r.title))).toEqual(['A', 'free 45', 'Standup', 'free 75', 'Lunch', 'B'])
+  const bar = planBar(plan)
+  expect(bar.meetings).toBeCloseTo(75 / 540)
+  expect(bar.planned).toBeCloseTo(105 / 540)
+})
+
+test('§inbox.screen: a status line per source and the steward state', () => {
+  const lines = sourceLines({ github: { at: 1000, ok: true, error: null, count: 1 }, slack: { at: null, ok: false, error: 'token revoked', count: 0 } }, 61_000)
+  expect(lines.map((l) => [l.label, l.text, l.warn])).toEqual([
+    ['GitHub', '1m ago', false],
+    ['Slack', 'token revoked', true],
   ])
-})
-
-test('isNewItem: after the last visit and under an hour old', () => {
-  const now = 10 * 60 * 60 * 1000
-  expect(isNewItem({ firstSeen: now - 1000 }, now - 5000, now)).toBe(true)
-  expect(isNewItem({ firstSeen: now - 1000 }, now, now)).toBe(false)
-  expect(isNewItem({ firstSeen: now - 2 * 60 * 60 * 1000 }, 0, now)).toBe(false)
-})
-
-test('itemTarget prefers the in-app route', () => {
-  expect(itemTarget({ href: '#/s/h/1', url: 'https://x' })).toEqual({ href: '#/s/h/1', external: false })
-  expect(itemTarget({ href: null, url: 'https://x' })).toEqual({ href: 'https://x', external: true })
-  expect(itemTarget({ href: null, url: null })).toBeNull()
-})
-
-test('sourceLines: running, error, ok', () => {
-  const now = 1_000_000
-  const lines = sourceLines(
-    {
-      github: { at: now - 120_000, ok: true, error: null, count: 3 },
-      productive: { at: null, ok: false, error: 'no token', count: 0 },
-      comms: { at: null, ok: true, error: null, count: 0, running: true },
-    },
-    now,
-  )
-  expect(lines).toEqual([
-    { key: 'github', label: 'GitHub', text: '2m ago', warn: false },
-    { key: 'productive', label: 'Productive', text: 'no token', warn: true },
-    { key: 'comms', label: 'Slack & email', text: 'scanning…', warn: false },
-  ])
-})
-
-test('dueChip', () => {
-  const now = new Date(2026, 9, 20, 12).getTime()
-  expect(dueChip({ due: '2026-10-18' }, now)).toEqual({ label: 'overdue 2d', overdue: true })
-  expect(dueChip({ due: '2026-10-20' }, now)).toEqual({ label: 'due today', overdue: false })
-  expect(dueChip({ due: '2026-10-21' }, now)).toEqual({ label: 'due tomorrow', overdue: false })
-  expect(dueChip({}, now)).toBeNull()
-})
-
-test('briefMarkdown makes in-app links absolute and leaves the rest', () => {
-  expect(briefMarkdown('[a](#/s/laptop/x) [b](https://x.y/1)', 'http://h:7777')).toBe('[a](http://h:7777/#/s/laptop/x) [b](https://x.y/1)')
-})
-
-test('sourceLines: with the Slack poller the scan is "Email", and a Slack poll never shows as scanning', () => {
-  const lines = sourceLines({ slack: { at: 1000, ok: true, error: null, count: 1, running: true }, comms: { at: 1000, ok: true, error: null, count: 0 } }, 61_000)
-  expect(lines.map((l) => l.label)).toEqual(['Slack', 'Email'])
-  expect(lines[0].text).toBe('1m ago')
-})
-
-test('inboxGroups by source keeps the fixed source order', () => {
-  const g = inboxGroups([item({ id: 'a', source: 'slack' }), item({ id: 'b', source: 'github' }), item({ id: 'c', source: 'slack' })], 'source')
-  expect(g.map((x) => [x.title, x.items.map((i) => i.id)])).toEqual([
-    ['GitHub', ['b']],
-    ['Slack', ['a', 'c']],
-  ])
-})
-
-test('inboxGroups by project puts the biggest group first, ties by name', () => {
-  const g = inboxGroups(
-    [
-      item({ id: 'a', meta: { repo: 'acme/web' } }),
-      item({ id: 'b', source: 'productive', meta: { project: 'Billing' } }),
-      item({ id: 'c', meta: { repo: 'acme/web' } }),
-      item({ id: 'd', source: 'session' }),
-    ],
-    'project',
-  )
-  expect(g.map((x) => [x.title, x.items.length])).toEqual([
-    ['web', 2],
-    ['Billing', 1],
-    ['Sessions', 1],
-  ])
-})
-
-test('itemProject: Slack channels by name, every DM together', () => {
-  expect(itemProject(item({ source: 'slack', meta: { channel: '#general' } }))).toBe('#general')
-  expect(itemProject(item({ source: 'slack', meta: { channel: 'DM with Ana' } }))).toBe('Slack DMs')
-  expect(itemProject(item({ source: 'slack', meta: { channel: 'group DM' } }))).toBe('Slack DMs')
-  expect(itemProject(item({ source: 'email', meta: {} }))).toBe('Email')
+  const st = { state: 'failed', host: 'w', tmuxSession: null, sessionId: null, model: 'opus', lastDigestAt: null, pending: 0, reply: null, error: 'no claude' } as const
+  expect(stewardLine(st)).toEqual({ text: 'Steward failed — no claude', warn: true })
+  expect(stewardLine({ ...st, state: 'running', error: null, pending: 2 })).toEqual({ text: 'Steward running · 2 pending', warn: false })
 })

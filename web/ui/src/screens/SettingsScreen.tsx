@@ -35,7 +35,7 @@ import {
 import { Redirect, useLocation, useRoute } from 'wouter'
 
 import { api } from '@/api/client'
-import type { Feature, FeatureId, InboxSettings, InboxUsage, InboxUsageSpan, InboxUsageTotals } from '@/api/types'
+import type { Feature, FeatureId, InboxSettings } from '@/api/types'
 import { FeaturePage, FeatureStateDot } from '@/components/FeaturePage'
 import { LanesEditor } from '@/components/LanesEditor'
 import { BetaBadge } from '@/components/ModuleNav'
@@ -49,6 +49,7 @@ import { SlackSpawnEditor } from '@/components/SlackSpawnEditor'
 import { SpawnDirsEditor } from '@/components/SpawnDirsEditor'
 import { StackSettingsEditor } from '@/components/stack/StackSettingsEditor'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Kbd } from '@/components/ui/kbd'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
@@ -556,19 +557,20 @@ function ThemePicker() {
 
 const SCAN_EVERY = [15, 30, 60, 120, 240] as const
 const SCAN_EVERY_LABELS: Record<number, string> = { 15: '15m', 30: '30m', 60: '1h', 120: '2h', 240: '4h' }
-const BRIEF_EVERY = [15, 30, 45, 60, 120] as const
-const INBOX_MODELS = ['haiku', 'sonnet', 'opus'] as const
+const DIGEST_EVERY = [5, 10, 15, 30] as const
+const DIGEST_EVERY_OFF = [30, 60, 120, 240] as const
+const INBOX_MODELS = ['opus', 'sonnet', 'haiku'] as const
 const HOURS = Array.from({ length: 25 }, (_, h) => h)
 
-/** Settings → Inbox, under its switch: what the Slack & email scan does and when, its model, and what the inbox spends (saved in the inbox host's config, live at once). */
+/** Settings → Inbox, under its switch: the steward and its pace, working time, Slack and mail (saved in the inbox host's config, live at once). */
 function InboxSchedule() {
-  const { data, reload } = useInbox()
+  const { data, reload, take } = useInbox()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const cur = data?.enabled ? data.settings : undefined
   if (!cur) {
     return (
-      <Section title="Schedule">
+      <Section title="Steward">
         <p className="py-3 text-sm text-dimmer">{data ? 'The inbox is not set up on this fleet.' : 'Loading…'}</p>
       </Section>
     )
@@ -585,83 +587,68 @@ function InboxSchedule() {
       setSaving(false)
     }
   }
+  const restart = async () => {
+    setSaving(true)
+    setError(null)
+    try {
+      take(await api.restartSteward())
+    } catch (err) {
+      setError((err as Error)?.message || 'could not restart the steward')
+    } finally {
+      setSaving(false)
+    }
+  }
   const [from, to] = cur.workHours
   const select = 'h-8 rounded-lg border bg-card px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
   const withCurrent = <T extends number | string>(opts: readonly T[], v: T | undefined) =>
     v == null || opts.includes(v) ? [...opts] : [...opts, v]
   const comms = cur.comms !== false
   const poller = Boolean(data?.sources.slack)
+  const minutesPick = (value: number, opts: readonly number[], onPick: (m: number) => void, label: string, disabled = false) => (
+    <ToggleGroup
+      type="single"
+      value={String(value)}
+      onValueChange={(v) => v && onPick(Number(v))}
+      disabled={saving || disabled}
+      spacing={0}
+      aria-label={label}
+      className="w-full rounded-lg bg-muted p-1"
+    >
+      {withCurrent(opts, value)
+        .sort((x, y) => x - y)
+        .map((m) => (
+          <ToggleGroupItem key={m} value={String(m)} className={segItem}>
+            {SCAN_EVERY_LABELS[m] ?? `${m}m`}
+          </ToggleGroupItem>
+        ))}
+    </ToggleGroup>
+  )
+  const model = cur.stewardModel ?? 'opus'
+  const steward = data?.steward
   return (
     <>
-      {poller ? (
-        <Section title="Slack">
-          <p className="pt-2 text-xs text-dimmer">
-            Read as you with the Slack user token. A conversation leaves the list as soon as you answer it or react to it, with no model; only conversations with new messages from others go to the model.
-          </p>
-          <Stacked label="Check every" hint="Any time of day; free when nothing is new">
-            <ToggleGroup
-              type="single"
-              value={String(cur.slackMinutes ?? 2)}
-              onValueChange={(v) => v && void save({ slackMinutes: Number(v) })}
-              disabled={saving}
-              spacing={0}
-              aria-label="Slack interval"
-              className="w-full rounded-lg bg-muted p-1"
-            >
-              {withCurrent([2, 5, 10, 30] as readonly number[], cur.slackMinutes ?? 2)
-                .sort((a, b) => a - b)
-                .map((m) => (
-                  <ToggleGroupItem key={m} value={String(m)} className={segItem}>
-                    {SCAN_EVERY_LABELS[m] ?? `${m}m`}
-                  </ToggleGroupItem>
-                ))}
-            </ToggleGroup>
-          </Stacked>
-          <Stacked label="Model" hint="Sorts only the conversations with new messages, from a short digest (no tools)">
-            <ModelPick value={cur.slackModel ?? 'haiku'} options={withCurrent(INBOX_MODELS as readonly string[], cur.slackModel ?? 'haiku')} disabled={saving} onChange={(slackModel) => void save({ slackModel })} label="Slack model" />
-          </Stacked>
-          <RulesEditor
-            key={`slack:${cur.slackRules ?? ''}`}
-            label="Your rules"
-            hintOwn="Added to the model's instructions (they win over its defaults)"
-            hintDefault="Optional: e.g. which channels never need you, who always does"
-            value={cur.slackRules ?? null}
-            fallback=""
-            disabled={saving}
-            onSave={(slackRules) => save({ slackRules })}
-          />
-        </Section>
-      ) : null}
-      <Section title={poller ? 'Email scan' : 'Slack & email scan'}>
-        {cur.comms != null ? (
-          <div className="flex items-center justify-between gap-4 py-3">
-            <div>
-              <div className="text-sm">{poller ? 'Scan email' : 'Scan Slack & email'}</div>
-              <div className="text-xs text-dimmer">Through the claude.ai connectors; off: no connector scan</div>
-            </div>
-            <Switch checked={comms} disabled={saving} onCheckedChange={(v) => void save({ comms: v })} aria-label="Scan Slack and email" />
-          </div>
-        ) : null}
-        <Stacked label="Every" hint={`On ${data?.host}; one model call with tools per scan`}>
-          <ToggleGroup
-            type="single"
-            value={String(cur.scanMinutes)}
-            onValueChange={(v) => v && void save({ scanMinutes: Number(v) })}
-            disabled={saving || !comms}
-            spacing={0}
-            aria-label="Scan interval"
-            className="w-full rounded-lg bg-muted p-1"
-          >
-            {withCurrent(SCAN_EVERY as readonly number[], cur.scanMinutes)
-              .sort((a, b) => a - b)
-              .map((m) => (
-                <ToggleGroupItem key={m} value={String(m)} className={segItem}>
-                  {SCAN_EVERY_LABELS[m] ?? `${m}m`}
-                </ToggleGroupItem>
-              ))}
-          </ToggleGroup>
+      <Section title="Steward">
+        <p className="pt-2 text-xs text-dimmer">
+          One Claude session on {data?.host} keeps the list: Fleet types it digests of what changed, and you talk to it from the Inbox screen.
+          {steward ? ` Now: ${steward.state}${steward.error ? ` — ${steward.error}` : ''}.` : ''}
+        </p>
+        <Stacked label="Model" hint="Used from the steward's next start">
+          <ModelPick value={model} options={withCurrent(INBOX_MODELS as readonly string[], model)} disabled={saving} onChange={(stewardModel) => void save({ stewardModel })} label="Steward model" />
         </Stacked>
-        <Stacked label="Between" hint="Local time on the inbox host; outside it only Scan now scans">
+        <Stacked label="Digest at most every" hint="In working time">
+          {minutesPick(cur.digestMinutes ?? 10, DIGEST_EVERY, (digestMinutes) => void save({ digestMinutes }), 'Digest interval')}
+        </Stacked>
+        <Stacked label="Outside working time" hint="At most every">
+          {minutesPick(cur.digestMinutesOff ?? 60, DIGEST_EVERY_OFF, (digestMinutesOff) => void save({ digestMinutesOff }), 'Digest interval outside working time')}
+        </Stacked>
+        <div className="py-3">
+          <Button size="sm" variant="outline" disabled={saving} onClick={() => void restart()}>
+            Restart steward
+          </Button>
+        </div>
+      </Section>
+      <Section title="Working time">
+        <Stacked label="Between" hint="Local time on the inbox host">
           <div className="flex items-center gap-2 text-sm">
             <select aria-label="From" value={from} disabled={saving} className={select} onChange={(e) => void save({ workHours: [Number(e.target.value), to] })}>
               {HOURS.filter((h) => h < to).map((h) => (
@@ -687,7 +674,7 @@ function InboxSchedule() {
             onValueChange={(v) => v.length && void save({ workDays: v.map(Number) })}
             disabled={saving}
             spacing={0}
-            aria-label="Scan days"
+            aria-label="Working days"
             className="w-full rounded-lg bg-muted p-1"
           >
             {[1, 2, 3, 4, 5, 6, 0].map((d) => (
@@ -697,16 +684,42 @@ function InboxSchedule() {
             ))}
           </ToggleGroup>
         </Stacked>
-        {cur.model ? (
-          <Stacked label="Model" hint="It reads with tools, turn by turn: Sonnet costs several times Haiku here">
-            <ModelPick value={cur.model} options={withCurrent(INBOX_MODELS as readonly string[], cur.model)} disabled={saving} onChange={(model) => void save({ model })} label="Scan model" />
+        <LanguageField key={cur.language ?? ''} value={cur.language ?? 'English'} disabled={saving} onSave={(language) => save({ language })} />
+      </Section>
+      {poller ? (
+        <Section title="Slack">
+          <p className="pt-2 text-xs text-dimmer">
+            Read as you with the Slack user token. A conversation is closed as soon as you answer it or react to it, with no model; new messages from others go to the steward.
+          </p>
+          <Stacked label="Check every" hint="Any time of day">
+            {minutesPick(cur.slackMinutes ?? 2, [2, 5, 10, 30], (slackMinutes) => void save({ slackMinutes }), 'Slack interval')}
           </Stacked>
-        ) : null}
+          <RulesEditor
+            key={`slack:${cur.slackRules ?? ''}`}
+            label="Your rules"
+            hintOwn="Given to the steward as your own rules (they win)"
+            hintDefault="Optional: e.g. which channels never need you, who always does"
+            value={cur.slackRules ?? null}
+            fallback=""
+            disabled={saving}
+            onSave={(slackRules) => save({ slackRules })}
+          />
+        </Section>
+      ) : null}
+      <Section title="Mail">
+        <div className="flex items-center justify-between gap-4 py-3">
+          <div>
+            <div className="text-sm">Read mail</div>
+            <div className="text-xs text-dimmer">The steward reads it through the claude.ai Gmail connector, in working time</div>
+          </div>
+          <Switch checked={comms} disabled={saving} onCheckedChange={(v) => void save({ comms: v })} aria-label="Read mail" />
+        </div>
+        <Stacked label="Every">{minutesPick(cur.scanMinutes, SCAN_EVERY, (scanMinutes) => void save({ scanMinutes }), 'Mail interval', !comms)}</Stacked>
         {cur.defaultScanRules ? (
           <RulesEditor
             key={`scan:${cur.scanRules ?? ''}`}
             label="Rules"
-            hintOwn="Your own rules (the read-only rule, the time window and the answer format stay fixed)"
+            hintOwn="Your own rules for mail"
             hintDefault="The default rules; edit to change what counts and how answered threads are told apart"
             value={cur.scanRules ?? null}
             fallback={cur.defaultScanRules}
@@ -715,35 +728,24 @@ function InboxSchedule() {
           />
         ) : null}
       </Section>
-      {cur.briefModel ? (
-        <Section title="Brief">
-          <Stacked label="Model">
-            <ModelPick value={cur.briefModel} options={withCurrent(INBOX_MODELS as readonly string[], cur.briefModel)} disabled={saving} onChange={(briefModel) => void save({ briefModel })} label="Brief model" />
-          </Stacked>
-          <Stacked label="At most every" hint="Only when the list changed; outside work hours once a day">
-            <ToggleGroup
-              type="single"
-              value={String(cur.briefMinutes)}
-              onValueChange={(v) => v && void save({ briefMinutes: Number(v) })}
-              disabled={saving}
-              spacing={0}
-              aria-label="Brief interval"
-              className="w-full rounded-lg bg-muted p-1"
-            >
-              {withCurrent(BRIEF_EVERY as readonly number[], cur.briefMinutes)
-                .sort((a, b) => a - b)
-                .map((m) => (
-                  <ToggleGroupItem key={m} value={String(m)} className={segItem}>
-                    {SCAN_EVERY_LABELS[m] ?? `${m}m`}
-                  </ToggleGroupItem>
-                ))}
-            </ToggleGroup>
-          </Stacked>
-        </Section>
-      ) : null}
       {error ? <p className="py-2 text-xs text-status-error">{error}</p> : null}
-      {data?.usage ? <InboxUsagePanel usage={data.usage} /> : null}
     </>
+  )
+}
+
+/** The language of the steward's titles and notes: saved on Save. */
+function LanguageField({ value, disabled, onSave }: { value: string; disabled: boolean; onSave: (v: string) => Promise<void> }) {
+  const [draft, setDraft] = useState(value)
+  const dirty = draft.trim() !== value && draft.trim().length > 0 && draft.trim().length <= 40
+  return (
+    <Stacked label="Language" hint="Of the titles and notes the steward writes">
+      <div className="flex gap-2">
+        <Input id="inbox-language" value={draft} maxLength={40} onChange={(e) => setDraft(e.target.value)} disabled={disabled} aria-label="Language" className="h-8 max-w-60" />
+        <Button size="sm" disabled={disabled || !dirty} onClick={() => void onSave(draft.trim())}>
+          Save
+        </Button>
+      </div>
+    </Stacked>
   )
 }
 
@@ -806,68 +808,6 @@ function RulesEditor({
         ) : null}
       </div>
     </Stacked>
-  )
-}
-
-const fmtTokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n))
-const fmtUsd = (n: number) => `$${n < 1 ? n.toFixed(3) : n.toFixed(2)}`
-const allTokens = (t: InboxUsageTotals) => t.input + t.output + t.cacheRead + t.cacheWrite
-
-/** What the inbox's own model calls spent: today, 7 and 30 days, and the last calls. */
-function InboxUsagePanel({ usage }: { usage: InboxUsage }) {
-  const spans: [string, InboxUsageSpan][] = [
-    ['Today', usage.today],
-    ['7 days', usage.week],
-    ['30 days', usage.month],
-  ]
-  const hasSlack = Boolean(usage.month.slack?.runs)
-  return (
-    <Section title="Usage">
-      <p className="pt-2 text-xs text-dimmer">Tokens as Claude Code reports them (cache reads included); cost is its API-price estimate — on a subscription it counts against your limits instead.</p>
-      <table className="my-2 w-full text-sm tabular-nums">
-        <thead>
-          <tr className="text-left text-xs text-dimmer">
-            <th className="py-1 font-normal" />
-            <th className="py-1 text-right font-normal">Scans</th>
-            {hasSlack ? <th className="py-1 text-right font-normal">Slack</th> : null}
-            <th className="py-1 text-right font-normal">Briefs</th>
-            <th className="py-1 text-right font-normal">Tokens</th>
-            <th className="py-1 text-right font-normal">Output</th>
-            <th className="py-1 text-right font-normal">Cost</th>
-          </tr>
-        </thead>
-        <tbody>
-          {spans.map(([label, s]) => (
-            <tr key={label} className="border-t border-border/60">
-              <td className="py-1.5">{label}</td>
-              <td className="py-1.5 text-right">{s.scan.runs}</td>
-              {hasSlack ? <td className="py-1.5 text-right">{s.slack?.runs ?? 0}</td> : null}
-              <td className="py-1.5 text-right">{s.brief.runs}</td>
-              <td className="py-1.5 text-right">{fmtTokens(allTokens(s.total))}</td>
-              <td className="py-1.5 text-right">{fmtTokens(s.total.output)}</td>
-              <td className="py-1.5 text-right">{fmtUsd(s.total.costUsd)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {usage.runs.length ? (
-        <details className="py-2 text-xs">
-          <summary className="cursor-pointer text-dimmer">Last {usage.runs.length} calls</summary>
-          <ul className="mt-2 space-y-1 tabular-nums">
-            {usage.runs.map((r, i) => (
-              <li key={`${r.at}-${i}`} className="flex gap-2">
-                <span className="w-24 shrink-0 text-dimmer">{new Date(r.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</span>
-                <span className="w-10 shrink-0">{r.kind}</span>
-                <span className="w-14 shrink-0 text-dimmer">{r.model}</span>
-                <span className="w-14 shrink-0 text-right">{fmtTokens((r.input ?? 0) + (r.output ?? 0) + (r.cacheRead ?? 0) + (r.cacheWrite ?? 0))}</span>
-                <span className="w-14 shrink-0 text-right">{r.costUsd != null ? fmtUsd(r.costUsd) : '–'}</span>
-                <span className="text-dimmer">{r.durationMs != null ? `${Math.round(r.durationMs / 1000)}s` : ''}{r.turns ? ` · ${r.turns} turns` : ''}{r.ok ? '' : ' · failed'}</span>
-              </li>
-            ))}
-          </ul>
-        </details>
-      ) : null}
-    </Section>
   )
 }
 

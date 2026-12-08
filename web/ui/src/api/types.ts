@@ -127,6 +127,8 @@ export interface Session {
   unread?: boolean
   /** The host's voice operator (web/lib/operator.mjs): kept out of session lists. Older servers omit it. */
   operator?: boolean
+  /** The inbox steward (the inbox host's resident session that keeps the ledger): kept out of session lists. Older servers omit it. */
+  steward?: boolean
 }
 
 /** `done` on a session row: when it was marked (epoch ms) and its one-line note. */
@@ -2506,136 +2508,158 @@ export interface InboxSource {
   ok: boolean
   error: string | null
   count: number
-  /** comms: the next Slack & email scan (ms epoch) */
-  nextAt?: number | null
-  /** comms: a scan is running now */
+  /** slack: a poll is running now */
   running?: boolean
 }
 
-export type InboxSection = 'quick' | 'waiting' | 'mine'
+export type InboxHorizon = 'today' | 'tomorrow' | 'week' | 'later'
+export type InboxEffort = 'quick' | 'medium' | 'deep'
+export type InboxItemState = 'proposed' | 'open' | 'done' | 'dropped' | 'merged'
+export type InboxActor = 'rule' | 'steward' | 'user' | 'session'
+export type InboxEvidenceSource = 'github' | 'productive' | 'session' | 'slack' | 'email' | 'calendar' | 'meeting' | 'user'
 
-/** One thing waiting on you. The list is the server's: items leave it when their source resolves them. */
-export interface InboxItem {
-  /** stable: `pr:<url>`, `task:<id>`, `session:<host>/<id>`, `slack:…`, `email:…` */
-  id: string
-  source: 'github' | 'productive' | 'session' | 'slack' | 'email'
-  kind: 'review' | 'mention' | 'myPr' | 'task' | 'session' | 'message'
-  section: InboxSection
-  title: string
-  /** one line: what to do */
-  ask: string | null
-  /** external link (GitHub, Productive, Slack, Gmail) */
+/** One source fact behind an item (the ledger's :Evidence:). */
+export interface InboxEvidence {
+  ref: string
+  source: InboxEvidenceSource
+  title: string | null
+  /** external link */
   url: string | null
-  /** in-app hash route (`#/s/<host>/<id>`) — preferred over `url` */
+  /** in-app hash route */
   href: string | null
   from: string | null
-  /** ms epoch, latest activity */
+  /** ms epoch */
+  at: number | null
+  /** the source still reports it (github, productive, session, slack); null for the others */
+  live: boolean | null
+}
+
+/** One thing the user has to do, kept in the inbox host's ledger until it is closed. */
+export interface InboxItem {
+  id: number
+  state: InboxItemState
+  title: string
+  why: string | null
+  horizon: InboxHorizon
+  /** place within its horizon, lowest first */
+  rank: number
+  effort: InboxEffort
+  minutes: number
+  /** YYYY-MM-DD */
+  due: string | null
+  /** proposed items: the steward's 0–1 certainty */
+  confidence: number | null
+  evidence: InboxEvidence[]
+  session: { host: string; tmuxSession: string; id: string | null; at: number } | null
+  /** its session waits on the user */
+  waiting: boolean
+  createdAt: number
+  updatedAt: number
+  closedAt: number | null
+  closedBy: InboxActor | null
+  closeNote: string | null
+  mergedInto: number | null
+}
+
+/** A recorded change of one item (GET /api/inbox/changes). */
+export interface InboxChange {
+  id: number
   at: number
-  /** ms epoch, when the inbox first saw it */
-  firstSeen: number
-  effort: 'quick' | 'medium' | 'deep' | null
-  meta: {
-    repo?: string
-    number?: number
-    size?: string
-    additions?: number
-    deletions?: number
-    checks?: string | null
-    draft?: boolean
-    project?: string
-    /** YYYY-MM-DD */
-    due?: string
-    overdue?: boolean
-    status?: string
-    host?: string
-    sessionId?: string
-    /** Slack: `#channel`, `DM with …`, `group DM` */
-    channel?: string
-  }
+  item: number
+  actor: InboxActor
+  op: string
+  before: Record<string, unknown> | null
+  after: Record<string, unknown> | null
+  note: string | null
+}
+
+export interface InboxPlanBlock {
+  kind: 'event' | 'item'
+  /** ms epoch */
+  start: number
+  end: number
+  title: string
+  id?: number
+}
+
+/** Today's open `today` items laid into the free time between the calendar's events. */
+export interface InboxPlan {
+  /** YYYY-MM-DD */
+  date: string
+  from: number
+  to: number
+  blocks: InboxPlanBlock[]
+  /** item ids that fit nowhere today */
+  overflow: number[]
+  workMinutes: number
+  freeMinutes: number
+  calendarAt: number | null
+}
+
+export interface InboxCalendar {
+  date: string
+  at: number
+  events: { start: number; end: number; title: string }[]
+}
+
+/** The resident steward session that keeps the ledger. */
+export interface InboxSteward {
+  state: 'running' | 'starting' | 'stopped' | 'failed'
+  host: string | null
+  tmuxSession: string | null
+  sessionId: string | null
+  model: string | null
+  lastDigestAt: number | null
+  pending: number
+  reply: { text: string; at: number } | null
+  error: string | null
+}
+
+/** Settings → Inbox: working time, the steward and its pace, Slack and mail. */
+export interface InboxSettings {
+  workHours: [number, number]
+  workDays: number[]
+  language?: string
+  slackMinutes?: number
+  slackRules?: string | null
+  /** false: the steward reads no mail */
+  comms?: boolean
+  scanMinutes: number
+  /** the mail rules; null = the default (`defaultScanRules`) */
+  scanRules?: string | null
+  stewardModel?: string
+  digestMinutes?: number
+  digestMinutesOff?: number
 }
 
 /** GET /api/inbox — served by the inbox host (`inbox.host`), proxied from everywhere else. */
-/** Settings → Inbox: when the Slack & email scan runs (every `scanMinutes`, on `workDays` (0 = Sunday) within `workHours` [from, to)), its model and rules, and the brief's. */
-export interface InboxSettings {
-  scanMinutes: number
-  workHours: [number, number]
-  workDays: number[]
-  /** the Slack & email scan's model (older servers omit it, and the fields below) */
-  model?: string
-  briefModel?: string
-  /** at least this long between two briefs */
-  briefMinutes?: number
-  /** false: no Slack & email scan */
-  comms?: boolean
-  /** the brief's language */
-  language?: string
-  /** the scan's own rules; null = the default (`defaultScanRules`) */
-  scanRules?: string | null
-  /** the Slack poller (with a Slack user token): how often, the model that sorts new conversations, the user's extra rules for it */
-  slackMinutes?: number
-  slackModel?: string
-  slackRules?: string | null
-}
-
-/** Model calls over a span: token counts as `claude -p` reports them, cost as its API-price estimate. */
-export interface InboxUsageTotals {
-  runs: number
-  input: number
-  output: number
-  cacheRead: number
-  cacheWrite: number
-  costUsd: number
-}
-
-export interface InboxUsageSpan {
-  scan: InboxUsageTotals
-  /** the Slack poller's sort (older servers omit it) */
-  slack?: InboxUsageTotals
-  brief: InboxUsageTotals
-  total: InboxUsageTotals
-}
-
-/** One model call of the inbox. */
-export interface InboxUsageRun {
-  kind: 'scan' | 'slack' | 'brief'
-  /** ms epoch, when it started */
-  at: number
-  model: string
-  ok: boolean
-  costUsd: number | null
-  turns: number | null
-  durationMs: number | null
-  input?: number
-  output?: number
-  cacheRead?: number
-  cacheWrite?: number
-}
-
-export interface InboxUsage {
-  today: InboxUsageSpan
-  /** the last 7 days, today included */
-  week: InboxUsageSpan
-  /** the last 30 days */
-  month: InboxUsageSpan
-  /** newest first, the last 30 */
-  runs: InboxUsageRun[]
-}
-
 export interface InboxResponse {
   /** false: no inbox host configured or reachable */
   enabled: boolean
   host: string | null
   error?: string
   updatedAt: number | null
-  brief: { text: string; at: number; model: string } | null
-  /** the inbox host's scan schedule (Settings → Inbox); absent on older servers / when off */
   settings?: InboxSettings & { defaultScanRules?: string }
-  /** the inbox's own model calls (Settings → Inbox); absent on older servers */
-  usage?: InboxUsage
-  /** `slack`: the Slack poller (only with a Slack user token); then `comms` reads mail only */
-  sources: { github?: InboxSource; productive?: InboxSource; sessions?: InboxSource; slack?: InboxSource; comms?: InboxSource }
-  /** sorted: section order, then `at` newest first */
+  sources: { github?: InboxSource; productive?: InboxSource; sessions?: InboxSource; slack?: InboxSource }
+  steward?: InboxSteward | null
+  /** open and proposed items, by horizon then rank */
   items: InboxItem[]
+  /** closed, dropped or merged since the start of today, newest first */
+  closed: InboxItem[]
+  plan: InboxPlan | null
+  calendar: InboxCalendar | null
+}
+
+/** POST /api/inbox/items and PATCH …/items/:id. */
+export interface InboxItemInput {
+  title?: string
+  why?: string | null
+  horizon?: InboxHorizon
+  effort?: InboxEffort
+  minutes?: number
+  due?: string | null
+  state?: InboxItemState
+  note?: string
 }
 
 /** A session's top-level bead (web/lib/beads.mjs): GET …/sessions/:id/beads. */

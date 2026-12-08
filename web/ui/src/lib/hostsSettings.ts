@@ -118,7 +118,7 @@ export function roleDisagreements(roles: FleetRoles | null | undefined, infos: R
 /** The Inbox settings that move with the Inbox to its new host (the ones the server can check). */
 export function carriedInbox(s: (InboxSettings & { defaultScanRules?: string }) | null | undefined): Partial<InboxSettings> | undefined {
   if (!s) return undefined
-  const keys = ['scanMinutes', 'workHours', 'workDays', 'model', 'briefModel', 'briefMinutes', 'comms', 'language', 'scanRules', 'slackMinutes', 'slackModel', 'slackRules'] as const
+  const keys = ['workHours', 'workDays', 'language', 'slackMinutes', 'slackRules', 'comms', 'scanMinutes', 'scanRules', 'stewardModel', 'digestMinutes', 'digestMinutesOff'] as const
   const out: Record<string, unknown> = {}
   for (const k of keys) if (s[k] !== undefined) out[k] = s[k]
   return Object.keys(out).length ? (out as Partial<InboxSettings>) : undefined

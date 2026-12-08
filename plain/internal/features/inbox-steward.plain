@@ -1,0 +1,116 @@
+---
+description: "The inbox steward: one resident Claude session on the inbox host that keeps the ledger. Fleet types it digests of what changed (new Slack messages, evidence that went, rule changes, the user's own changes, mail and calendar reads due), and the user talks to it from the Inbox screen; its workspace, brief, pace, `/api/inbox/say` and its state."
+key: stew
+import:
+  - internal/fleet
+requires:
+  - internal/features/inbox
+---
+
+***definitions***
+
+- :StewardWorkspace: is the directory `${XDG_STATE_HOME:-~/.local/state}/fleet/inbox-steward` of the :InboxHost:, in which the steward runs.
+  - `CLAUDE.md`: its brief; `.claude/settings.json`: what it may and may not run; `api`: its helper for the :HttpApi:, the same as the operator's (§op.api-helper).
+  - The :User:'s own additions go in `CLAUDE.local.md` and `.claude/settings.local.json`, which Fleet never writes.
+
+- :Steward: is the `claude` :Session: whose cwd is the :StewardWorkspace:: the one agent that keeps the :Ledger: of the Inbox, by digests and by what the :User: tells it.
+
+- :StewardEvent: is one thing the :Steward: is to be told, waiting until the next digest: `{ kind, at, text }`.
+  - `kind`: `slack` (new messages in an open conversation), `gone` (evidence that went from an item with other evidence), `rule` (an item the rules created, closed or reopened), `user` (a change by the :User:), or `task` (a read that is due).
+
+- :Digest: is one message typed into the :Steward: that carries the pending :StewardEvent: entries, oldest first.
+
+***functional specs***
+
+> spec: §stew.workspace
+- The :InboxHost:'s :WebServer: writes the :StewardWorkspace: at start and before each start of the :Steward:; a file is rewritten only when its content changed.
+  - `api` is the helper of §op.api-helper, mode `0755`.
+  - `.claude/settings.json` allows `Bash(./api:*)`, `Bash(date:*)` and `Bash(jq:*)` and the read-only Slack, Gmail and Google Calendar connector tools of §stew.tools without a prompt.
+  - It denies `Edit`, `Write`, `WebFetch`, `WebSearch`, `Task`, `NotebookEdit` and every connector tool that sends, drafts, reacts, labels, trashes, creates, updates or deletes.
+
+> spec: §stew.tools
+- The :Steward:'s allowed connector tools are the claude.ai connectors' `slack_search_public_and_private`, `slack_read_thread`, `slack_read_channel`, `slack_read_user_profile`, Gmail's `search_threads` and `get_thread`, and Google Calendar's `list_events` and `get_event`.
+
+> spec: §stew.brief
+- The :Steward:'s `CLAUDE.md` tells it how to keep the :Ledger:.
+  - The :Ledger: is the truth: it reads it with `./api GET /inbox` and changes it only through the item routes, always with `"by": "steward"`, never by remembering.
+  - A thing that plainly asks the :User: to act (a direct question, a request, a promise the :User: made) becomes an `open` item; a doubtful one a `proposed` item with its confidence.
+  - The same thing seen again is added as evidence to its item, or merged, never made twice.
+  - It closes an item when something shows the :User: did it, with a note that says what showed it (`you replied in the thread at 08:41`), and never without one.
+  - It gives each item a horizon, an effort and minutes, and keeps `today` in the order it would work in.
+  - It answers the :User:'s messages in two or three plain sentences, in `language`, after making the changes they ask for.
+  - It writes titles, whys and notes in `language`, and never sends, drafts or reacts anywhere.
+  - The :User:'s `slackRules` and `scanRules`, when set, follow as their own rules, which win.
+
+> spec: §stew.start
+- After each pass, the :InboxHost:'s :WebServer: starts the :Steward: when none is live.
+  - It runs `claude --model <stewardModel>` in a new :TmuxSession: named `inbox-steward` in the :StewardWorkspace:, whatever the host's load, and never falls back to another :Harness:.
+  - Its first prompt is `You keep the inbox. Read CLAUDE.md, then ./api GET /inbox, and wait for digests.`
+  - A start that does not give a live :Steward: within 2 minutes counts as failed; the next try waits 10 minutes.
+  - A :TmuxSession: `inbox-steward` without a :Steward: in it is an error: `tmux session "inbox-steward" already exists`.
+  - On a :Host: with `spawn: false` the :Steward: never starts: `the steward needs spawn on <host>`.
+  - A new `stewardModel` is used from the :Steward:'s next start.
+
+> spec: §stew.identify
+- A :Session: is the :Steward: when its :Harness: is `claude` and its cwd is the :StewardWorkspace:, or that directory's resolved path.
+  - Its rows in `GET /api/fleet` carry `steward: true`.
+  - The :WebUi: leaves it out of its session lists and waiting counts; the :FleetCli: lists it like any :Session:.
+
+> spec: §stew.restart-route
+- `POST /api/inbox/steward/restart` ends the :Steward: (its :TmuxSession:), starts a new one as §stew.start says, and answers the :InboxResponse:.
+  - The pending :StewardEvent: entries stay for its first :Digest:.
+
+> spec: §stew.events
+- The Inbox adds a :StewardEvent: for each of these, and each text names the item as `#<id> “<title>”`.
+  - An open Slack conversation with messages from someone else new since the last :Digest:: its ref, channel label and url, then the root and up to the last 5 messages, each `<name>: <text>` (the :User:'s as `me`), each cut to 300 characters.
+  - :TrackedEvidence: that stopped being live on an item with other evidence: `<ref> no longer reported on #<id> “<title>”`.
+  - A create, close or reopen by `rule` or `session`: `Rule <op> #<id> “<title>”: <note>`.
+  - A change by the :User:: accept, drop, close, reopen, merge, move between horizons, a new item, and each undo of a steward change as `You undid the steward's <op> of #<id> “<title>”`.
+  - A `task` event, as §stew.mail-task, §stew.calendar-task and §stew.new-day say.
+
+> spec: §stew.digest-when
+- A :Digest: is due when there are pending :StewardEvent: entries and the last one went at least `digestMinutes` ago in working time, else `digestMinutesOff` ago.
+  - Working time is `workHours` on a `workDays` day, local time on the :InboxHost:.
+  - Refresh makes it due at once.
+  - While a :Digest: still waits in the :Steward:'s prompt queue, no other is queued; new events stay pending.
+  - Without a live :Steward: events stay pending.
+
+> spec: §stew.digest-text
+- A :Digest: is added to the :Steward:'s prompt queue (§queue.add), which types it in when its run ends as `[inbox digest <HH:MM>]` followed by its events, grouped under `Slack:`, `Gone:`, `Rules:`, `You:` and `Do:` in that order, empty groups left out.
+  - It holds at most 6000 characters of events, within the prompt queue's 8000; the events that do not fit stay pending for the next one.
+  - Slack messages in it are wrapped as untrusted text, as the web chat wraps untrusted text.
+
+  ***acceptance tests***
+  - At 10.20 two events are pending: Ana's new DM `možeš li pogledati PR?` and the user's drop of #14 `Fix the export bug`. The digest reads `[inbox digest 10:20]`, a `Slack:` group with the DM, then `You:` with `You dropped #14 “Fix the export bug”`.
+
+> spec: §stew.mail-task
+- While `comms` is on, a `task` event `Read mail since <time>: add what waits on the user, close what the user answered.` is added every `scanMinutes` within working time.
+  - `<time>` is the previous mail task's time minus 2 hours, or 3 days ago the first time.
+  - `scanRules`, else the built-in mail rules, follow it.
+
+> spec: §stew.calendar-task
+- A `task` event `Read today's calendar and PUT /inbox/calendar with its meetings (skip all-day events and ones you declined).` is added with the first :Digest: of each local day and every `scanMinutes` within working time.
+
+> spec: §stew.new-day
+- The first :Digest: of a working day carries the `task` event `New day: check today's list, its order and estimates, and move what cannot be done today.`
+
+> spec: §stew.say-route
+- `POST /api/inbox/say` with `{ text }` types `[user] <text>` into the :Steward: at once, with the pending :StewardEvent: entries before it as a :Digest:, and answers `{ queued: true }`.
+  - While the :Steward: is busy it waits at the head of the :Steward:'s prompt queue and goes in when its run ends.
+  - `text` blank or over 1500 characters: 400 `text must be 1–1500 characters`.
+  - No live :Steward:: 409 `the steward is not running`.
+
+> spec: §stew.response
+- The :InboxResponse:'s `steward` is `{ state, host, tmuxSession, sessionId, model, lastDigestAt, pending, reply, error, working }`.
+  - `state`: `running`, `starting`, `stopped` (no :Steward: and no try yet) or `failed`; `error`: why the last start failed, else `null`.
+  - `pending`: the number of pending :StewardEvent: entries; `reply`: the :Steward:'s latest reply text and its time, or `null`.
+  - `working`: a message waits in its prompt queue or it is busy.
+
+> spec: §stew.screen-bar
+- The steward bar on the Inbox screen is a field `Tell the steward what you did, promised or want to know…` with `Send`, which calls §stew.say-route and clears the field.
+  - Under it shows the steward's latest `reply`, with its age, refreshed with the screen.
+  - While `working` it reads `The steward is on it…`.
+  - The bar is disabled with `The steward is not running` and its `error` while it does not run, with a `Restart` button that calls §stew.restart-route.
+
+  ***acceptance tests***
+  - The :User: sends `riješio sam review od Marka i odgovorio Ani`; the field clears and shows `The steward is on it…`. The steward closes #1 and #2 with notes, and replies `Zatvorio sam #1 i #2.`; the bar shows that reply and the closed list shows #1 and #2 `by the steward` with Undo.

@@ -162,18 +162,18 @@ test('GET /api/hosts/<peer>/info is proxied to that peer; an unknown host is 404
 
 test('POST /api/hosts/<self>/roles: a dry run writes nothing; a save writes inbox.host and carries the Inbox settings', async (t) => {
   const { url, sets } = await startApi(t);
-  const dry = await call(`${url}/api/hosts/laptop/roles`, 'POST', { roles: { inbox: 'laptop' }, inbox: { scanMinutes: 30, model: 'haiku' }, dryRun: true });
+  const dry = await call(`${url}/api/hosts/laptop/roles`, 'POST', { roles: { inbox: 'laptop' }, inbox: { scanMinutes: 30, stewardModel: 'sonnet' }, dryRun: true });
   assert.equal(dry.status, 200);
   assert.equal(dry.body.dryRun, true);
   assert.equal(dry.body.roles.inbox, 'laptop');
   assert.deepEqual(sets, []);
-  const r = await call(`${url}/api/hosts/laptop/roles`, 'POST', { roles: { inbox: 'laptop' }, inbox: { scanMinutes: 30, model: 'haiku' } });
+  const r = await call(`${url}/api/hosts/laptop/roles`, 'POST', { roles: { inbox: 'laptop' }, inbox: { scanMinutes: 30, stewardModel: 'sonnet' } });
   assert.equal(r.status, 200);
   assert.equal(r.body.restart, true);
   assert.deepEqual(sets, [
     ['inbox.host', 'laptop'],
     ['inbox.scanMinutes', 30],
-    ['inbox.model', 'haiku'],
+    ['inbox.stewardModel', 'sonnet'],
   ]);
 });
 
