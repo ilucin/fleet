@@ -178,7 +178,12 @@ for how long and what it may help with — the web UI's **Connect** (session Det
 | `fleet slack guard` | a Claude Code `PreToolUse` hook (matcher `AskUserQuestion`; reads the hook JSON on stdin): while the session is connected, it denies the prompt — Slack cannot show it — and tells the session to ask in the thread. Fails open (no web server or bridge: the call goes through). Install it in `~/.claude/settings.json`: `"PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "fleet slack guard", "timeout": 10 }] }]`. With a `veranda` section in the config it also covers [Veranda connections](#veranda-connections) |
 
 How it works ([spec](../plain/internal/core/slack-connections.plain)): one host's web server runs the bridge
-(`slack.host`) — a Slack App in Socket Mode, whose tokens only it holds. Connecting reads the thread
+(`slack.host`) — a Slack App in Socket Mode, whose tokens only it holds. Every bridge's app needs these
+bot token scopes (a missing one fails only the command that uses it, with an error naming it; after
+adding one, reinstall the app — the tokens stay the same): `app_mentions:read`, `chat:write`,
+`chat:write.customize`, `reactions:write`, `channels:history`, `groups:history`, `im:history`,
+`mpim:history`, `im:write`, `users:read`, `files:read`, `channels:read`, `groups:read` (the last two
+for `fleet slack read`, which reads nothing without them). Connecting reads the thread
 (so the app must be in that conversation — `/invite` it, or add it to the DM) and types a note into
 the session: the connection, until when, your instructions, the mode, the rules (post only with `fleet
 slack reply` and only when something calls for it, as briefly as it can — a reaction (`fleet slack

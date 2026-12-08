@@ -36,6 +36,7 @@ exported_concepts:
 
 - :SlackApp: is the Slack app of one Slack :Bridge:, in Socket Mode.
   - Bot token `SLACK_BOT_TOKEN` (`xoxb-…`) for the Web API; app-level token `SLACK_APP_TOKEN` (`xapp-…`, scope `connections:write`) for the socket.
+  - The bot token's scopes: `app_mentions:read`, `chat:write`, `chat:write.customize`, `reactions:write`, `channels:history`, `groups:history`, `im:history`, `mpim:history`, `im:write`, `users:read`, `files:read`, `channels:read`, `groups:read`. A missing one fails only the requests that need it, with an error naming it.
   - Each comes from the :WebServer:'s environment, else on macOS from the Keychain (`security find-generic-password -s <name> -w`). Sessions never see them.
 
 - :ConnectionMode: is when a Slack connection wakes its :Session:: `mention` (default) or `proactive`.
