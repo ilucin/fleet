@@ -105,7 +105,9 @@ export function checkFields(body, { create = false } = {}) {
     if (!Array.isArray(body.evidence)) throw new LedgerError('evidence must be a list');
     out.evidence = body.evidence.map((e, i) => {
       if (!e || typeof e !== 'object' || !EVIDENCE_SOURCES.has(e.source)) throw new LedgerError(`evidence[${i}] needs a source (${[...EVIDENCE_SOURCES].join(', ')})`);
-      const ref = typeof e.ref === 'string' && e.ref.trim() ? e.ref.trim() : null;
+      let ref = typeof e.ref === 'string' && e.ref.trim() ? e.ref.trim() : null;
+      // A Slack link names its conversation: its ref is the poller's, whatever was given (§inbox.slack-conversation).
+      if (e.source === 'slack') ref = slackRefOfUrl(e.url) ?? ref;
       const title = typeof e.title === 'string' && e.title.trim() ? e.title.trim().slice(0, 200) : null;
       if (!ref && !title) throw new LedgerError(`evidence[${i}] needs a ref or a title`);
       const str = (v, n) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : null);
@@ -113,6 +115,20 @@ export function checkFields(body, { create = false } = {}) {
     });
   }
   return out;
+}
+
+/**
+ * §inbox.slack-conversation: a Slack message link → its conversation's ref, as the Slack poller keys it:
+ * `slack:<channel>` for a DM (`D…`, its threads included), `slack:<channel>:<thread ts>` for a
+ * thread reply, `slack:<channel>:<ts>` for a channel message. Anything else → null. Pure.
+ */
+export function slackRefOfUrl(url) {
+  const m = /^https:\/\/[a-z0-9-]+\.slack\.com\/archives\/([A-Z0-9]{9,})\/p(\d{10})(\d{6})(?:[?#](.*))?$/.exec(String(url ?? '').trim());
+  if (!m) return null;
+  const [, ch, sec, frac, q = ''] = m;
+  if (ch.startsWith('D')) return `slack:${ch}`;
+  const thread = /(?:^|&)thread_ts=(\d+\.\d+)/.exec(q)?.[1];
+  return `slack:${ch}:${thread ?? `${sec}.${frac}`}`;
 }
 
 /** §inbox.states: the op for a state step, or null when the step is not allowed. Pure. */

@@ -195,6 +195,17 @@ test('§stew.calendar-task, §stew.mail-task, §stew.new-day, §stew.digest-text
   assert.equal(queued.length, 1, 'the rest goes as soon as the cut one was taken');
 });
 
+test('§stew.events: one pending snapshot per Slack conversation; a closed one is dropped', async () => {
+  const { s, state } = rig();
+  s.add('slack', 'slack:D1 · old', 'slack:D1');
+  s.add('rule', 'Rule close #1 “A”');
+  s.add('slack', 'slack:D1 · new', 'slack:D1');
+  s.add('slack', 'slack:D2 · x', 'slack:D2');
+  assert.deepEqual(state.pending.map((e) => e.text), ['Rule close #1 “A”', 'slack:D1 · new', 'slack:D2 · x']);
+  s.drop('slack:D2');
+  assert.deepEqual(state.pending.map((e) => e.text), ['Rule close #1 “A”', 'slack:D1 · new']);
+});
+
 test('§stew.say-route: types at once when idle, joins a waiting digest, checks text and a missing steward', async () => {
   const { s, sent, queued } = rig();
   await assert.rejects(s.say(''), /text must be 1–1500 characters/);

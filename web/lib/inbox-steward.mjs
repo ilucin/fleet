@@ -224,9 +224,18 @@ export function createSteward({ dir, config, settings, state, save = () => {}, f
     return session;
   }
 
-  function add(kind, text) {
-    state.pending.push({ kind, at: now(), text });
+  /** §stew.events: a pending event; one with a `key` (a Slack conversation) replaces the older one. */
+  function add(kind, text, key = null) {
+    if (key) state.pending = state.pending.filter((e) => e.key !== key);
+    state.pending.push({ kind, at: now(), text, ...(key ? { key } : {}) });
     save();
+  }
+
+  /** A conversation that closed by rule: its pending snapshot is stale, never sent. */
+  function drop(key) {
+    const n = state.pending.length;
+    state.pending = state.pending.filter((e) => e.key !== key);
+    if (state.pending.length !== n) save();
   }
 
   /** §stew.bot: the recipe Fleet keeps running (an always-on bot). */
@@ -391,5 +400,5 @@ export function createSteward({ dir, config, settings, state, save = () => {}, f
     };
   }
 
-  return { prepare, isSteward, stamp, find, ensure, tick, add, say, restart, response, dir, state: () => state };
+  return { prepare, isSteward, stamp, find, ensure, tick, add, drop, say, restart, response, dir, state: () => state };
 }

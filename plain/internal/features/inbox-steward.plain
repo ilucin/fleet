@@ -61,6 +61,7 @@ requires:
 
 > spec: §stew.events
 - The Inbox adds a :StewardEvent: for each of these, and each text names the item as `#<id> “<title>”`.
+  - A Slack conversation has at most one pending event: a newer one replaces it, and one that closes by rule (§inbox.slack-close) is dropped unsent.
   - An open Slack conversation with messages from someone else, or reactions, new since it was last handed over: its ref, channel label and url, then the root and up to the last 5 messages, each `<name>: <text>` (the :User:'s as `me`), each cut to 300 characters, then one line per reaction, `reaction :<emoji>: by <names> on the newest message|the thread root`.
   - :TrackedEvidence: that stopped being live on an item with other evidence: `<ref> no longer reported on #<id> “<title>”`.
   - A create, close or reopen by `rule` or `session`: `Rule <op> #<id> “<title>”: <note>`.

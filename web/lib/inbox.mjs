@@ -420,7 +420,9 @@ export function createInbox({
         const r = await slack.poll();
         Object.assign(sources.slack, { at: started, ok: true, error: r.errors ? `${r.errors} conversation(s) could not be read` : null, count: r.signals.length });
         tell(ledger.applySignals('slack', r.signals, { slackNotes: r.closed }).events);
-        for (const conv of r.fresh) steward?.add('slack', slackEventText(conv));
+        // Only each conversation's newest snapshot waits for the steward; a closed one is dropped.
+        for (const ref of Object.keys(r.closed ?? {})) steward?.drop?.(ref);
+        for (const conv of r.fresh) steward?.add('slack', slackEventText(conv), conv.ref);
       } catch (err) {
         Object.assign(sources.slack, { ok: false, error: String(err?.message ?? err).slice(0, 300) });
         log(`[inbox] slack poll failed: ${sources.slack.error}`);

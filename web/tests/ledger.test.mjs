@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createLedger, dayPlan, dayStart, localDate, checkFields, LedgerError, horizonForDue } from '../lib/ledger.mjs';
+import { createLedger, dayPlan, dayStart, localDate, checkFields, LedgerError, horizonForDue, slackRefOfUrl } from '../lib/ledger.mjs';
 
 const at = (date, hh, mm = 0) => dayStart(date) + (hh * 60 + mm) * 60000;
 const D = '2026-12-08';
@@ -255,4 +255,17 @@ test('§inbox.changes-route: limit check', () => {
   assert.throws(() => l.changes({ limit: 0 }), /limit must be a whole number 1–500/);
   l.create({ title: 'A' });
   assert.equal(l.changes().length, 1);
+});
+
+test('§inbox.slack-conversation: Slack evidence with a link gets its conversation\'s ref', () => {
+  assert.equal(slackRefOfUrl('https://x.slack.com/archives/D03U24X0NSH/p1796765000547429'), 'slack:D03U24X0NSH');
+  assert.equal(slackRefOfUrl('https://x.slack.com/archives/C0CJXDHM000/p1796640304197039?thread_ts=1796400898.989919&cid=C0CJXDHM000'), 'slack:C0CJXDHM000:1796400898.989919');
+  assert.equal(slackRefOfUrl('https://x.slack.com/archives/C0CJXDHM000/p1796640304197039'), 'slack:C0CJXDHM000:1796640304.197039');
+  assert.equal(slackRefOfUrl('https://example.com/x'), null);
+  const l = createLedger({ file: ':memory:' });
+  const it = l.create({ title: 'Odgovori Ivanu', evidence: [{ source: 'slack', ref: 'slack:1', url: 'https://x.slack.com/archives/D03U24X0NSH/p1796765000547429' }] }, { actor: 'steward' });
+  assert.equal(it.evidence[0].ref, 'slack:D03U24X0NSH');
+  // The conversation is not reported open (it was answered): the rule closes the item.
+  l.applySignals('slack', []);
+  assert.equal(l.get(it.id).state, 'done');
 });

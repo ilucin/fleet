@@ -307,6 +307,7 @@ exported_concepts:
 - A Slack conversation's key, its signal ref, is `slack:<channel>:<root ts>` for a thread or a channel message, and `slack:<channel>` for a direct or group DM's top level.
   - A thread is read with `conversations.replies` (up to 5 pages of 200); a DM's top level with the last 30 messages of `conversations.history` and the threads under the latest 5 of them that have replies, merged in time order.
   - A reply in a DM's thread belongs to the DM's conversation (`slack:<channel>`), not a thread of its own.
+  - Slack evidence given with a Slack message link gets its conversation's key as its ref, whatever ref was given: `slack:<channel>` for a DM channel (`D…`), `slack:<channel>:<thread ts>` for a link with `thread_ts`, else `slack:<channel>:<message ts>`.
   - Only messages from people count: no bot messages, joins or topic changes; a broadcast reply, a file share and a `/me` message count.
   - Its signal has source `slack`, kind `message`, title `<from> in <channel label>`, the permalink of the newest message from someone else as `url`, and that message's time as `at`; the channel label is `#<name>`, `group DM` or `DM with <name>`.
 
