@@ -180,7 +180,7 @@ exported_concepts:
 > spec: §inbox.rule-close
 - An `open` item whose :Evidence: is all :TrackedEvidence:, none of it live, is closed: state `done`, `closedBy` `rule`, with the note of the last source to stop reporting it.
   - `github`: `the pull request no longer waits on you`; `productive`: `the task left your open tasks`; `session`: `the session no longer waits`.
-  - `slack`: `you answered in the conversation` when its newest message from a person is the :User:'s or the :User: reacted to it, else `the conversation went quiet`.
+  - `slack`: `it was marked done with a reaction` when closed by a done reaction (§inbox.slack-close), `the conversation went quiet` when it dropped off, else `you answered in the conversation`.
   - An item with other :Evidence: is not closed by rule; the steward is told that its evidence went (§stew.events).
   - A proposed item with only :TrackedEvidence:, none live, is dropped with the same note.
 
@@ -305,17 +305,21 @@ exported_concepts:
 
 > spec: §inbox.slack-conversation
 - A Slack conversation's key, its signal ref, is `slack:<channel>:<root ts>` for a thread or a channel message, and `slack:<channel>` for a direct or group DM's top level.
-  - A thread is read with `conversations.replies` (up to 5 pages of 200); a DM's top level with the last 30 messages of `conversations.history`.
+  - A thread is read with `conversations.replies` (up to 5 pages of 200); a DM's top level with the last 30 messages of `conversations.history` and the threads under the latest 5 of them that have replies, merged in time order.
+  - A reply in a DM's thread belongs to the DM's conversation (`slack:<channel>`), not a thread of its own.
   - Only messages from people count: no bot messages, joins or topic changes; a broadcast reply, a file share and a `/me` message count.
   - Its signal has source `slack`, kind `message`, title `<from> in <channel label>`, the permalink of the newest message from someone else as `url`, and that message's time as `at`; the channel label is `#<name>`, `group DM` or `DM with <name>`.
 
 > spec: §inbox.slack-close
 - A conversation is closed without a model when its newest message from a person is the :User:'s, when the :User: reacted to that message, or when it has none.
+  - It is also closed when anyone reacted with a done reaction (`white_check_mark`, `heavy_check_mark`, `ballot_box_with_check`, `done`, `check`, `checked`, any skin tone) to its newest message from a person, to that message's thread root, or to a thread's root.
   - A conversation with no message from anyone else for 14 days drops off.
   - An open conversation with a message from someone else that is new since the last digest goes to the steward (§stew.events), which decides whether it waits on the :User:.
 
   ***acceptance tests***
   - Ana writes `možeš?` in a DM; the poll hands it to the steward, which creates an item with that conversation's evidence. The :User: answers there, and the next poll closes the item by rule, note `you answered in the conversation`, with no model call.
+  - Karlo asks in a DM; the :User: answers in that message's thread (`riješeno`); the next poll closes the DM's item by rule, note `you answered in the conversation`.
+  - Bo asks in #dev; Bo puts `white_check_mark` on the question; the next poll closes its item, note `it was marked done with a reaction`.
 
 > spec: §inbox.not-here
 - A :WebServer: that does not run the Inbox answers each inbox route itself only when it cannot proxy it.

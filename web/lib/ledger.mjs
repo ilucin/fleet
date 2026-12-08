@@ -24,6 +24,7 @@ export const CLOSE_NOTES = {
   session: 'the session no longer waits',
   slackAnswered: 'you answered in the conversation',
   slackQuiet: 'the conversation went quiet',
+  slackDone: 'it was marked done with a reaction',
 };
 const CLOSED_LIMIT = 50;
 const DAY_MS = 24 * 3600 * 1000;
@@ -579,7 +580,7 @@ export function createLedger({ file, now = Date.now }) {
   /**
    * One source's signals after a pass or poll (§inbox.rule-items, §inbox.rule-reopen,
    * §inbox.evidence-live, §inbox.rule-close). `source`: github | productive | session | slack.
-   * `slackNotes`: ref → 'answered' | 'quiet' for conversations that closed.
+   * `slackNotes`: ref → 'answered' | 'done' | 'quiet' for conversations that closed.
    * → { events: [{ kind: 'rule'|'gone', text }] } for the steward.
    */
   function applySignals(source, signals, { slackNotes = {} } = {}) {
@@ -653,7 +654,7 @@ export function createLedger({ file, now = Date.now }) {
         }
         if (it.session) continue; // its session decides (§inbox.item-session-state)
         const ref = it.evidence.find((e) => e.source === source)?.ref;
-        const note = source === 'slack' ? (slackNotes[ref] === 'quiet' ? CLOSE_NOTES.slackQuiet : CLOSE_NOTES.slackAnswered) : CLOSE_NOTES[source];
+        const note = source === 'slack' ? ({ quiet: CLOSE_NOTES.slackQuiet, done: CLOSE_NOTES.slackDone }[slackNotes[ref]] ?? CLOSE_NOTES.slackAnswered) : CLOSE_NOTES[source];
         const b = structuredClone(it);
         applyState(b, it.state === 'proposed' ? 'dropped' : 'done', 'rule', note);
         b.updatedAt = now();

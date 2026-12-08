@@ -120,6 +120,47 @@ test('§inbox.slack-find: a thread the user posted in is watched; a new question
   assert.deepEqual(lines, ['Ana: plan?', 'me: evo plana', 'Bo: a rok?']);
 });
 
+test('§inbox.slack-conversation, §inbox.slack-close: a reply in a DM message\'s thread answers the DM', async () => {
+  const q = ts(60);
+  const channels = {
+    D3: [{ user: 'U1', ts: ts(120), text: 'hej' }, { user: 'U1', ts: q, text: 'možeš spojiti #68 i #71?', reply_count: 1 }],
+    [`D3:${q}`]: [{ user: 'U1', ts: q, text: 'možeš spojiti #68 i #71?' }],
+  };
+  const search = { to: [{ ts: q, user: 'U1', permalink: 'https://x.slack.com/archives/D3/p1', channel: { id: 'D3', is_im: true } }] };
+  const { api } = fakeSlack({ search, channels });
+  const clock = { t: T0 };
+  const poller = createSlackPoller({ api, state: emptySlackState(), now: () => clock.t });
+  let r = await poller.poll();
+  assert.deepEqual(r.signals.map((i) => i.ref), ['slack:D3']);
+  // The user answers in the thread under Karlo's message: the DM's conversation closes.
+  const reply = ((clock.t - 1000) / 1000).toFixed(6);
+  channels[`D3:${q}`].push({ user: ME, ts: reply, text: 'riješeno', thread_ts: q });
+  search.to = [];
+  search.from = [{ ts: reply, user: ME, permalink: `https://x.slack.com/archives/D3/p1?thread_ts=${q}&cid=D3`, channel: { id: 'D3', is_im: true } }];
+  clock.t += 2 * 60e3;
+  r = await poller.poll();
+  assert.equal(r.signals.length, 0);
+  assert.deepEqual(r.closed, { 'slack:D3': 'answered' });
+});
+
+test('§inbox.slack-close: a done reaction from anyone on the question or its thread root closes it as done', async () => {
+  const root = ts(100);
+  const channels = { [`C2:${root}`]: [{ user: 'U2', ts: root, text: 'deploy?' }] };
+  const search = { mention: [{ ts: root, user: 'U2', permalink: `https://x.slack.com/archives/C2/p1`, channel: { id: 'C2', name: 'dev' } }] };
+  const { api } = fakeSlack({ search, channels });
+  const clock = { t: T0 };
+  const poller = createSlackPoller({ api, state: emptySlackState(), now: () => clock.t });
+  assert.equal((await poller.poll()).signals.length, 1);
+  channels[`C2:${root}`].push({ user: 'U2', ts: ts(50), text: 'ping', thread_ts: root });
+  channels[`C2:${root}`][0].reactions = [{ name: 'white_check_mark::skin-tone-2', users: ['U2'], count: 1 }];
+  search.mention = [];
+  clock.t += 2 * 60e3;
+  const r = await poller.poll();
+  assert.equal(r.signals.length, 0);
+  assert.deepEqual(r.closed, { [`slack:C2:${root}`]: 'done' });
+  assert.equal(conversationState([{ user: 'U2', ts: '1', text: 'x', reactions: [{ name: 'eyes', users: ['U2'] }] }], ME).open, true, 'any other reaction is no answer');
+});
+
 test('§inbox.slack-close: a conversation quiet for 14 days drops off as quiet', async () => {
   const { api } = fakeSlack({ search: {}, channels: { D1: [{ user: 'U1', ts: ts(15 * 24 * 60), text: '?' }] } });
   const state = emptySlackState();

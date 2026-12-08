@@ -7,8 +7,10 @@
 //      user answered, and the threads they take part in)
 //   2. every touched conversation, every open one and every thread the user posted in lately
 //      (watched for TRACK_MS) is re-read: a DM's channel history, a channel message's thread
-//   3. a conversation is closed when the newest message from a person is the user's, or the user
-//      reacted to it — at once, no model
+//   3. a conversation is closed when the newest message from a person is the user's, the user
+//      reacted to it, or anyone marked it (or a thread's root) done with a check reaction — at
+//      once, no model. A DM's top level includes the threads under its latest messages: a reply
+//      there answers the DM
 //   4. an open conversation whose newest message from someone else is new since it was last handed
 //      to the steward is handed over again (root + last messages)
 //
@@ -34,6 +36,10 @@ export const DIGEST_MESSAGES = 8;
 export const DIGEST_CHARS = 500;
 /** Messages from people handed to the steward per conversation (besides its root). */
 export const STEWARD_MESSAGES = 5;
+/** Reactions that mark a request done, from anyone. */
+export const DONE_REACTIONS = ['white_check_mark', 'heavy_check_mark', 'ballot_box_with_check', 'done', 'check', 'checked'];
+/** A DM's top level is read with the threads under this many of its latest threaded messages. */
+export const DM_THREADS = 5;
 /** A conversation nobody wrote in for this long drops off. */
 export const STALE_MS = 14 * DAY_MS;
 
@@ -57,6 +63,8 @@ export function conversationOf(match) {
   const dm = Boolean(ch.is_im || ch.is_mpim);
   const thread = threadOfPermalink(match.permalink) ?? (match.thread_ts && match.thread_ts !== match.ts ? match.thread_ts : null);
   const label = dm ? (ch.is_mpim ? 'group DM' : 'DM') : `#${ch.name ?? ch.id}`;
+  // A thread in a DM is part of the DM: read with its top level (createSlackPoller's read).
+  if (thread && dm) return { key: `slack:${ch.id}`, channel: ch.id, root: null, dm, label };
   if (thread) return { key: `slack:${ch.id}:${thread}`, channel: ch.id, root: thread, dm, label };
   if (dm) return { key: `slack:${ch.id}`, channel: ch.id, root: null, dm, label };
   return { key: `slack:${ch.id}:${match.ts}`, channel: ch.id, root: match.ts, dm, label };
@@ -67,12 +75,17 @@ export function conversationOf(match) {
  * message from a person is not the user's and the user has not reacted to it; `since` = the
  * messages after the user's last one. Pure.
  */
-export function conversationState(messages, me) {
+export function conversationState(messages, me, root = null) {
   const human = (messages ?? []).filter(isHuman);
   const last = human.at(-1);
   if (!last) return { open: false, reason: 'empty' };
   if (last.user === me) return { open: false, reason: 'answered' };
   if ((last.reactions ?? []).some((r) => (r.users ?? []).includes(me))) return { open: false, reason: 'reacted' };
+  const done = (m) => (m?.reactions ?? []).some((r) => DONE_REACTIONS.includes(String(r.name).split('::')[0]) && (r.users?.length ?? r.count ?? 0) > 0);
+  // Marked done (✅ and the like) by anyone: the newest message, its thread's root, or (in a DM) the
+  // top-level message whose thread it is.
+  const rootOf = last.thread_ts && last.thread_ts !== last.ts ? (messages ?? []).find((m) => m.ts === last.thread_ts) : null;
+  if (done(last) || done(rootOf) || (root && done((messages ?? []).find((m) => m.ts === root)))) return { open: false, reason: 'done' };
   let mine = -1;
   for (let i = human.length - 1; i >= 0; i--) if (human[i].user === me) { mine = i; break; }
   return { open: true, lastOther: last, since: human.slice(mine + 1), answeredBefore: mine >= 0, human };
@@ -104,7 +117,7 @@ export const emptySlackState = () => ({ at: null, me: null, meName: null, base: 
  *   api        lib/slack.mjs createSlackApi with the user token → (method, params) => body
  *   state      the persisted poller state (emptySlackState()), changed in place
  * → { poll(): Promise<{ signals, closed, fresh, fetched, errors }>, signals() }
- *   closed: ref → 'answered' | 'quiet' for conversations that closed in this poll
+ *   closed: ref → 'answered' | 'done' | 'quiet' for conversations that closed in this poll
  *   fresh:  conversations with messages from someone else new since they were last handed over,
  *           `{ ref, label, url, messages: [{ name, me, text }] }` (marked handed over)
  */
@@ -156,7 +169,15 @@ export function createSlackPoller({ api, state, now = Date.now, log = () => {}, 
       return all;
     }
     const r = await api('conversations.history', { channel: c.channel, limit: 30 });
-    return [...(r.messages ?? [])].reverse();
+    const top = [...(r.messages ?? [])].reverse();
+    // The threads under the latest threaded messages: a reply there answers the DM.
+    const threaded = top.filter((m) => m.reply_count > 0).slice(-DM_THREADS);
+    const replies = [];
+    for (const m of threaded) {
+      const t = await api('conversations.replies', { channel: c.channel, ts: m.ts, limit: 200 });
+      replies.push(...(t.messages ?? []).filter((x) => x.ts !== m.ts));
+    }
+    return [...top, ...replies].sort((a, b) => Number(a.ts) - Number(b.ts));
   }
 
   async function pool(list, fn) {
@@ -210,9 +231,9 @@ export function createSlackPoller({ api, state, now = Date.now, log = () => {}, 
     const errors = await pool([...touched.values()], async (c) => {
       const messages = await read(c);
       fetched++;
-      const st = conversationState(messages, me);
+      const st = conversationState(messages, me, c.root);
       if (!st.open) {
-        if (state.convs[c.key]) closed[c.key] = 'answered';
+        if (state.convs[c.key]) closed[c.key] = st.reason === 'done' ? 'done' : 'answered';
         delete state.convs[c.key];
         return;
       }
@@ -238,7 +259,7 @@ export function createSlackPoller({ api, state, now = Date.now, log = () => {}, 
         open: true,
         lastTs: st.lastOther.ts,
         from: state.names[st.lastOther.user] ?? st.lastOther.user,
-        url: permalink(state.base, c.channel, st.lastOther.ts, c.root),
+        url: permalink(state.base, c.channel, st.lastOther.ts, c.root ?? (st.lastOther.thread_ts !== st.lastOther.ts ? st.lastOther.thread_ts : null)),
         answeredBefore: st.answeredBefore,
         digest,
       };
