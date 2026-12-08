@@ -872,6 +872,59 @@ test('history / thread / file: the linked session reads its own conversation, a 
   await assert.rejects(fx.bridge.history({ link: ch.id }), (e) => e.status === 410);
 });
 
+test('read: another conversation by link — a private one labelled with its members and who cannot see it, or nothing read', async (t) => {
+  const fx = fixture(t);
+  const PRIV = 'G0PRIVATE01';
+  const PUB = 'C0PUBLIC001';
+  fx.slack.handlers['bots.info'] = () => ({ bot: { id: 'B1', name: 'Mac Studio' } });
+  const info = {
+    [PRIV]: { id: PRIV, name: 'team-x', is_private: true, is_member: true },
+    [PUB]: { id: PUB, name: 'general', is_private: false, is_member: true, num_members: 40 },
+    C0OUTSIDE01: { id: 'C0OUTSIDE01', name: 'elsewhere', is_member: false },
+    D0OTHERDM01: { id: 'D0OTHERDM01', is_im: true },
+  };
+  fx.slack.handlers['conversations.info'] = ({ channel }) => {
+    if (!info[channel]) throw Object.assign(new SlackError('Slack conversations.info: channel_not_found', 502), { slack: 'channel_not_found' });
+    return { channel: info[channel] };
+  };
+  fx.slack.handlers['conversations.members'] = ({ channel }) => ({ members: channel === PRIV ? ['U1', 'UOWNER', 'UBOT'] : ['U1', 'UOWNER', 'U7', 'U8', 'UBOT'] });
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [{ ts: '1792777100.000001', user: 'U1', text: 'budget numbers' }] });
+  const l = await fx.bridge.link({ session: SID, url: URL_, minutes: 60 });
+
+  const priv = await fx.bridge.read({ link: l.id, session: SID, url: `https://team.slack.com/archives/${PRIV}` });
+  assert.deepEqual(priv.conversation, { id: PRIV, name: 'team-x', kind: 'private', memberCount: 3, members: [{ user: 'U1', name: 'Alex' }, { user: 'UOWNER', name: 'Owner' }] });
+  assert.deepEqual(priv.audience, { connected: 'C0123ABCDEF', missing: 2, notMembers: [{ user: 'U7', name: 'U7' }, { user: 'U8', name: 'U8' }] });
+  assert.equal(priv.order, 'newest first');
+  assert.equal(priv.messages[0].text, 'budget numbers');
+
+  // A message link reads its thread; a public channel carries no member list.
+  const th = await fx.bridge.read({ link: l.id, session: SID, url: `https://team.slack.com/archives/${PUB}/p1792777100000001` });
+  assert.equal(th.conversation.kind, 'public');
+  assert.equal(th.audience, null);
+  assert.equal(th.order, 'oldest first');
+  assert.equal(fx.slack.calls.at(-1).method, 'conversations.replies');
+  assert.equal(fx.slack.calls.at(-1).params.ts, '1792777100.000001');
+
+  // Where the app is not, another DM, another session's connection: nothing read.
+  await assert.rejects(fx.bridge.read({ link: l.id, session: SID, url: 'https://team.slack.com/archives/C0OUTSIDE01' }), (e) => e.status === 403 && /invite it there first \(\/invite @Mac Studio\)/.test(e.message));
+  await assert.rejects(fx.bridge.read({ link: l.id, session: SID, url: 'https://team.slack.com/archives/C0NOWHERE01' }), (e) => e.status === 403);
+  await assert.rejects(fx.bridge.read({ link: l.id, session: SID, url: 'https://team.slack.com/archives/D0OTHERDM01' }), (e) => e.status === 403 && /DM/.test(e.message));
+  await assert.rejects(fx.bridge.read({ link: l.id, session: OTHER, url: `https://team.slack.com/archives/${PUB}` }), (e) => e.status === 403);
+  await assert.rejects(fx.bridge.read({ link: l.id, session: SID, url: 'not a link' }), /not a Slack link/);
+
+  // Fail closed: a private channel whose members cannot be listed is not read.
+  const reads = fx.slack.calls.filter((c) => c.method === 'conversations.history').length;
+  fx.slack.handlers['conversations.members'] = () => {
+    throw Object.assign(new SlackError('Slack conversations.members: missing_scope', 502), { slack: 'missing_scope' });
+  };
+  await assert.rejects(fx.bridge.read({ link: l.id, session: SID, url: `https://team.slack.com/archives/${PRIV}` }), (e) => e.status === 400 && /channels:read and groups:read/.test(e.message));
+  fx.slack.handlers['conversations.info'] = () => {
+    throw Object.assign(new SlackError('Slack conversations.info: missing_scope', 502), { slack: 'missing_scope' });
+  };
+  await assert.rejects(fx.bridge.read({ link: l.id, session: SID, url: `https://team.slack.com/archives/${PUB}` }), /groups:read/);
+  assert.equal(fx.slack.calls.filter((c) => c.method === 'conversations.history').length, reads);
+});
+
 test('a file needs a download (files:read): none set up says so', async (t) => {
   const fx = fixture(t);
   const l = await fx.bridge.link({ session: SID, url: URL_, minutes: 60 });

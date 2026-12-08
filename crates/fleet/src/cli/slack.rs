@@ -467,6 +467,94 @@ pub fn thread(
     Ok(())
 }
 
+/// The head of a `read`: which conversation, and for a private one who may see it and who in the
+/// connected conversation may not — above the messages, so it is read before them.
+fn read_banner(v: &Value) -> String {
+    let c = &v["conversation"];
+    let name = c["name"]
+        .as_str()
+        .map(|n| format!("#{n}"))
+        .unwrap_or_else(|| c["id"].as_str().unwrap_or("?").to_string());
+    let names = |list: &Value, total: u64| {
+        let shown: Vec<String> = list
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|p| {
+                        format!(
+                            "{} ({})",
+                            p["name"].as_str().unwrap_or("?"),
+                            p["user"].as_str().unwrap_or("?")
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let more = total.saturating_sub(shown.len() as u64);
+        let mut s = shown.join(", ");
+        if more > 0 {
+            s.push_str(&format!(" (+{more} more)"));
+        }
+        s
+    };
+    match c["kind"].as_str().unwrap_or("public") {
+        "public" => format!("public channel {name} — anyone in the workspace may read it\n"),
+        kind => {
+            let what = match kind {
+                "dm" => "DM".to_string(),
+                "group-dm" => "group DM".to_string(),
+                _ => format!("channel {name}"),
+            };
+            let total = c["memberCount"].as_u64().unwrap_or(0);
+            let mut out = format!(
+                "PRIVATE {what} — what follows is for its {total} members only: {}\n",
+                names(&c["members"], total)
+            );
+            let a = &v["audience"];
+            let missing = a["missing"].as_u64().unwrap_or(0);
+            if missing == 0 {
+                out.push_str("Everyone in the connected conversation is a member.\n");
+            } else {
+                out.push_str(&format!(
+                    "In the connected conversation but not members ({missing}): {}\n",
+                    names(&a["notMembers"], missing)
+                ));
+                out.push_str(
+                    "Its content stays out of the connected conversation: say only that it exists and where, or ask the person who asked.\n",
+                );
+            }
+            format!("{}", out.trim_end().yellow().bold()) + "\n"
+        }
+    }
+}
+
+/// `fleet slack read <link> <url>`: another conversation the app is in, by link.
+pub fn read(
+    id: &str,
+    url: &str,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    let mut body = read_body(id);
+    body["url"] = json!(url);
+    if let Some(n) = limit {
+        body["limit"] = json!(n);
+    }
+    if let Some(c) = cursor {
+        body["cursor"] = json!(c);
+    }
+    let (status, v) = request("POST", "/api/slack/read", Some(&body))?;
+    ok_or_err(&status, &v)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&v)?);
+    } else {
+        println!("{}", read_banner(&v));
+        print_page(&v, &format!("fleet slack read {id} {url}"));
+    }
+    Ok(())
+}
+
 /// A file name safe to write: no path, no control characters.
 fn safe_name(name: &str) -> String {
     let n: String = name
@@ -799,6 +887,28 @@ mod tests {
         assert_eq!(safe_name("../../etc/passwd"), "_.._etc_passwd");
         assert_eq!(safe_name("plan.png"), "plan.png");
         assert_eq!(safe_name("..."), "file");
+    }
+
+    #[test]
+    fn a_private_read_is_headed_by_its_members_and_who_cannot_see_it() {
+        let v = json!({
+            "conversation": { "id": "G1", "name": "team-x", "kind": "private", "memberCount": 3,
+                "members": [{ "user": "U1", "name": "Ana" }, { "user": "U2", "name": "Bo" }] },
+            "audience": { "connected": "C9", "missing": 2, "notMembers": [{ "user": "U7", "name": "Cid" }] },
+        });
+        let b = read_banner(&v);
+        assert!(b.contains("PRIVATE channel #team-x"), "{b}");
+        assert!(
+            b.contains("for its 3 members only: Ana (U1), Bo (U2) (+1 more)"),
+            "{b}"
+        );
+        assert!(b.contains("not members (2): Cid (U7) (+1 more)"), "{b}");
+        assert!(b.contains("stays out of the connected conversation"), "{b}");
+        let all = json!({ "conversation": { "kind": "private", "name": "x", "memberCount": 1, "members": [] },
+            "audience": { "missing": 0, "notMembers": [] } });
+        assert!(read_banner(&all).contains("Everyone in the connected conversation is a member"));
+        let public = json!({ "conversation": { "kind": "public", "name": "general" } });
+        assert!(read_banner(&public).starts_with("public channel #general"));
     }
 
     #[test]

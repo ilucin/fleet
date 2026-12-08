@@ -84,8 +84,10 @@ with `fleet send`; such a message is the report of the session this one dispatch
   its `command`, used in place of `gh` for those actions; say which identity acted.
 - Joining a Slack thread, channel or DM: `fleet slack connect <url | @person> --for <span>`. The
   duration is the user's to choose. The rules for answering arrive with the connection, and it
-  outlives the session (it sleeps and wakes it), so closing a connected session is safe.
-  `fleet github connect <pr-url>` and `fleet productive connect <task-url>` make a PR's or a
+  outlives the session (it sleeps and wakes it), so closing a connected session is safe. A
+  connected session reads another conversation the app is in with `fleet slack read`; a private
+  channel's content is for its members, so it goes only where everyone reading is one (the read
+  lists them). `fleet github connect <pr-url>` and `fleet productive connect <task-url>` make a PR's or a
   task's follow-ups reach this session.
 - `fleet veranda connect` prints the room's passphrase once: it is for the user and is never
   posted anywhere.

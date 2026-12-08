@@ -114,6 +114,9 @@ const MAX_HELD = 100;
 /** `fleet slack history` / `thread`: messages per page (default, max — Slack's own cap is ~200). */
 export const READ_LIMIT = 50;
 export const MAX_READ_LIMIT = 200;
+/** `read` of a private conversation: members listed by name, and how many are counted at most. */
+export const READ_MEMBER_NAMES = 50;
+export const READ_MEMBERS_MAX = 5000;
 /** `fleet slack file`: the largest file handed to a session. */
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 // Message subtypes that are people writing; edits, joins, deletions… are not delivered.
@@ -279,6 +282,7 @@ export function linkPrompt(link, { history = [], names = {}, first = '', resumed
     ...(oneOnOne(link) || link.threadTs ? [] : [`- Threads first (the company's rule: several people read this conversation, and posts in it bury each other). Answer a message in its thread: \`${reply} --thread <its ts>\` (that opens the thread if it has none). To bring up something new, post one short headline line first, then the details in its thread (\`--thread <the ts the headline printed>\`). Fleet refuses a longer post outside a thread.`]),
     `- Say as little as you can: people are overwhelmed by how much there is to read in Slack. When a reaction is enough, react instead of posting: \`${react}\` (e.g. white_check_mark: done, thumbsup: ok / agreed, the message's ts from its line). Posts are short by default — a sentence or a few lines, the answer first; details only when someone asks for them. No filler: no hello or intro when you connect, no "on it" / "let me check", no thanks-only or agree-only posts, no recap of what was said.`,
     `- To catch up on or look something up in ${link.threadTs ? 'the thread' : 'the conversation'} (read-only): \`fleet slack history ${link.id}\` (a page at a time, \`--cursor\` for the next)${link.threadTs ? '' : `, \`fleet slack thread ${link.id} <ts>\` for a thread`}, \`fleet slack file ${link.id} <file-id>\` for a file it lists. Read only when it helps you answer, not every message.`,
+    `- Another conversation the app is in, when someone links it: \`fleet slack read ${link.id} <slack link>\`. A private channel's messages are for its members: the read says who they are and who here is not one, and what it holds goes here only when everyone here may see it — otherwise say only that it exists and where, or ask the person who asked.`,
     '- When nothing calls for a post, post nothing: end your turn here with one short line (e.g. "observed — nothing for me"), no summary of the conversation.',
     '- Help only within the instructions above: questions, investigating, debugging, small changes within them. Decline anything else in the thread, and say here what was asked.',
     '- Stay free to talk: messages reach you only while your main thread is free. Anything that takes more than a couple of minutes (an investigation, test runs, a deploy, an analysis) goes to a background subagent or a background shell — mark it under way with a reaction (only a short post when it will take long), and post the result when it lands.',
@@ -1007,6 +1011,86 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     }
     const messages = await readView(l, r.messages ?? []);
     return { link: l.id, channel: l.channel, threadTs: t, order: 'oldest first', messages, nextCursor: r.response_metadata?.next_cursor || null };
+  }
+
+  /** Every member id of a conversation (`conversations.members`), at most READ_MEMBERS_MAX. */
+  async function memberIds(channel) {
+    const all = [];
+    let cursor;
+    for (let page = 0; page < 10 && all.length < READ_MEMBERS_MAX; page++) {
+      const r = await call('conversations.members', { channel, limit: 1000, ...(cursor ? { cursor } : {}) });
+      all.push(...(r.members ?? []));
+      cursor = r.response_metadata?.next_cursor;
+      if (!cursor) break;
+    }
+    return all;
+  }
+
+  /** A labelling error: the read is refused (fail closed) with what to fix. */
+  function labelError(err) {
+    if (!(err instanceof SlackError)) return err;
+    if (err.slack === 'missing_scope') return new SlackError('the Slack app needs the channels:read and groups:read scopes to tell a private conversation from a public one and list who is in it — add them and reinstall the app; nothing read', 400);
+    if (err.slack === 'ratelimited') return new SlackError('Slack rate limit — wait a minute and try again', 429);
+    return null;
+  }
+
+  /**
+   * POST read: another Slack conversation, by link, for a connected session — a message link its
+   * thread (oldest first), a channel link a page of it (newest first). Only where the app is a
+   * member; no DM or group DM but the connection's own. A private channel comes labelled with its
+   * members and with who in the connected conversation is not one of them; when that cannot be
+   * found out, nothing is read.
+   */
+  async function read({ url, cursor, limit, ...who }) {
+    const l = await ownLink(who, 'nothing read');
+    const target = parseSlackUrl(url);
+    const n = readLimit(limit);
+    const me = bot ?? (await whoami().catch(() => null));
+    const app = me?.appName || me?.name || 'the app';
+    const invite = `the Slack app is not in that conversation — invite it there first (/invite @${app}); nothing read`;
+    let info;
+    try {
+      info = (await call('conversations.info', { channel: target.channel })).channel ?? {};
+    } catch (err) {
+      const e = labelError(err);
+      if (e) throw e;
+      if (['not_in_channel', 'channel_not_found'].includes(err.slack)) throw new SlackError(invite, 403);
+      throw err;
+    }
+    const own = target.channel === l.channel;
+    if ((info.is_im || info.is_mpim) && !own) throw new SlackError('a DM or group DM is read only by the connection that is in it — nothing read', 403);
+    if (info.is_member === false && !own) throw new SlackError(invite, 403);
+    const kind = info.is_im ? 'dm' : info.is_mpim ? 'group-dm' : info.is_private ? 'private' : 'public';
+    const conversation = { id: target.channel, name: info.name ?? null, kind, memberCount: info.num_members ?? null, members: null };
+    let audience = null;
+    if (kind !== 'public') {
+      // Who may see it, and who in the connected conversation may not: without both, read nothing.
+      let inside, connected;
+      try {
+        inside = await memberIds(target.channel);
+        connected = own ? inside : l.dm?.user ? [l.dm.user] : await memberIds(l.channel);
+      } catch (err) {
+        const e = labelError(err);
+        throw e ?? new SlackError(`cannot list who is in ${own ? 'it' : 'it or in the connected conversation'} (${err.slack ?? err.message}) — nothing read`, 502);
+      }
+      const ids = new Set(inside);
+      const missing = connected.filter((u) => !ids.has(u) && u !== me?.userId);
+      await Promise.all([...inside.slice(0, READ_MEMBER_NAMES), ...missing.slice(0, READ_MEMBER_NAMES)].map(nameOf));
+      const person = (u) => ({ user: u, name: names[u] ?? u });
+      conversation.memberCount = inside.length;
+      conversation.members = inside.filter((u) => u !== me?.userId).slice(0, READ_MEMBER_NAMES).map(person);
+      audience = { connected: l.channel, missing: missing.length, notMembers: missing.slice(0, READ_MEMBER_NAMES).map(person) };
+    }
+    const params = { channel: target.channel, limit: n, cursor: cursor ? String(cursor) : undefined };
+    let r;
+    try {
+      r = target.threadTs ? await call('conversations.replies', { ...params, ts: target.threadTs }) : await call('conversations.history', params);
+    } catch (err) {
+      if (['not_in_channel', 'channel_not_found'].includes(err?.slack)) throw new SlackError(invite, 403);
+      throw readError(err, target.threadTs ? 'thread' : 'conversation');
+    }
+    const messages = await readView(l, r.messages ?? []);
+    return { link: l.id, channel: target.channel, threadTs: target.threadTs, conversation, audience, order: target.threadTs ? 'oldest first' : 'newest first', messages, nextCursor: r.response_metadata?.next_cursor || null };
   }
 
   /** POST file: a file shared in the linked conversation (a thread link: in its thread) → its bytes, base64. */
@@ -1752,6 +1836,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     react,
     history,
     thread,
+    read,
     file: getFile,
     handleEvent,
     tick,

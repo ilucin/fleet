@@ -203,8 +203,8 @@ const VERANDA_ACTIONS = new Set(['link', 'unlink', 'extend', 'keep', 'reply', 'h
 const VERANDA_FROM_PANE = new Set(['reply', 'history', 'poll', 'polls', 'poll-close', 'poll-vote']);
 const GITHUB_UNLINK_ROUTE = /^\/api\/github\/links\/([^/]+)\/(unlink|keep)$/;
 const PRODUCTIVE_UNLINK_ROUTE = /^\/api\/productive\/links\/([^/]+)\/(unlink|keep)$/;
-/** `fleet slack history | thread | file`: the linked session reads its conversation (read-only). */
-const SLACK_READS = new Set(['history', 'thread', 'file']);
+/** `fleet slack history | thread | read | file`: the linked session reads its conversation, or another by link (read-only). */
+const SLACK_READS = new Set(['history', 'thread', 'read', 'file']);
 const SLACK_ACTIONS = new Set(['/api/slack/link', '/api/slack/reply', '/api/slack/react', ...[...SLACK_READS].map((a) => `/api/slack/${a}`)]);
 const DORMANT_ROUTE = /^\/api\/hosts\/([^/]+)\/dormant(?:\/(restore|forget|messages))?$/;
 /** A restore types launch lines into new tmux panes; `--all` may bring back many sessions. */

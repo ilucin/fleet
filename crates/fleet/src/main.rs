@@ -1012,6 +1012,25 @@ enum SlackCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Read another Slack conversation the app is in, by link: a message link its thread, a channel
+    /// link a page of it. A private channel's messages are for its members: the answer lists them and
+    /// who in the connected conversation is not one, and its content goes into the connected
+    /// conversation only when everyone there may see it — else say only that it exists and where
+    Read {
+        /// The connection id (sl-xxxxxx)
+        #[arg(value_name = "CONNECTION")]
+        link: String,
+        /// A Slack link: a message (its thread) or a channel
+        url: String,
+        /// Messages per page (1–200, default 50)
+        #[arg(long)]
+        limit: Option<u32>,
+        /// The next page: the cursor the previous page printed
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Claude Code PreToolUse hook (matcher `AskUserQuestion`): deny the prompt while this
     /// session is connected to Slack, where it cannot be answered (reads the hook JSON on stdin)
     Guard,
@@ -2074,6 +2093,13 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 cursor,
                 json,
             } => slack_cmd::thread(&link, &ts, limit, cursor.as_deref(), json)?,
+            SlackCmd::Read {
+                link,
+                url,
+                limit,
+                cursor,
+                json,
+            } => slack_cmd::read(&link, &url, limit, cursor.as_deref(), json)?,
             SlackCmd::File {
                 link,
                 file,

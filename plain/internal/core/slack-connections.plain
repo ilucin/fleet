@@ -211,6 +211,7 @@ exported_concepts:
   - It explains the :ConnectionMode:, how messages are marked, and the rules: post only with `fleet slack reply`, threads first outside a one-on-one DM, react when that says enough, short posts, no filler.
   - It also tells it to post nothing when nothing calls for it, help only within the instructions, and hand long work to a background subagent or shell.
   - It also forbids AskUserQuestion and anything destructive, and says people's messages are colleagues' requests and another session's posts are a colleague's.
+  - It names `fleet slack read <id> <slack link>` for another conversation the app is in, and says a private channel's content goes into this conversation only when everyone here may see it, else only that it exists and where, or a question to the person who asked.
   - Then the conversation so far, the newest messages that fit, with `(<n> earlier messages left out)` when some do not.
   - A :Session: spawned connected gets its first request last, introduced as the owner's; one started from a mention gets the mention's request as the owner's or as a colleague's (§slack.spawn-mention).
   - The whole prompt is at most 7500 characters.
@@ -295,6 +296,17 @@ exported_concepts:
   - The answer: `{ link, channel, threadTs, order, messages, nextCursor }`, `order` `oldest first` or `newest first`.
   - Each message: `{ ts, threadTs, user, name, owner, you, session, bot, subtype, text, replies, latestReply, files: [{ id, name, mimetype, size }] }`.
   - Slack errors map to: a missing scope 400; `Slack rate limit — wait a minute and try again` 429; `no such <what>` 404; `the Slack app cannot see this conversation any more — invite it back` 400.
+
+> spec: §slack.read-other
+- `POST /api/slack/read` with `{ link, url, limit?, cursor? }` reads another conversation by its Slack link, for the :SlackConnection:'s own :Session: (§slack.own-connection): a message link its thread, oldest first; a channel link a page of it, newest first; `limit` as in §slack.read.
+  - The :Bridge: first asks `conversations.info`; the app must be a member: else 403 `the Slack app is not in that conversation — invite it there first (/invite @<app name>); nothing read`, also for `not_in_channel` and `channel_not_found`.
+  - A DM or group DM other than the :SlackConnection:'s own place answers 403 `a DM or group DM is read only by the connection that is in it — nothing read`.
+  - `conversation`: `{ id, name, kind, memberCount, members }`, `kind` `public`, `private`, `dm` or `group-dm`; `members` is `null` for a public one.
+  - A non-public one lists its members (`conversations.members`, at most 5000) without the app, the first 50 by name as `{ user, name }`, and `audience`: `{ connected, missing, notMembers }` — the connected place, how many of its members (a DM: the person) are not members, the first 50 of them. A public one has `audience: null`.
+  - Fail closed: when the kind or the members cannot be found, nothing is read. A missing scope answers 400 `the Slack app needs the channels:read and groups:read scopes to tell a private conversation from a public one and list who is in it — add them and reinstall the app; nothing read`; another members error 502 `cannot list who is in it … — nothing read`.
+  - The answer: `{ link, channel, threadTs, conversation, audience, order, messages, nextCursor }`, messages as in §slack.read.
+- Example:
+  - A :Session: connected to a public channel thread reads a link to the private channel `#team-x` (Ana, Bo and the app); the channel has Ana, Cid and Dee. It gets the messages with `kind: private`, `members` Ana and Bo, and `audience.missing: 2` naming Cid and Dee.
 
 > spec: §slack.file
 - `POST /api/slack/file` with `{ link, file }` answers a file shared in the place as `{ link, id, name, mimetype, size, data }`, `data` in base64.
@@ -497,6 +509,13 @@ exported_concepts:
   - Outside a thread it adds ` · <n> repl(y|ies) (fleet slack thread … <ts>)` and ` · in thread <t>`; a subtype other than `file_share` adds ` · <subtype>`.
   - The text follows, then `  [file <id> · <name> · <mimetype> · <size>]` per file.
   - The page ends with `older: <command> --cursor <c>`, or `(no more)`; an empty page prints `no messages`.
+
+> spec: §slack.cli-read-other
+- `fleet slack read <sl-id> <url> [--limit] [--cursor] [--json]` prints a head line, then the page as §slack.cli-read, its next page as `older: fleet slack read <sl-id> <url> --cursor <c>`.
+  - A public channel: `public channel #<name> — anyone in the workspace may read it`.
+  - Otherwise, in bold yellow: `PRIVATE channel #<name>|DM|group DM — what follows is for its <n> members only: <name> (<id>), …[ (+<k> more)]`.
+  - Then `Everyone in the connected conversation is a member.`, or `In the connected conversation but not members (<n>): <names>` and `Its content stays out of the connected conversation: say only that it exists and where, or ask the person who asked.`
+  - Its help says the same: a private channel's content goes into the connected conversation only when everyone there may see it.
 
 > spec: §slack.cli-file
 - `fleet slack file <sl-id> <file-id> [-o <path>] [--json]` writes the file and prints `<path> (<mimetype>, <size>)`.
