@@ -70,6 +70,7 @@ requires:
 - A :Digest: is due when there are pending :StewardEvent: entries and the last one went at least `digestMinutes` ago in working time, else `digestMinutesOff` ago.
   - Working time is `workHours` on a `workDays` day, local time on the :InboxHost:.
   - Refresh makes it due at once.
+  - When the last :Digest: was cut at its 6000 characters, the next is due as soon as that one left the prompt queue, whatever the time since.
   - While a :Digest: still waits in the :Steward:'s prompt queue, no other is queued; new events stay pending.
   - Without a live :Steward: events stay pending.
 

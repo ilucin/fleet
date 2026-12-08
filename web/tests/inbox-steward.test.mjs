@@ -73,6 +73,7 @@ test('§stew.digest-when: work time 10 min, outside 60, refresh at once, nothing
   assert.equal(digestDue({ pending: 1, lastDigestAt: TUE(20), now: TUE(20, 30), settings: s }), false);
   assert.equal(digestDue({ pending: 1, lastDigestAt: TUE(20), now: TUE(21), settings: s }), true);
   assert.equal(digestDue({ pending: 1, lastDigestAt: TUE(10), now: TUE(10, 1), settings: s, force: true }), true);
+  assert.equal(digestDue({ pending: 1, lastDigestAt: TUE(20), now: TUE(20, 1), settings: s, backlog: true }), true, 'a cut digest: the rest at once');
 });
 
 function rig({ now = TUE(10), live = true, status = 'idle', listFails = null, bot: botOver = undefined, runFails = null } = {}) {
@@ -182,6 +183,16 @@ test('§stew.calendar-task, §stew.mail-task, §stew.new-day, §stew.digest-text
   assert.equal(queued.length, 1);
   assert.match(queued[0].text, /Rules:\n- Rule close #1/);
   assert.equal(state.pending.length, 0);
+  assert.equal(state.backlog, false);
+  for (let i = 0; i < 50; i++) s.add('rule', `Rule close #${i} “${'x'.repeat(200)}”`);
+  queued.length = 0;
+  clock.t += 60e3; // a minute later: within digestMinutes, but the first cut leaves a backlog
+  await s.tick({ force: true });
+  assert.equal(state.backlog, true);
+  queued.length = 0;
+  clock.t += 60e3;
+  await s.tick();
+  assert.equal(queued.length, 1, 'the rest goes as soon as the cut one was taken');
 });
 
 test('§stew.say-route: types at once when idle, joins a waiting digest, checks text and a missing steward', async () => {

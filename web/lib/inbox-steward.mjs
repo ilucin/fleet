@@ -151,9 +151,10 @@ export function slackEventText(conv) {
 }
 
 /** §stew.digest-when. Pure. */
-export function digestDue({ pending, lastDigestAt, now, settings, force = false }) {
+export function digestDue({ pending, lastDigestAt, now, settings, force = false, backlog = false }) {
   if (!pending) return false;
-  if (force || !lastDigestAt) return true;
+  // backlog: the last digest was cut at DIGEST_CHARS — the rest follows once it was taken.
+  if (force || backlog || !lastDigestAt) return true;
   const every = (inWorkTime(now, settings) ? settings.digestMinutes : settings.digestMinutesOff) * 60 * 1000;
   return now - lastDigestAt >= every;
 }
@@ -285,11 +286,12 @@ export function createSteward({ dir, config, settings, state, save = () => {}, f
       addTasks();
       if (!s || !s.session_id || String(s.session_id).startsWith('pid-')) return;
       if (await digestWaiting(s)) return;
-      if (!digestDue({ pending: state.pending.length, lastDigestAt: state.lastDigestAt, now: now(), settings, force })) return;
+      if (!digestDue({ pending: state.pending.length, lastDigestAt: state.lastDigestAt, now: now(), settings, force, backlog: Boolean(state.backlog) })) return;
       const { text, used } = digestText(state.pending, now());
       const r = await queue.add(s, { text });
       state.queued = { sid: s.session_id, id: r.item.id };
       state.pending.splice(0, used);
+      state.backlog = state.pending.length > 0;
       state.lastDigestAt = now();
       save();
     })().finally(() => {
