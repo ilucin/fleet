@@ -228,6 +228,7 @@ pub fn link(
                 .clone()
                 .ok_or_else(|| Error::Other(format!("{} has no session id yet", s.headline())))?;
             body["session"] = json!(id);
+            from_pane(&mut body);
         }
         None => {
             let pane = crate::core::done::own_pane_from_env(None).ok_or_else(|| {
@@ -742,7 +743,16 @@ impl SpawnLink {
         if let Some(b) = &self.bot {
             body["bot"] = json!(b);
         }
+        from_pane(&mut body);
         body
+    }
+}
+
+/// `fromPane` on a connect made from inside a session: the bridge limits a session a Slack mention
+/// started to its own channel (plain §slack.self-connect), whichever session it connects.
+fn from_pane(body: &mut Value) {
+    if let Some(pane) = crate::core::done::own_pane_from_env(None) {
+        body["fromPane"] = json!(pane);
     }
 }
 

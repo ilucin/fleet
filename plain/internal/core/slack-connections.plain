@@ -174,7 +174,8 @@ exported_concepts:
 
 > spec: §slack.connect
 - `POST /api/slack/link` connects a :Session: to a Slack place and answers the :SlackConnection: view.
-  - Body: `{ host, session | pane | tmuxSession, url, minutes, task?, mode?, keep?, first?, firstFrom?, firstTs?, bot? }`; `url` may name a person (§slack.person); `user` may name one too.
+  - Body: `{ host, session | pane | tmuxSession, url, minutes, task?, mode?, keep?, first?, firstFrom?, firstTs?, bot?, fromPane? }`; `url` may name a person (§slack.person); `user` may name one too.
+  - `fromPane`: the pane of the :Session: the request comes from, which the :FleetCli: sends when it runs inside one (§slack.self-connect).
   - `bot`: the resident bot whose connection this is (§slack.resident).
   - The :Session: is found on `host` (default :ThisHost:) by session id, pane id or tmux session.
   - The :Bridge: reads the place first: a thread's first 31 messages (`conversations.replies`), or a channel's or DM's last 10.
@@ -196,6 +197,16 @@ exported_concepts:
   - `bot` not a bot name (a letter or digit, then up to 63 of letters, digits, `.`, `_`, `-`): `bot must be a bot name (letters, digits, ., _ or -)`.
   - The app cannot read the place (`not_in_channel`, `channel_not_found`, `thread_not_found`): 400 `the Slack app cannot see this conversation — invite it there first (/invite @<app>, or add it to the DM)`.
   - A missing read scope: 400 `the Slack app is missing a scope to read this conversation (channels/groups/im/mpim:history)`.
+
+> spec: §slack.self-connect
+- A connect from inside a :Session: that a Slack mention started may connect only to places in the channels of that :Session:'s active :SlackConnection: items.
+  - The calling :Session: is the one in `pane`, else in `fromPane`, on `host`; it was started by a mention when one of its active :SlackConnection: items carries `startedBy`.
+  - Any other place (another channel, a DM, a person) is refused with 403 `a session started from a Slack mention connects only within its own channel (<#C…>) — anywhere else only the owner can connect it`, whichever :Session: it would connect.
+  - A connect with no calling :Session: (the owner's terminal, the :WebUi:, a bot's tick) and one from a :Session: no mention started have no such limit.
+  - The :SlackIntro: of a :SlackConnection: with `startedBy` says the :Session: manages its own connection within the channel (the whole channel or one of its threads) and that only the owner connects it anywhere else.
+
+  ***acceptance tests***
+  - Ana's mention in a thread of `#dev` started `sl-1a2b3c`. Its :Session: runs `fleet slack connect <#dev link> --for 1w`: connected. It then runs `fleet slack connect <#ops link> --for 1d`: refused with 403, and nothing is stored.
 
 > spec: §slack.renew
 - Connecting the same :Session: to the same channel and thread again renews its :SlackConnection: instead of adding one.
@@ -428,6 +439,7 @@ exported_concepts:
 - A mention of the app that no active :SlackConnection: takes starts a :Session:, when `slack.spawn` is set and the author may: a top-level mention one connected to the whole channel, a mention in a thread one connected to that thread.
   - A thread's own :SlackConnection: takes every message of that thread.
   - A whole-channel :SlackConnection: takes the channel's top-level messages, and the messages of a thread it posted in or that its starting mention (`startedBy.ts`) is the root of; a mention in any other thread of its channel starts a thread :Session: there.
+  - A resident's :SlackConnection: (`bot`, §slack.resident) takes every thread of its channel that has no :SlackConnection: of its own: a mention there starts nothing.
   - Until that :Session: is connected, the mention reaches the whole-channel :SlackConnection: as context only, marked `(a new session is opening for this thread and answers there — context for you)`, and never wakes it.
   - A channel :Session: started this way is in `mention` mode whatever `slack.spawn.mode` says; its `task` defaults to `help <name>, who started this session from Slack, and whoever mentions you in this channel next, each in their message's thread`; its :SlackIntro: names the starting message's ts and says to answer in that message's thread.
   - One channel :Session: starts per channel at a time; a reply in the starting message's thread while it starts or is held starts nothing more.

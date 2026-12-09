@@ -205,7 +205,10 @@ connects itself (`fleet slack connect <url> --for 2h`).
 (`anyone` or user ids; default you only)), a mention of the app that no session takes opens a new
 session on that host, the message as its first request: a top-level mention opens one connected to
 the whole channel (mention mode), which then takes the channel's top-level mentions and its own
-threads; a mention in any other thread opens one connected to that thread ([spec](../plain/internal/core/slack-connections.plain)). The web UI's Settings → Slack turns it on and off per
+threads; a mention in any other thread opens one connected to that thread. A resident bot's channel
+connection keeps every thread of its channel. A session a mention started may change its own
+connection within its channel (`fleet slack connect` to the channel or a thread of it); any other
+channel or DM is refused, only you connect it there ([spec](../plain/internal/core/slack-connections.plain)). The web UI's Settings → Slack turns it on and off per
 Slack app (bridge) and sets host, directory, model, duration and who may — live, no restart.
 
 ### Veranda connections

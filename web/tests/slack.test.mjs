@@ -1779,3 +1779,47 @@ test('§slack.spawn-mention: a top-level mention opens a session for the whole c
   await settle();
   assert.equal(spawns.length, 2);
 });
+
+test('§slack.spawn-mention: a resident takes every thread of its channel; a mention there opens nothing', async (t) => {
+  const spawns = [];
+  const fx = fixture(t, {
+    settings: { owner: 'UOWNER', spawn: { from: 'anyone' } },
+    spawn: async (host, body) => (spawns.push({ host, body }), { name: 'job' }),
+  });
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  await fx.bridge.link({ session: SID, url: CHANNEL_URL, minutes: 'forever', mode: 'proactive', host: 'h', bot: 'ci-resident' });
+  await fx.bridge.handleEvent({ type: 'message', channel: 'C0123ABCDEF', ts: '1792778600.000002', thread_ts: '1792778600.000001', user: 'U1', text: '<@UBOT> why did this fail?' });
+  await settle();
+  assert.equal(spawns.length, 0);
+  fx.advance(10_000);
+  await fx.bridge.tick();
+  fx.advance(10_000);
+  await fx.bridge.tick();
+  assert.match(fx.sent.at(-1).text, /why did this fail\?/);
+  assert.doesNotMatch(fx.sent.at(-1).text, /new session is opening/);
+});
+
+test('§slack.self-connect: a session a Slack mention started connects only within its channel; the owner and other sessions anywhere', async (t) => {
+  const fx = fixture(t);
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  const OTHER_CHANNEL = 'https://team.slack.com/archives/C0999ZZZZZZ';
+  // Started from a mention in a thread of C0123ABCDEF.
+  await fx.bridge.link({ session: SID, url: URL_, minutes: '1d', host: 'h', first: 'help', firstFrom: 'U1' });
+  // From inside itself: the whole channel and another thread of it, yes.
+  const chan = await fx.bridge.link({ pane: '%5', url: CHANNEL_URL, minutes: '1d', host: 'h' });
+  assert.equal(chan.channel, 'C0123ABCDEF');
+  await fx.bridge.link({ pane: '%5', url: 'https://team.slack.com/archives/C0123ABCDEF/p1792778700000001', minutes: '1d', host: 'h' });
+  // Another channel, a DM, or another session pushed there from inside it: refused.
+  await assert.rejects(fx.bridge.link({ pane: '%5', url: OTHER_CHANNEL, minutes: '1d', host: 'h' }), (err) => err.status === 403 && /only within its own channel \(<#C0123ABCDEF>\)/.test(err.message));
+  await assert.rejects(fx.bridge.link({ pane: '%5', url: '@UOWNER', minutes: '1d', host: 'h' }), (err) => err.status === 403);
+  await assert.rejects(fx.bridge.link({ session: OTHER, fromPane: '%5', url: OTHER_CHANNEL, minutes: '1d', host: 'h' }), (err) => err.status === 403);
+  // The owner (no pane of a session), or a session no mention started: anywhere.
+  await fx.bridge.link({ session: SID, url: OTHER_CHANNEL, minutes: '1d', host: 'h' });
+  const fx2 = fixture(t);
+  fx2.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  await fx2.bridge.link({ session: SID, url: URL_, minutes: '1d', host: 'h' });
+  await fx2.bridge.link({ pane: '%5', url: OTHER_CHANNEL, minutes: '1d', host: 'h' });
+  // Its intro says it may manage its connection within the channel.
+  await fx.bridge.tick();
+  assert.match(fx.sent.find((x) => x.id === SID).text, /you manage your own connection within this channel/);
+});
