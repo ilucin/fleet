@@ -274,7 +274,7 @@ function NewSessionForm({
   // in with the link's intro, so the session never works on it before it knows it is in Slack.
   const slack = useSlack()
   const [slackUrl, setSlackUrl] = useState('')
-  const [slackMinutes, setSlackMinutes] = useState<SlackMinutes>(240)
+  const [slackMinutes, setSlackMinutes] = useState<SlackMinutes>('forever')
   const [slackMode, setSlackMode] = useState<'mention' | 'proactive'>('mention')
   // Later: a local `YYYY-MM-DDTHH:MM` the session is scheduled for (`fleet schedule`); null = now.
   const [laterAt, setLaterAt] = useState<string | null>(null)

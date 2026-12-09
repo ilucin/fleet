@@ -82,8 +82,8 @@ with `fleet send`; such a message is the report of the session this one dispatch
   as done and the user closes it. `fleet ask-done <target>` asks another session to do the same.
 - Acting as a GitHub identity on request ("comment as the bot"): `fleet gh-identity list` gives
   its `command`, used in place of `gh` for those actions; say which identity acted.
-- Joining a Slack thread, channel or DM: `fleet slack connect <url | @person> --for <span>`. The
-  duration is the user's to choose. The rules for answering arrive with the connection, and it
+- Joining a Slack thread, channel or DM: `fleet slack connect <url | @person>`, until disconnected
+  unless the user names a span (`--for <span>`). The rules for answering arrive with the connection, and it
   outlives the session (it sleeps and wakes it), so closing a connected session is safe. A
   connected session reads another conversation the app is in with `fleet slack read` (a link or a channel); a private
   channel's content is for its members, so it goes only where everyone reading is one (the read

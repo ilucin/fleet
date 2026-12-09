@@ -476,7 +476,7 @@ export function verandaConfig(raw, { self = DEFAULT_SELF, env = {}, home = os.ho
  * session there, linked to that thread (lib/slack.mjs). Read only on the bridge's own server.
  * `{ host?, dir?, model?, harness?, ghIdentity?, minutes?, mode?, task?, from? }` —
  * `host` (default: this one) is where it opens, `dir` a spawn dir there (`~/…` is that host's
- * home; none = its first), `minutes` the link's duration (default `1d`), `from` who may start one:
+ * home; none = its first), `minutes` the link's duration (default `forever`), `from` who may start one:
  * `"anyone"` in a channel the app is in, or a list of Slack user ids (default: `[owner]`).
  */
 /** Minutes a connected session idles before it sleeps, when its connection sets none. */
@@ -518,7 +518,7 @@ export function slackSpawn(raw) {
     else if (Array.isArray(raw.from) && raw.from.every((u) => typeof u === 'string' && SLACK_USER_RE.test(u.trim()))) from = raw.from.map((u) => u.trim());
     else throw new Error('config.slack.spawn.from must be "anyone" or a list of Slack user ids (U…)');
   }
-  let minutes = '1d';
+  let minutes = 'forever';
   if (raw.minutes != null && raw.minutes !== '') {
     if (typeof raw.minutes !== 'string' && typeof raw.minutes !== 'number') throw new Error('config.slack.spawn.minutes must be a duration like 1d, 2h, 90, or "forever"');
     minutes = raw.minutes;

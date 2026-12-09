@@ -1068,7 +1068,7 @@ export function createApi({
   async function slackHere(action, id, body) {
     try {
       if (action === 'status') return { host: config.self, ...(await slack.status()) };
-      if (action === 'unlink') return await slack.unlink(id);
+      if (action === 'unlink') return await slack.unlink(id, { fromPane: body?.fromPane ?? null, host: replyHost(body) });
       if (action === 'keep') return await slack.setKeep(id, body?.keep ?? null);
       if (action === 'relink') {
         const link = await slack.relink(id, { minutes: body?.minutes ?? undefined });

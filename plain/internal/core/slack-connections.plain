@@ -361,7 +361,16 @@ exported_concepts:
   - The ended list keeps the last 20, newest first.
 
 > spec: §slack.unlink
-- `POST /api/slack/links/:id/unlink` ends one now and answers its view; an unknown active one answers 404 `no active connection <id>`.
+- `POST /api/slack/links/:id/unlink` with `{ fromPane?, host? }` ends one now and answers its view; an unknown active one answers 404 `no active connection <id>`.
+
+> spec: §slack.self-disconnect
+- Anyone in a :SlackConnection:'s conversation may ask its :Session: to leave it: the :SlackIntro: says to disconnect then with `fleet slack disconnect <id>`, which posts nothing in Slack.
+  - An unlink from inside a :Session: that a Slack mention started (`fromPane` on `host`, §slack.self-connect) ends only that :Session:'s own :SlackConnection: items; another's answers 403 `a session started from a Slack mention disconnects only its own connections — <id> is <session name>'s`.
+  - An unlink with no calling :Session: or from a :Session: no mention started has no such limit.
+  - A resident's :SlackConnection: (§slack.resident) that its :Session: ends is connected again by the bot's tick.
+
+  ***acceptance tests***
+  - Bo writes `<@app> please leave this thread` in the thread of `sl-1a2b3c`, which Ana's mention started. Its :Session: runs `fleet slack disconnect sl-1a2b3c`: the connection ends, nothing is posted, and Bo's next mention there starts a new :Session:.
 
 > spec: §slack.relink
 - `POST /api/slack/links/:id/relink` with `{ minutes? }` connects the same :Session: to the same place again, with its `task`, `mode`, `keep`, DM and permalink.
@@ -432,7 +441,7 @@ exported_concepts:
   - Not an object: `config.slack.spawn must be an object { host, dir, model, harness, minutes, mode, task, from }`.
   - String fields are trimmed; a non-string fails with `config.slack.spawn.<key> must be a string`.
   - `host` defaults to the :Bridge:'s :Host:; `dir` is a spawn directory there (`~/…` is that :Host:'s home), default its first.
-  - `minutes` defaults to `1d`; it must be a string or number (`config.slack.spawn.minutes must be a duration like 1d, 2h, 90, or "forever"`).
+  - `minutes` defaults to `forever`; it must be a string or number (`config.slack.spawn.minutes must be a duration like 1d, 2h, 90, or "forever"`).
   - `from`: `"anyone"` or a list of user ids `[UW][A-Z0-9]+`, default the owners (`config.slack.spawn.from must be "anyone" or a list of Slack user ids (U…)`).
 
 > spec: §slack.spawn-mention
@@ -478,7 +487,7 @@ exported_concepts:
 
 > spec: §slack.spawn-cli
 - `fleet spawn --slack <url | @person> [--slack-for <duration>] [--slack-task <text>] [--slack-proactive]` starts a tmux :Session: with no prompt, then connects it.
-  - `--slack-for` defaults to `2h`; `--slack` cannot go with `--from`; the other `--slack-…` flags need `--slack`.
+  - `--slack-for` defaults to `forever`; `--slack` cannot go with `--from`; the other `--slack-…` flags need `--slack`.
   - :ThisHost: must run the Slack :Bridge:: else it fails with `Slack connections are off: <error>` or `only sessions on <host> can be connected to Slack — spawn there: fleet -H <host> spawn …`.
   - The connect is retried every second for up to 45 seconds; it then prints `connected: <line>` (§slack.cli-list).
   - A failed connect fails with `<tmux session> started, but connecting it to Slack failed: <error> — its prompt was not sent`.
@@ -540,13 +549,14 @@ exported_concepts:
   - A line: `<id>  <session name>  until <%H:%M | %a %-d %b %H:%M | disconnected>  <mode>[  asleep |  sleeps after <n>d|h|m idle]  <permalink | DM with <name>>`, and `task: <task>` below when set.
 
 > spec: §slack.cli-connect
-- `fleet slack connect <url | @person> --for <duration> [--session <target>] [--task <text>] [--keep <duration>] [--proactive] [--json]` (alias `link`) connects a :Session:.
+- `fleet slack connect <url | @person> [--for <duration>] [--session <target>] [--task <text>] [--keep <duration>] [--proactive] [--json]` (alias `link`) connects a :Session:.
+  - `--for` defaults to `forever`.
   - Without `--session` it is the :Session: of the caller's pane (§slack.cli-own-pane); with none it fails with `not inside a tmux session — name the session to connect: --session <target>`.
   - `--session` resolves by :TargetResolution:; one without a session id fails with `<headline> has no session id yet`.
   - It prints `connected: <line>` or `renewed: <line>`; `--json` prints the view.
 
 > spec: §slack.cli-disconnect
-- `fleet slack disconnect <sl-id> [--json]` (alias `unlink`) prints `disconnected <id>`.
+- `fleet slack disconnect <sl-id> [--json]` (alias `unlink`) prints `disconnected <id>`; run inside a :Session:, it sends that :Session:'s pane and :Host: as `fromPane` and `host` (§slack.self-disconnect).
 
 > spec: §slack.cli-reply
 - `fleet slack reply <sl-id> <text> [--thread <ts>] [--json]` prints `posted in Slack (<id>), ts <ts>` and the permalink below.
@@ -591,7 +601,7 @@ exported_concepts:
 - `Connect` in the :ConnectionsSection: takes one input, and the kind is told from what is pasted, or picked.
   - A PR link or `owner/repo#n` is GitHub; a Productive task URL is Productive; a Slack link or `@…` is Slack.
   - A kind is offered only when its :Bridge: is on.
-  - Slack shows the duration (`1h`, `4h`, `8h`, `1d`, `1w`, `Always`; default `1h`) and the mode (`When mentioned`, `Proactive`).
+  - Slack shows the duration (`1h`, `4h`, `8h`, `1d`, `1w`, `Always`; default `Always`) and the mode (`When mentioned`, `Proactive`).
   - Every kind shows `Sleep after idle` (`Default`, `15m`, `30m`, `1h`, `4h`, `1d`, `Never`) and instructions (at most 1000 characters).
   - A failure shows a toast `<action> failed` with the error.
 
@@ -610,5 +620,5 @@ exported_concepts:
   - Saved but not everywhere shows `Saved, but not everywhere` with each failed :Host:.
 
 > spec: §slack.ui-settings
-- Settings → Slack (`Sessions from Slack`) turns `slack.spawn` on and off per Slack :Bridge: and sets its host, directory, model, duration (`2h`, `8h`, `1d`, `1w`) and who may start one, through §slack.spawn-put.
+- Settings → Slack (`Sessions from Slack`) turns `slack.spawn` on and off per Slack :Bridge: and sets its host, directory, model, duration (`2h`, `8h`, `1d`, `1w`, `Always`; `Always` when turned on) and who may start one, through §slack.spawn-put.
   - Turning it on sets this :Host:, its first spawn dir, `1d`, and the owners.

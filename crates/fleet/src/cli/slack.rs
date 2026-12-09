@@ -264,7 +264,7 @@ pub fn unlink(id: &str, json: bool) -> Result<()> {
             "/api/slack/links/{}/unlink",
             crate::cli::brief::path_segment(id)
         ),
-        Some(&json!({})),
+        Some(&unlink_body()),
     )?;
     ok_or_err(&status, &v)?;
     if json {
@@ -273,6 +273,17 @@ pub fn unlink(id: &str, json: bool) -> Result<()> {
         println!("disconnected {}", id.bold());
     }
     Ok(())
+}
+
+/// The body of a disconnect: from inside a session, its pane and host (the bridge lets a session a
+/// Slack mention started end only its own connections: plain §slack.self-disconnect).
+fn unlink_body() -> Value {
+    let mut body = json!({});
+    from_pane(&mut body);
+    if body.get("fromPane").is_some() {
+        body["host"] = json!(crate::core::config::get().self_name());
+    }
+    body
 }
 
 /// `fleet slack reply <link> <text> [--thread <ts>]`: post in the linked thread.

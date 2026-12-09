@@ -10,7 +10,7 @@ import { refreshSlack, useSlack } from '@/hooks/useSlack'
 import { spawnTargets } from '@/lib/sessions'
 import { cn } from '@/lib/utils'
 
-const DURATIONS = ['2h', '8h', '1d', '1w'] as const
+const DURATIONS = ['2h', '8h', '1d', '1w', 'forever'] as const
 const select = 'h-8 w-full rounded-lg border bg-card px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
 const segItem =
   'h-9 flex-1 gap-1.5 rounded-md px-3 text-[0.8125rem] text-muted-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-sm dark:data-[state=on]:bg-accent'
@@ -72,7 +72,7 @@ function BridgeCard({ bridge }: { bridge: SlackBridge }) {
   const patch = (p: Partial<SlackSpawn>) => cur && void save({ ...cur, ...p })
   const turnOn = () => {
     const host = targets.some((t) => t.name === bridge.host) ? bridge.host : (targets[0]?.name ?? bridge.host)
-    void save({ host, dir: targets.find((t) => t.name === host)?.dirs[0]?.path ?? null, minutes: '1d', from: null })
+    void save({ host, dir: targets.find((t) => t.name === host)?.dirs[0]?.path ?? null, minutes: 'forever', from: null })
   }
 
   const hostDirs = targets.find((t) => t.name === cur?.host)?.dirs ?? []
@@ -139,7 +139,7 @@ function BridgeCard({ bridge }: { bridge: SlackBridge }) {
           <Row label="Connected for">
             <ToggleGroup type="single" value={String(cur.minutes)} onValueChange={(v) => v && patch({ minutes: v })} disabled={saving} spacing={0} aria-label="Connected for" className="w-full rounded-lg bg-muted p-1">
               {durations.map((d) => (
-                <ToggleGroupItem key={d} value={d} className={segItem}>{d}</ToggleGroupItem>
+                <ToggleGroupItem key={d} value={d} className={segItem}>{d === 'forever' ? 'Always' : d}</ToggleGroupItem>
               ))}
             </ToggleGroup>
           </Row>

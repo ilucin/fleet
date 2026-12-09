@@ -451,11 +451,11 @@ enum Commands {
         /// the prompt goes in with the connection's intro, so nothing runs before it knows
         #[arg(long, value_name = "URL", conflicts_with = "from")]
         slack: Option<String>,
-        /// How long the --slack connection lasts: minutes, or like 30m, 2h, 2d, 1w (max 1 week), or `forever`
+        /// How long the --slack connection lasts: minutes, or like 30m, 2h, 2d, 1w (max 1 week), or `forever` (default: until disconnected)
         #[arg(
             long,
             value_name = "DURATION",
-            default_value = "2h",
+            default_value = "forever",
             requires = "slack"
         )]
         slack_for: String,
@@ -916,8 +916,8 @@ enum SlackCmd {
         /// A Slack link: a message (its thread), or a channel / DM (all of it); or a person
         /// (@name or their user id): the app's DM with them
         url: String,
-        /// How long: minutes, or like 30m, 2h, 1h30m, 2d, 1w (max 1 week), or `forever` (until disconnected)
-        #[arg(long = "for", value_name = "DURATION")]
+        /// How long: minutes, or like 30m, 2h, 1h30m, 2d, 1w (max 1 week), or `forever` (until disconnected, the default)
+        #[arg(long = "for", value_name = "DURATION", default_value = "forever")]
         duration: String,
         /// The session to connect (default: the one this command runs in, by $TMUX_PANE)
         #[arg(long, value_name = "TARGET")]

@@ -1213,7 +1213,7 @@ test('config slack.spawn: defaults, from, and what it refuses', () => {
   const cfg = (spawn) => normalizeConfig({ self: 'workstation', slack: { host: 'workstation', owner: 'UOWNER', spawn } }, { env: {}, home: '/home/tester' }).slack;
   assert.equal(cfg(undefined).spawn, null);
   assert.deepEqual(cfg({ host: 'laptop', dir: '~/Code/project', model: 'opus' }).spawn, {
-    host: 'laptop', dir: '~/Code/project', model: 'opus', harness: null, ghIdentity: null, mode: null, task: null, minutes: '1d', from: null,
+    host: 'laptop', dir: '~/Code/project', model: 'opus', harness: null, ghIdentity: null, mode: null, task: null, minutes: 'forever', from: null,
   });
   assert.equal(cfg({ from: 'anyone', minutes: 'forever' }).spawn.from, 'anyone');
   assert.deepEqual(cfg({ from: ['U1'] }).spawn.from, ['U1']);
@@ -1271,7 +1271,7 @@ test('PUT /api/slack/spawn: saved in the bridge\'s config and live at once; prox
   assert.equal(patched.body.spawn.model, 'opus');
   const cleared = await put(servers.bridge, { spawn: { model: null, minutes: null } });
   assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
-  assert.deepEqual(sets.at(-1).value, { host: 'laptop', dir: '~/Code/project', minutes: '1d', from: ['U0123ABC'] });
+  assert.deepEqual(sets.at(-1).value, { host: 'laptop', dir: '~/Code/project', minutes: 'forever', from: ['U0123ABC'] });
 
   const off = await put(servers.bridge, { spawn: null });
   assert.equal(off.status, 200);
@@ -1749,4 +1749,19 @@ test('§slack.self-connect: a session a Slack mention started connects only with
   const intro = fx.sent.find((x) => x.id === SID).text;
   assert.match(intro, /you manage your own connection within this channel/);
   assert.match(intro, /connect to it when you are asked to follow the channel/);
+});
+
+test('§slack.self-disconnect: anyone may ask a session to leave; a session a Slack mention started ends only its own connections', async (t) => {
+  const fx = fixture(t);
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  const mine = await fx.bridge.link({ session: SID, url: URL_, minutes: '1d', host: 'h', first: 'help', firstFrom: 'U1' });
+  const other = await fx.bridge.link({ session: OTHER, url: CHANNEL_URL, minutes: '1d', host: 'h' });
+  await fx.bridge.tick();
+  assert.match(fx.sent.find((x) => x.id === SID).text, new RegExp(`asks you to leave it, disconnect: \`fleet slack disconnect ${mine.id}\``));
+  // From inside the mention-started session: another session's connection is refused, its own ends.
+  await assert.rejects(fx.bridge.unlink(other.id, { fromPane: '%5', host: 'h' }), (err) => err.status === 403 && /only its own connections/.test(err.message));
+  await fx.bridge.unlink(mine.id, { fromPane: '%5', host: 'h' });
+  // The owner (no pane), and a session no mention started: any connection.
+  await fx.bridge.unlink(other.id, { fromPane: '%6', host: 'h' });
+  assert.equal((await fx.bridge.list()).links.length, 0);
 });

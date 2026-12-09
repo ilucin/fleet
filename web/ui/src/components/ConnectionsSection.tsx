@@ -89,7 +89,7 @@ const freshDraft = (): Draft => ({
   url: '',
   editing: null,
   minutes: 120,
-  slackMinutes: 60,
+  slackMinutes: 'forever',
   mode: 'mention',
   title: '',
   note: '',
