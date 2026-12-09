@@ -91,7 +91,7 @@ Building the whole setup from scratch (always-on Mac, Tailscale, ssh, tmux, phon
 | --- | --- |
 | Claude sessions | `list` · `peek` · `send` · `rename` · `name` · `spawn` · `handoff` · `brief` · `stack` · `group` · `watch` (default) · `skill` |
 | finishing | `done` — an agent reports its work finished (the UI shows it Done; you close it) · `ask-done` · `snooze` — set a session aside until a time (it keeps running; back in the list, marked, then) · `sleep` — close a session but keep it dormant (the app's Deactivate) |
-| Slack | `slack connect <thread-url \| @person> --for 2h` · `slack` · `slack disconnect` · `slack reply` — a session talks, for a while, with the people in one Slack thread, channel or DM; with `slack.spawn`, a top-level mention opens a session for the channel, a mention in a thread one for that thread |
+| Slack | `slack connect <thread-url \| @person> --for 2h` · `slack` · `slack disconnect` · `slack reply` — a session talks, for a while, with the people in one Slack thread, channel or DM; with `slack.spawn`, mentioning the app in a thread opens a new session there |
 | tmux sessions | `tmux list\|enter\|last\|new\|kill\|rename\|stale` (alias `t`), shortcuts `enter` · `last` · `new` |
 | after a reboot | `restore` — dormant sessions (the app's Inactive): list, bring back (same tmux layout, `claude --resume`), forget; `--closed` for recently closed ones |
 | hosts | `exec` · `ssh` · `doctor` · `usage` (Claude and ChatGPT plan limits) · `harness` · `gh-identity` (act on GitHub as a GitHub App) |
