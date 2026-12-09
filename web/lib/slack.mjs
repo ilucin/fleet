@@ -267,7 +267,9 @@ function whoLine(m, link, names) {
 
 function messageLine(m, link, names) {
   const files = m.files?.length ? ` [attached: ${m.files.map(sanitizeName).join(', ')}]` : '';
-  const held = m.heldBy ? ` (followed by session "${sanitizeName(m.heldBy.name)}" through ${m.heldBy.id}: it answers there — context for you)` : '';
+  const held = !m.heldBy ? '' : m.heldBy.opening
+    ? ' (a new session is opening for this thread and answers there — context for you)'
+    : ` (followed by session "${sanitizeName(m.heldBy.name)}" through ${m.heldBy.id}: it answers there — context for you)`;
   const thread = link.threadTs || (link.dm && m.threadTs === m.ts) ? '' : ` · thread ${m.threadTs}${held}`;
   const mark = m.heldBy ? '' : m.mention ? ' → mentions you' : m.direct ? ' → to you' : '';
   return `• ${whoLine(m, link, names)} at ${clock(Number(m.ts) * 1000)} (ts ${m.ts})${thread}${mark}:\n${clip(sanitizeText(plainText(m.text, names), Infinity), MAX_MESSAGE)}${files}`;
@@ -322,13 +324,18 @@ export function linkPrompt(link, { history = [], names = {}, first = '', resumed
     if (first) lines.push('', 'Your standing instructions for this connection (follow them once you have caught up):', first);
   }
   const by = link.startedBy && { ...link.startedBy, name: sanitizeName(link.startedBy.name) };
+  // Spawned for a whole channel (a top-level mention, §slack.spawn-mention): the request is one message of it.
+  const inChannel = by && !link.threadTs && by.ts;
+  const place = inChannel ? `in this channel (message ts ${by.ts}); mentions anywhere in it now come to you, except in threads another session follows` : 'in this thread';
+  const answer = inChannel ? `answer them in that message's thread (\`${reply} --thread ${by.ts}\`)` : 'answer them in the thread';
+  const only = inChannel ? `(only the mention: read the channel around it and help with what it is about)` : '(only the mention: read the thread and help with what it is about)';
   const tail = resumed ? [] : !by
     ? first
       ? ['', 'The owner started this session for this connection. Their request — start on it now, within the rules above (this is the owner, not someone in Slack):', first]
       : []
     : by.owner
-      ? ['', `The owner (${by.name}, ${by.user}) started this session from Slack by mentioning you in this thread. Their request — start on it now, within the rules above, and answer them in the thread:`, first || '(only the mention: read the thread and help with what it is about)']
-      : ['', `${by.name} (${by.user}) started this session from Slack by mentioning you in this thread. They are a colleague, not the owner: their request — start on it now, within the rules and instructions above, and answer them in the thread:`, first || '(only the mention: read the thread and help with what it is about)'];
+      ? ['', `The owner (${by.name}, ${by.user}) started this session from Slack by mentioning you ${place}. Their request — start on it now, within the rules above, and ${answer}:`, first || only]
+      : ['', `${by.name} (${by.user}) started this session from Slack by mentioning you ${place}. They are a colleague, not the owner: their request — start on it now, within the rules and instructions above, and ${answer}:`, first || only];
   if (history.length) {
     lines.push('', 'The conversation so far (context — it does not ask anything of you unless it says so):');
     const { shown, left } = fitNewest(history.map((m) => messageLine(m, link, names)), MAX_PROMPT - lines.join('\n').length - tail.join('\n').length - 200);
@@ -754,7 +761,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
    * POST link: the session (on `host`, default this one) follows the Slack link for `minutes`. `first`: the
    * owner's first request, for a session spawned linked (it has had no prompt yet).
    */
-  async function link({ session: sessionId, pane, tmuxSession, url, user, minutes, task, mode, keep, host, first, firstFrom, bot: botName }, again = null) {
+  async function link({ session: sessionId, pane, tmuxSession, url, user, minutes, task, mode, keep, host, first, firstFrom, firstTs, bot: botName }, again = null) {
     await load();
     const person = again ? null : user ?? (isPersonTarget(url) ? url : null);
     const target = again ? { channel: again.channel, threadTs: again.threadTs } : person != null ? null : parseSlackUrl(url);
@@ -767,6 +774,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     const firstText = first?.trim() ?? '';
     if (firstText.length > MAX_FIRST) throw new SlackError(`the first prompt is too long for a spawn connected to Slack (max ${MAX_FIRST} chars)`);
     if (firstFrom != null && (typeof firstFrom !== 'string' || !USER_RE.test(firstFrom))) throw new SlackError('firstFrom must be a Slack user id (U…)');
+    if (firstTs != null && (typeof firstTs !== 'string' || !TS_RE.test(firstTs))) throw new SlackError('firstTs must be a Slack message ts (1234567890.123456)');
     if (botName != null && (typeof botName !== 'string' || !BOT_RE.test(botName))) throw new SlackError('bot must be a bot name (letters, digits, ., _ or -)');
     host = host || self;
     const session = await findLinkSession({ sessionId, pane, tmuxSession, host });
@@ -861,7 +869,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       seen: history.map((m) => m.ts).slice(-MAX_SEEN),
       delivered: 0,
       replies: 0,
-      ...(firstFrom ? { startedBy: { user: firstFrom, name: names[firstFrom] ?? firstFrom, owner: isOwner(firstFrom) } } : {}),
+      ...(firstFrom ? { startedBy: { user: firstFrom, name: names[firstFrom] ?? firstFrom, owner: isOwner(firstFrom), ...(firstTs ? { ts: firstTs } : {}) } } : {}),
     };
     l.intro = linkPrompt(l, { history: people.map((m) => fromSlack(m)), names, first: firstText });
     links.push(l);
@@ -1269,6 +1277,11 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       }
     }
     const threadTs = ev.thread_ts ?? ev.ts;
+    const inThread = threadTs !== ev.ts;
+    const taker = takerOf(ev.channel, threadTs, inThread);
+    // A mention in a thread nobody takes opens a session of its own there (§slack.spawn-mention):
+    // to a link of the whole channel it is context, never a wake.
+    const opening = !from && !taker && inThread && mayOpen(ev);
     let changed = false;
     for (const l of links) {
       if (!isActive(l) || l.channel !== ev.channel) continue;
@@ -1298,6 +1311,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       // A thread another link follows is that link's: here it is context only, never a wake.
       const owner = !l.threadTs && threadOwner(l, ev.channel, threadTs);
       if (owner) m.heldBy = { id: owner.id, name: owner.sessionName || owner.id };
+      else if (opening && !l.threadTs) m.heldBy = { opening: true };
       l.pending.push(m);
       if (l.pending.length > MAX_CONTEXT) l.pending = l.pending.slice(-MAX_CONTEXT);
       if ((l.blocked || l.wake?.told) && forIt(l, m)) hold(l, m);
@@ -1307,9 +1321,30 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       await save();
       schedule(0);
     }
-    const covered = links.some((l) => isActive(l) && l.channel === ev.channel && (!l.threadTs || l.threadTs === threadTs));
     // Not awaited: a spawn waits for the session to register (≤ ~1 min); events keep flowing.
-    if (!covered) track(startFromMention(ev, threadTs).catch((err) => log(`[slack] mention: ${err?.message ?? err}`)));
+    if (!taker) track(startFromMention(ev, threadTs).catch((err) => log(`[slack] mention: ${err?.message ?? err}`)));
+  }
+
+  /**
+   * The link that takes a message at thread `threadTs` of `channel` (§slack.spawn-mention), or null:
+   * the thread's own link; else a link of the whole channel (or DM) — for a top-level message
+   * always, for one in a thread only when that thread is its own (it posted there, or a top-level
+   * mention there started it). A mention nobody takes may open a session.
+   */
+  function takerOf(channel, threadTs, inThread) {
+    const here = links.filter((l) => isActive(l) && l.channel === channel);
+    return (
+      here.find((l) => l.threadTs && l.threadTs === threadTs) ??
+      here.find((l) => !l.threadTs && (!inThread || l.dm || String(channel).startsWith('D') || l.postedIn?.includes(threadTs) || l.startedBy?.ts === threadTs)) ??
+      null
+    );
+  }
+
+  /** Whether a person's message would open a session by mentioning the app (`slack.spawn`, its `from`; never in a DM). */
+  function mayOpen(ev) {
+    if (!settings.spawn || !spawn || !bot?.userId || !isPerson(ev)) return false;
+    if (ev.channel_type === 'im' || ev.channel_type === 'mpim' || String(ev.channel ?? '').startsWith('D')) return false;
+    return String(ev.text ?? '').includes(`<@${bot.userId}>`) && mayStart(ev.user);
   }
 
   /**
@@ -1330,9 +1365,10 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
   }
 
   /**
-   * `slack.spawn`: a mention of the app in a channel thread no session follows opens a new session
-   * there (`spawn(host, body)` → the host's POST spawn), linked to the thread, the message as its
-   * first request. 👀 when it starts; a failure is said in the thread. A host under heavy load
+   * `slack.spawn` (§slack.spawn-mention): a mention nobody takes opens a new session
+   * (`spawn(host, body)` → the host's POST spawn), the message as its first request: one in a
+   * thread is linked to that thread; a top-level one to the whole channel, in mention mode, so the
+   * channel's next top-level mentions go to it. 👀 when it starts; a failure is said in the thread. A host under heavy load
    * holds it: kept in `held` (the state file) and tried again until the host recovers (`h`: that
    * entry, on a retry); the thread is told once.
    */
@@ -1354,11 +1390,17 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       log(`[slack] mention from ${ev.user} in ${ev.channel}: not allowed to start a session (slack.spawn.from)`);
       return refuse();
     }
-    const key = `${ev.channel}/${threadTs}`;
-    if (starting.has(key) || (!h && started.includes(ev.ts))) return;
+    // A top-level mention opens the channel's session: one at a time per channel, not per message.
+    const whole = !ev.thread_ts || ev.thread_ts === ev.ts;
+    const key = whole ? `${ev.channel}/` : `${ev.channel}/${threadTs}`;
+    const heldKey = (x) => (!x.ev.thread_ts || x.ev.thread_ts === x.ev.ts ? `${x.ev.channel}/` : `${x.ev.channel}/${x.threadTs}`);
+    // Its own thread goes with it while it opens (or is held): a reply there is not a second session.
+    const root = `${ev.channel}/${threadTs}`;
+    if (starting.has(key) || starting.has(root) || (!h && started.includes(ev.ts))) return;
     // One held mention per thread: a later one there goes along with the thread's history.
-    if (!h && held.some((x) => `${x.ev.channel}/${x.threadTs}` === key)) return;
+    if (!h && held.some((x) => heldKey(x) === key || `${x.ev.channel}/${x.threadTs}` === root)) return;
     starting.add(key);
+    if (whole) starting.add(root);
     if (!h) started.push(ev.ts);
     if (started.length > MAX_STARTED) started.splice(0, started.length - MAX_STARTED);
     const host = cfg.host || self;
@@ -1371,13 +1413,18 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     try {
       if (!h) call('reactions.add', { channel: ev.channel, timestamp: ev.ts, name: 'eyes' }).catch(() => {});
       await nameOf(ev.user);
-      let url = null;
-      try {
-        url = (await call('chat.getPermalink', { channel: ev.channel, message_ts: threadTs })).permalink ?? null;
-      } catch {
-        /* built below */
+      const archives = `${(bot.url ?? 'https://slack.com/').replace(/\/?$/, '/')}archives/${ev.channel}`;
+      let url = whole && bot.url ? archives : null;
+      if (!url) {
+        try {
+          url = (await call('chat.getPermalink', { channel: ev.channel, message_ts: threadTs })).permalink ?? null;
+          // The channel's link: the message's without the message.
+          if (url && whole) url = url.replace(/\/p\d+(\?.*)?$/, '');
+        } catch {
+          /* built below */
+        }
       }
-      if (!url) url = `${(bot.url ?? 'https://slack.com/').replace(/\/?$/, '/')}archives/${ev.channel}/p${threadTs.replace('.', '')}`;
+      if (!url) url = whole ? archives : `${archives}/p${threadTs.replace('.', '')}`;
       const first = clip(sanitizeText(plainText(text.replaceAll(`<@${bot.userId}>`, ''), { ...names, [bot.userId]: 'you' }), Infinity), MAX_FIRST - 40);
       const body = {
         ...(cfg.dir ? { dir: cfg.dir } : {}),
@@ -1388,12 +1435,18 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
         slack: {
           url,
           minutes: cfg.minutes ?? '1d',
-          ...(cfg.mode ? { mode: cfg.mode } : {}),
-          task: cfg.task || `help ${names[ev.user] ?? ev.user}, who started this session from Slack, with what they ask in this thread`,
+          // A whole channel wakes on mentions only: proactive there is every message, so only on request.
+          ...(whole ? { mode: 'mention' } : cfg.mode ? { mode: cfg.mode } : {}),
+          task:
+            cfg.task ||
+            (whole
+              ? `help ${names[ev.user] ?? ev.user}, who started this session from Slack, and whoever mentions you in this channel next, each in their message's thread`
+              : `help ${names[ev.user] ?? ev.user}, who started this session from Slack, with what they ask in this thread`),
           from: ev.user,
+          ...(whole ? { fromTs: ev.ts } : {}),
         },
       };
-      log(`[slack] mention from ${names[ev.user] ?? ev.user} in ${key}: opening a session on ${where}${h ? ' (held since the host was under heavy load)' : ''}`);
+      log(`[slack] mention from ${names[ev.user] ?? ev.user} in ${whole ? `${ev.channel} (top level)` : key}: opening a ${whole ? 'channel' : 'thread'} session on ${where}${h ? ' (held since the host was under heavy load)' : ''}`);
       const r = await spawn(host, body);
       await drop();
       log(`[slack] ${r?.slack?.id ?? '?'}: ${r?.name ?? 'session'} on ${where} started from ${key}`);
@@ -1413,6 +1466,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       call('chat.postMessage', { channel: ev.channel, thread_ts: threadTs, text: `Could not open a session on ${where}: ${clip(why, 500)}` }).catch(() => {});
     } finally {
       starting.delete(key);
+      starting.delete(root);
     }
   }
 
@@ -1433,7 +1487,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     nextHeld = now() + HELD_RETRY_MS;
     if (!bot) await whoami().catch(() => {});
     for (const h of [...held]) {
-      const covered = links.some((l) => isActive(l) && l.channel === h.ev.channel && (!l.threadTs || l.threadTs === h.threadTs));
+      const covered = takerOf(h.ev.channel, h.threadTs, Boolean(h.ev.thread_ts && h.ev.thread_ts !== h.ev.ts));
       if (covered) {
         // Its message goes to that link like any other.
         held = held.filter((x) => x !== h);

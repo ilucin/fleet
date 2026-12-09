@@ -174,7 +174,7 @@ exported_concepts:
 
 > spec: §slack.connect
 - `POST /api/slack/link` connects a :Session: to a Slack place and answers the :SlackConnection: view.
-  - Body: `{ host, session | pane | tmuxSession, url, minutes, task?, mode?, keep?, first?, firstFrom?, bot? }`; `url` may name a person (§slack.person); `user` may name one too.
+  - Body: `{ host, session | pane | tmuxSession, url, minutes, task?, mode?, keep?, first?, firstFrom?, firstTs?, bot? }`; `url` may name a person (§slack.person); `user` may name one too.
   - `bot`: the resident bot whose connection this is (§slack.resident).
   - The :Session: is found on `host` (default :ThisHost:) by session id, pane id or tmux session.
   - The :Bridge: reads the place first: a thread's first 31 messages (`conversations.replies`), or a channel's or DM's last 10.
@@ -192,7 +192,7 @@ exported_concepts:
   - `mode` not `mention` or `proactive`: `mode must be one of: mention, proactive`.
   - `task` over 1000 characters: `task is too long (max 1000 chars)`.
   - `first` not a string: `first must be a string`; over 4000 characters: `the first prompt is too long for a spawn connected to Slack (max 4000 chars)`.
-  - `firstFrom` not a user id: `firstFrom must be a Slack user id (U…)`.
+  - `firstFrom` not a user id: `firstFrom must be a Slack user id (U…)`; `firstTs` not a message ts: `firstTs must be a Slack message ts (1234567890.123456)`.
   - `bot` not a bot name (a letter or digit, then up to 63 of letters, digits, `.`, `_`, `-`): `bot must be a bot name (letters, digits, ., _ or -)`.
   - The app cannot read the place (`not_in_channel`, `channel_not_found`, `thread_not_found`): 400 `the Slack app cannot see this conversation — invite it there first (/invite @<app>, or add it to the DM)`.
   - A missing read scope: 400 `the Slack app is missing a scope to read this conversation (channels/groups/im/mpim:history)`.
@@ -215,7 +215,7 @@ exported_concepts:
 > spec: §slack.view
 - A :SlackConnection: view, a :JsonContract:, has `id`, `host`, `session`, `sessionName`, `channel`, `threadTs`, `permalink`, `dm`, `task`, `mode`, `createdAt`, `until`, `minutes`, `keep`, `sleepsAfter`, `bot` (`null` when none).
   - Counters: `pending` (messages waiting), `delivered` (prompts and messages typed in), `replies` (posts).
-  - `endedAt`, `endReason` (`unlinked`, `expired`, `closed-by-owner` or `gone`), `startedBy` (`{ user, name, owner }` or `null`), `lastActive`.
+  - `endedAt`, `endReason` (`unlinked`, `expired`, `closed-by-owner` or `gone`), `startedBy` (`{ user, name, owner, ts? }` or `null`; `ts` for a whole-channel connection a mention started), `lastActive`.
   - `blocked`: `{ at, what }` or `null`; `waking`: `{ since, tries, why }` or `null`; `asleep`: a boolean.
 
 > spec: §slack.intro
@@ -425,25 +425,30 @@ exported_concepts:
   - `from`: `"anyone"` or a list of user ids `[UW][A-Z0-9]+`, default the owners (`config.slack.spawn.from must be "anyone" or a list of Slack user ids (U…)`).
 
 > spec: §slack.spawn-mention
-- A mention of the app in a channel thread (or top-level, its own thread) that no active :SlackConnection: covers starts a :Session: there, when `slack.spawn` is set and the author may.
-  - A channel :SlackConnection: covers every thread of its channel; a mention it covers goes to it instead.
+- A mention of the app that no active :SlackConnection: takes starts a :Session:, when `slack.spawn` is set and the author may: a top-level mention one connected to the whole channel, a mention in a thread one connected to that thread.
+  - A thread's own :SlackConnection: takes every message of that thread.
+  - A whole-channel :SlackConnection: takes the channel's top-level messages, and the messages of a thread it posted in or that its starting mention (`startedBy.ts`) is the root of; a mention in any other thread of its channel starts a thread :Session: there.
+  - Until that :Session: is connected, the mention reaches the whole-channel :SlackConnection: as context only, marked `(a new session is opening for this thread and answers there — context for you)`, and never wakes it.
+  - A channel :Session: started this way is in `mention` mode whatever `slack.spawn.mode` says; its `task` defaults to `help <name>, who started this session from Slack, and whoever mentions you in this channel next, each in their message's thread`; its :SlackIntro: names the starting message's ts and says to answer in that message's thread.
+  - One channel :Session: starts per channel at a time; a reply in the starting message's thread while it starts or is held starts nothing more.
   - DMs and group DMs never start one.
   - May start: anyone with `from: "anyone"`, the ids in a `from` list, else an owner.
   - The message gets `eyes`; the :Bridge: asks `POST /api/hosts/<spawn host>/spawn` with the model, harness, GitHub identity and dir of `slack.spawn`.
   - The prompt is the message without the mention, made plain and cleaned, cut at 3960 characters.
-  - The `slack` field is `{ url: <thread permalink>, minutes, mode, task, from: <author> }`.
+  - The `slack` field is `{ url: <thread permalink>, minutes, mode, task, from: <author> }`; for a channel :Session:, `url` is the channel's link and `fromTs` the mention's ts.
   - `task` defaults to `help <name>, who started this session from Slack, with what they ask in this thread`.
   - The intro says who asked: the owner's request, or a colleague's (`They are a colleague, not the owner`); with only the mention, the request reads `(only the mention: read the thread and help with what it is about)`.
   - One spawn per thread at a time; an event Slack sends twice starts one :Session:.
   - A failed spawn is said in the thread: `Could not open a session on <host>: <error>`.
 
   ***acceptance tests***
-  - With `slack.spawn: { host: "workstation", from: "anyone" }`, Ana writes `<@app> why is CI red on main?` in `#dev`. The message gets 👀, a :Session: starts on `workstation` connected to that thread for one day, and its intro ends with Ana's request `why is CI red on main?` as a colleague's.
+  - With `slack.spawn: { host: "workstation", from: "anyone" }`, Ana replies `<@app> why is CI red on main?` in a thread of `#dev`. The message gets 👀, a :Session: starts on `workstation` connected to that thread for one day, and its intro ends with Ana's request `why is CI red on main?` as a colleague's.
+  - Bo then writes `<@app> keep an eye on deploys` top-level in `#dev`, which no session follows: a :Session: starts connected to the whole of `#dev` in mention mode. Bo's reply `<@app> and staging?` in that message's thread goes to it, and so does Cy's next top-level mention; Cy's `<@app> help` in an unrelated thread starts another thread :Session:, and the channel's :Session: sees it only as context.
 
 > spec: §slack.spawn-held
 - A mention whose spawn the :Host: refuses for heavy load becomes a :HeldMention:, kept in the :SlackState: and tried again every 30 seconds until it starts.
   - The thread is told once: `<reason>. I'll open the session as soon as it recovers.`
-  - One :HeldMention: per thread; at most 100 are kept.
+  - One :HeldMention: per thread, and one per channel for top-level mentions; at most 100 are kept.
   - A held thread that a :SlackConnection: has covered meanwhile hands its message to that :SlackConnection: instead.
   - One whose spawn is no longer allowed (`slack.spawn` off, author not allowed) is dropped.
 
@@ -456,10 +461,11 @@ exported_concepts:
   - It runs `fleet config set slack.spawn <value>` with only the set fields; a failed write answers 502 `could not save slack.spawn: <error>`.
 
 > spec: §slack.spawn-route
-- `POST /api/hosts/:host/spawn` takes `slack: { url, minutes, mode?, task?, from? }` and starts the :Session: connected, its prompt going in with the :SlackIntro:.
+- `POST /api/hosts/:host/spawn` takes `slack: { url, minutes, mode?, task?, from?, fromTs? }` and starts the :Session: connected, its prompt going in with the :SlackIntro:.
+  - `fromTs`: the ts of the message that started it, for a :Session: of a whole channel (§slack.spawn-mention); it is kept in `startedBy.ts`.
   - The field is checked before anything starts; errors answer 400.
   - Not an object: `slack must be { url, minutes, mode?, task? }`; no `url`: `slack.url is required: a Slack thread or channel link, or @person`.
-  - A bad link answers its §slack.place message; a bad duration `slack.minutes must be …`; `slack.mode must be one of: mention, proactive`; `slack.task must be a string of at most 1000 chars`; `slack.from must be a Slack user id (U…)`.
+  - A bad link answers its §slack.place message; a bad duration `slack.minutes must be …`; `slack.mode must be one of: mention, proactive`; `slack.task must be a string of at most 1000 chars`; `slack.from must be a Slack user id (U…)`; `slack.fromTs must be a Slack message ts (1234567890.123456)`.
   - A prompt over 4000 characters: `the prompt is too long for a session connected to Slack (max 4000 chars)`.
   - No Slack :Bridge: for this :Host:: `no server runs Slack connections (slack.host)`; a :Bridge: :Host: that is not a :Peer:: `Slack bridge "<bridge>" is not a peer with a web URL`.
   - The :Session: starts with no prompt; the connect is retried every second for up to 45 seconds while it answers 404 or 409.

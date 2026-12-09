@@ -1723,3 +1723,59 @@ test('link: bot must be a bot name', async (t) => {
   const fx = fixture(t);
   await assert.rejects(fx.bridge.link({ session: SID, url: URL_, minutes: 60, host: 'h', bot: 'no spaces' }), { status: 400, message: /bot must be a bot name/ });
 });
+
+test('§slack.spawn-mention: a top-level mention opens a session for the whole channel; a thread mention one for its thread; the channel\'s session keeps its own threads', async (t) => {
+  const spawns = [];
+  const fx = fixture(t, {
+    settings: { owner: 'UOWNER', spawn: { host: 'laptop', minutes: '1d', mode: 'proactive', from: 'anyone' } },
+    spawn: async (host, body) => (spawns.push({ host, body }), { name: 'job', slack: { id: 'sl-abcdef' } }),
+  });
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  const top = (ts, text) => ({ type: 'message', channel: 'C0123ABCDEF', ts, user: 'U1', text });
+  const reply = (ts, threadTs, text) => ({ type: 'message', channel: 'C0123ABCDEF', ts, thread_ts: threadTs, user: 'U1', text });
+
+  // Top level, nobody follows the channel: a session for the whole channel, mention mode whatever slack.spawn.mode says.
+  await fx.bridge.handleEvent(top('1792778500.000001', '<@UBOT> watch this channel'));
+  await settle();
+  assert.equal(spawns.length, 1);
+  const b = spawns[0].body;
+  assert.equal(b.slack.url, CHANNEL_URL);
+  assert.equal(b.slack.mode, 'mention');
+  assert.equal(b.slack.fromTs, '1792778500.000001');
+  assert.match(b.slack.task, /whoever mentions you in this channel next/);
+
+  // That session connects (what the spawn route does), the mention its request.
+  const chan = await fx.bridge.link({ session: SID, url: CHANNEL_URL, minutes: '1d', mode: 'mention', host: 'h', first: 'watch this channel', firstFrom: 'U1', firstTs: '1792778500.000001' });
+  assert.equal(chan.startedBy.ts, '1792778500.000001');
+  await fx.bridge.tick();
+  const intro = fx.sent.find((x) => x.id === SID).text;
+  assert.match(intro, /by mentioning you in this channel \(message ts 1792778500\.000001\)/);
+  assert.match(intro, new RegExp(`fleet slack reply ${chan.id} "<text>" --thread 1792778500\\.000001`));
+
+  // The next top-level mention and a reply in the thread that started it: the channel's session, no spawn.
+  await fx.bridge.handleEvent(top('1792778500.000002', '<@UBOT> and this?'));
+  await fx.bridge.handleEvent(reply('1792778500.000003', '1792778500.000001', '<@UBOT> follow-up'));
+  await settle();
+  assert.equal(spawns.length, 1);
+
+  // A mention in another thread, one the channel's session never posted in: a session of its own there;
+  // to the channel's session it is context, marked, and does not wake it.
+  await fx.bridge.handleEvent(reply('1792778500.000005', '1792778500.000004', '<@UBOT> help here'));
+  await settle();
+  assert.equal(spawns.length, 2);
+  assert.ok(fx.slack.calls.some((c) => c.method === 'chat.getPermalink' && c.params.message_ts === '1792778500.000004'), 'linked to its thread');
+  assert.notEqual(spawns[1].body.slack.url, CHANNEL_URL);
+  assert.equal(spawns[1].body.slack.mode, 'proactive', 'a thread session keeps slack.spawn.mode');
+  assert.equal(spawns[1].body.slack.fromTs, undefined);
+  fx.advance(10_000);
+  await fx.bridge.tick();
+  const toChan = fx.sent.filter((x) => x.id === SID).at(-1).text;
+  assert.match(toChan, /thread 1792778500\.000004 \(a new session is opening for this thread and answers there — context for you\):\n@you help here/);
+  assert.doesNotMatch(toChan.split('\n').find((l) => l.includes('thread 1792778500.000004')), /mentions you/);
+
+  // A thread the channel's session posted in is its own: a mention there is for it, no spawn.
+  await fx.bridge.reply({ link: chan.id, text: 'on it', thread: '1792778500.000006' });
+  await fx.bridge.handleEvent(reply('1792778500.000007', '1792778500.000006', '<@UBOT> thanks, and?'));
+  await settle();
+  assert.equal(spawns.length, 2);
+});

@@ -202,9 +202,10 @@ connects itself (`fleet slack connect <url> --for 2h`).
 
 **Starting a session from Slack**: with `slack.spawn` set on the bridge's server
 (`fleet config set slack.spawn.host <host>`, `.dir`, `.model`, `.minutes` (default `1d`), `.from`
-(`anyone` or user ids; default you only)), mentioning the app in a channel thread no session
-follows opens a new session on that host, connected to the thread, the message as its first request
-([spec](../plain/internal/core/slack-connections.plain)). The web UI's Settings → Slack turns it on and off per
+(`anyone` or user ids; default you only)), a mention of the app that no session takes opens a new
+session on that host, the message as its first request: a top-level mention opens one connected to
+the whole channel (mention mode), which then takes the channel's top-level mentions and its own
+threads; a mention in any other thread opens one connected to that thread ([spec](../plain/internal/core/slack-connections.plain)). The web UI's Settings → Slack turns it on and off per
 Slack app (bridge) and sets host, directory, model, duration and who may — live, no restart.
 
 ### Veranda connections
