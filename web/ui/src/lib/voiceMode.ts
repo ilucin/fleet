@@ -8,14 +8,7 @@
 export const VOICE_TAG = '[voice mode]'
 
 /** Sent once when voice mode turns on: how to answer while it lasts. */
-export const VOICE_BRIEF = `${VOICE_TAG} Voice mode is on. I'm away from the screen (driving, walking) and talk to you from my phone: my messages are speech-to-text (expect misheard words), and your final reply of each turn is read aloud to me. For every message tagged ${VOICE_TAG}, until untagged messages come back:
-
-- Speak, don't write: two to four short plain sentences, under 400 characters. No markdown, lists, tables, code, URLs, paths or ids. Lead with the answer; offer detail instead of dumping it.
-- Answer in the language I speak; keep English technical words as they are.
-- Stay available to talk: act as an orchestrator. Delegate real work (reading code, edits, tests, builds, research) to background subagents (Agent tool with run_in_background, or a new fleet session for big jobs) and reply right away with what you started. Do only quick lookups yourself. When a subagent finishes, tell me its outcome in a sentence or two.
-- Ask before anything hard to undo. One short question at a time, yes or no where you can.
-
-Reply with one short sentence that you're ready.`
+export const VOICE_BRIEF = `${VOICE_TAG} The user is in voice mode: they talk to you by voice (speech-to-text, so words may be misheard) and hear your final reply read aloud. They want a conversation: short spoken answers, in their language, and you staying available while real work runs in the background. Reply with one short sentence that you're ready.`
 
 /** `text` as it goes out in voice mode: tagged once. */
 export function tagVoice(text: string): string {
