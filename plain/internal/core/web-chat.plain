@@ -91,8 +91,8 @@ requires:
 
 > spec: §chat.question-from-screen
 - A `waiting` `claude` :Session: whose last :QuestionPrompt: is answered, or that has none, gets the question its terminal shows appended as a :QuestionPrompt:.
-  - The terminal is read 80 lines deep; a question tab bar (`☐`/`☒`), numbered options and `Enter to select` mark a question; `Review your answers` marks the review screen.
-  - The `Type something` row is dropped from the options; `[ ]`/`[✔]` boxes make it multi-select.
+  - The terminal is read 80 lines deep; a question tab bar (`☐`/`☒`), numbered options and `Enter to select` (case-insensitive) mark a question; `Review your answers` marks the review screen.
+  - The `Type something` or `Type something else` row is dropped from the options; `[ ]`/`[✔]` boxes make it multi-select.
   - The review screen becomes one question with header `Submit` and `noOther: true`.
   - Its id is `screen:` and the first 12 hex digits of the SHA-1 of the question and option labels.
 
@@ -102,6 +102,7 @@ requires:
   - A :Session: that is not `waiting`: 409 `the session is not waiting on a question`.
   - A `screen:` id the terminal no longer shows: 409 `the terminal is no longer showing this question`.
   - A terminal not showing the question with the cursor on option 1 and nothing checked: 409 `the terminal is not showing this question untouched — answer it there`.
+  - A transcript question needs the selection footer and the first 60 characters of the question (or all if shorter). If clipped, its last 60 non-whitespace characters directly above the cursor and the first option label must match instead.
   - Nothing is typed when any check fails.
 
 > spec: §chat.answer-validate

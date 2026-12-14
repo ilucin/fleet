@@ -54,7 +54,7 @@ import:
 - The :SessionScreen: words a failed request by its status code.
   - 409: `This session's backend can't be controlled from here`; 404: `Session gone`; 502 and 504: `host unreachable`.
   - 503: `session discovery failed on that host`; no answer at all: `network unreachable`; else the server's error, or `request failed`.
-  - A failed message send with a 409 that carries the server's reason shows that reason instead.
+  - A failed message send or question answer with a 409 that carries the server's reason shows that reason instead.
   - A failed key press, answer or queue action shows the text as a toast; its 404 marks the :Session: gone.
 
 > spec: §sessui.steer-lock

@@ -123,14 +123,25 @@ export function answerSteps(questions, answers) {
 
 const squash = (s) => String(s).replace(/\s+/g, ' ').trim();
 
-/**
- * Is the terminal showing this prompt, untouched? Its first question on screen (the TUI wraps
- * long lines, so compared whitespace-folded) with the cursor on option 1.
- */
+const SELECT_FOOTER = /enter to select/i;
+
+/** Claude can scroll the start of a long quoted question out of the pane. */
 export function screenShowsPrompt(screen, questions) {
-  const flat = squash(screen);
-  const q = squash(questions[0].question).slice(0, 60);
-  return flat.includes(q) && /❯ 1\. /.test(flat) && /Enter to select/.test(flat);
+  const lines = screen.split('\n');
+  const cursor = lines.findLastIndex((line) => /^\s*❯/.test(line));
+  const first = lines[cursor]?.match(OPTION);
+  if (!first || first[2] !== '1' || !lines.slice(cursor + 1).some((line) => SELECT_FOOTER.test(line))) return false;
+  if (lines.slice(cursor).some((line) => line.match(OPTION)?.[3] === '✔')) return false;
+
+  const q = questions[0];
+  const head = lines.slice(0, cursor).map((line) => line.replace(/^\s*│ ?/, '')).join('\n');
+  if (squash(head).includes(squash(q.question).slice(0, 60))) return true;
+
+  // Hard wraps can split words. Require a substantial matching tail right above
+  // the cursor AND the expected first label, never just a generic menu.
+  const compact = (s) => s.replace(/\s+/g, '');
+  const tail = compact(q.question).slice(-60);
+  return tail.length === 60 && compact(head).endsWith(tail) && squash(first[4]) === squash(q.options[0].label);
 }
 
 // ------------------------------------------------------------------ the prompt on screen
@@ -169,13 +180,13 @@ export function parseScreenPrompt(screen) {
   const rawHead = body.slice(0, first);
   const head = rawHead.map((l) => l.replace(/^\s*│ ?/, ''));
   const review = head.find((l) => l.trim())?.trim() === 'Review your answers';
-  if (!review && !body.slice(first).some((l) => /Enter to select/.test(l))) return null;
+  if (!review && !body.slice(first).some((l) => SELECT_FOOTER.test(l))) return null;
 
   const options = [];
   let checked = false;
   let cursorAt = -1;
   for (const l of body.slice(first)) {
-    if (RULE.test(l) || /Enter to select/.test(l)) break;
+    if (RULE.test(l) || SELECT_FOOTER.test(l)) break;
     const m = l.match(OPTION);
     if (m) {
       if (m[1]) cursorAt = options.length;
@@ -191,7 +202,7 @@ export function parseScreenPrompt(screen) {
   }
   const multiSelect = options.some((o) => o.box);
   if (!review) {
-    if (!/^Type something\.?$/.test(options[options.length - 1]?.label ?? '')) return null;
+    if (!/^Type something(?: else)?\.?$/.test(options[options.length - 1]?.label ?? '')) return null;
     options.pop();
   }
   if (!options.length) return null;

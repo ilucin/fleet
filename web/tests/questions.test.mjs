@@ -87,6 +87,21 @@ const singleScreen = [
   '',
   'Enter to select · ↑/↓ to navigate · Esc to cancel',
 ].join('\n');
+test('§chat.question-from-screen: lowercase footer and new free-text label', () => {
+  const modern = singleScreen.replace('Enter to select', 'enter to select').replace('Type something.', 'Type something else');
+  assert.deepEqual(parseScreenPrompt(modern), parseScreenPrompt(singleScreen));
+});
+
+test('§chat.answer-route: a clipped quoted question still needs its ending and first option', () => {
+  const tail = 'Please check the following proposed change before we publish the updated schedule.';
+  const questions = [{ question: 'Earlier lines. ' + tail, options: [{ label: 'Publish' }] }];
+  const screen = '  │ Please check the following proposed change before we pub\n  │ lish the updated schedule.\n  ❯ 1. Publish\n  2. Type something else\n↑/↓ to navigate · enter to select · esc to cancel';
+  assert.equal(screenShowsPrompt(screen, questions), true);
+  for (const bad of [screen.replace('Publish', 'Discard'), screen.replace('schedule', 'report'), screen.replace('❯ 1.', '❯ 2.'), screen.replace('enter to select', ''), screen.slice(screen.indexOf('schedule'))]) {
+    assert.equal(screenShowsPrompt(bad, questions), false);
+  }
+});
+
 const multiScreen = (nuts = ' ', cursor = 1) => [
   RULE,
   '←  ☒ Fruit  ☐ Toppings  ✔ Submit  →',

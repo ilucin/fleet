@@ -315,10 +315,10 @@ export function SessionScreen({
     setJumpSignal((n) => n + 1)
     scheduleFollowUps()
   }
-  const steerError = (err: unknown) => {
+  const steerError = (err: unknown, describe = sessionErrorMessage) => {
     if (isAbortError(err)) return
     if (err instanceof ApiError && err.status === 404) setGone(true)
-    toast.error(sessionErrorMessage(err))
+    toast.error(describe(err))
   }
 
   // Messages go through the outbox (lib/outbox.ts): an undo window (Settings → Send delay), then
@@ -553,7 +553,7 @@ export function SessionScreen({
             await api.answer(host, id, toolUseId, answers)
             afterSteer()
           } catch (err) {
-            steerError(err)
+            steerError(err, sendErrorMessage)
             throw err
           }
         },

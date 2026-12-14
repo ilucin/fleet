@@ -1032,7 +1032,7 @@ test('answer types the keys for the pending question, only when it is safe to', 
   screen = 'Merge it?\n  1. Yes\n❯ 2. No\nEnter to select';
   assert.equal(await call({ toolUseId: 'tq1', answers: [{ options: [1] }] }), 409, 'moved in the terminal');
   assert.equal(host.calls.filter((c) => c[0] === 'keys' || c[0] === 'type').length, 0, 'nothing typed yet');
-  screen = 'Merge it?\n❯ 1. Yes\n  2. No\nEnter to select';
+  screen = 'Merge it?\n❯ 1. Yes\n  2. No\n  3. Type something else\n↑/↓ to navigate · enter to select · esc to cancel';
   assert.equal(await call({ toolUseId: 'tq1', answers: [{ text: 'later' }] }), 200);
   assert.deepEqual(
     host.calls.filter((c) => c[0] === 'keys' || c[0] === 'type').map((c) => c[2]),
