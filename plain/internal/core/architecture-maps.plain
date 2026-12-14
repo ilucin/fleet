@@ -196,6 +196,7 @@ requires:
 - :AgentTalk: runs Claude as one long-lived `claude -p --input-format stream-json --output-format stream-json`.
   - It passes `--no-session-persistence`, `--setting-sources ""`, `--tools ""`, `--strict-mcp-config`, and an MCP config naming only its own stdio shim, allowed as its only tools.
   - The shim forwards tool calls to a unix socket in a fresh temp directory of mode 0700.
+  - An `effort`, when the caller gives one, adds `--effort <effort>`; without one the CLI's own effort applies.
 
 > spec: §arch.agent-talk-codex
 - :AgentTalk: runs Codex as `codex app-server` with an ephemeral thread whose dynamic tools are the host's.

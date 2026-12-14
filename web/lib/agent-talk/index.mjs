@@ -77,6 +77,7 @@ function isExec(p, fsImpl) {
 /**
  * @param o.agent         claude | codex | pi
  * @param o.model         overrides the agent's conversation model
+ * @param o.effort        claude only: its --effort (low … max); default: the CLI's own
  * @param o.instructions  what the conversation is about (after CONVERSATION in mode "conversation")
  * @param o.tools         the host's tools
  * @param o.mode          "conversation" (default) or "plain" (instructions as given, no warm-up)
@@ -84,7 +85,7 @@ function isExec(p, fsImpl) {
  * @param o.bins          { claude, codex, pi } binary paths
  * @param o.cwd           the agent's working directory (default: the bridge's private temp dir)
  */
-export function createTalk({ agent, model, instructions = '', tools = [], mode = 'conversation', prewarm = mode === 'conversation', bins = {}, cwd = null, env = process.env, spawn = nodeSpawn, onEvent = () => {}, onToolCall, tmpRoot = os.tmpdir(), now = () => Date.now() }) {
+export function createTalk({ agent, model, effort = null, instructions = '', tools = [], mode = 'conversation', prewarm = mode === 'conversation', bins = {}, cwd = null, env = process.env, spawn = nodeSpawn, onEvent = () => {}, onToolCall, tmpRoot = os.tmpdir(), now = () => Date.now() }) {
   const def = AGENTS[agent];
   if (!def) throw Object.assign(new Error(`unknown agent ${agent} (claude, codex or pi)`), { status: 400 });
   const system = mode === 'conversation' ? `${CONVERSATION}\n\n${instructions}`.trim() : instructions;
@@ -135,7 +136,7 @@ export function createTalk({ agent, model, instructions = '', tools = [], mode =
     }
     const dir = cwd ?? bridge.dir;
     const childEnv = { ...env, AGENT_TALK_SOCKET: bridge.socketPath };
-    const opts = { bin: bins[agent] ?? def.bin, model: usedModel, fast: mode === 'conversation' && !!def.fast, onModel: (m) => (usedModel = m), instructions: system, tools, onToolCall, socketPath: bridge.socketPath, cwd: dir, env: childEnv, spawn, emit };
+    const opts = { bin: bins[agent] ?? def.bin, model: usedModel, ...(effort ? { effort } : {}), fast: mode === 'conversation' && !!def.fast, onModel: (m) => (usedModel = m), instructions: system, tools, onToolCall, socketPath: bridge.socketPath, cwd: dir, env: childEnv, spawn, emit };
     driver = agent === 'claude' ? startClaude(opts) : agent === 'codex' ? startCodex(opts) : startPi(opts);
     await driver.ready;
     if (prewarm) {

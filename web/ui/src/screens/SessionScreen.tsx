@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import {
   AudioLinesIcon,
+  RadioIcon,
   ChevronLeftIcon,
   CircleAlertIcon,
   CircleCheckBigIcon,
@@ -30,6 +31,9 @@ import { QueuePanel } from '@/components/session/QueuePanel'
 import { MeetingBar } from '@/components/MeetingBar'
 import { startMeetingFor, useCanStartMeeting } from '@/hooks/useMeetings'
 import { VoiceDock } from '@/components/session/VoiceDock'
+import { LiveDock } from '@/components/session/LiveDock'
+import { useLive } from '@/hooks/useLive'
+import { LIVE_SPEAK_KEY } from '@/lib/live'
 import { BackgroundPanel } from '@/components/BackgroundWork'
 import { FilePreview } from '@/components/session/FilePreview'
 import { OutboxBubbles } from '@/components/session/OutboxBubbles'
@@ -420,6 +424,18 @@ export function SessionScreen({
   const { speak } = speech
   useWakeLock(voiceMode && !gone)
 
+  // --- Live voice (hooks/useLive.ts) -----------------------------------------
+  // Opt-in (web.features.live): hands-free talk, a talker answers when a reply is due. On this
+  // screen only; leaving the session ends it. Its own speak switch, independent of the mic.
+  const [liveOn, setLiveOn] = useState(false)
+  const [liveSpeak, setLiveSpeak] = usePersistentState<boolean>(LIVE_SPEAK_KEY, true, parseBool)
+  const live = useLive({ host, id, speech, speakOn: liveSpeak })
+  useWakeLock(liveOn && !gone)
+  const leaveLive = () => {
+    live.stop()
+    setLiveOn(false)
+  }
+
   const voiceSend = (text: string, brief = false): boolean => {
     if (!text.trim()) return false
     const t = tagVoice(talk ? talk.decorate(text, { focus: !brief }) : text)
@@ -706,7 +722,20 @@ export function SessionScreen({
               </span>
             </div>
           </div>
-          {(!embedded || voiceAllowed) && !lockedReason ? (
+          {settings.live && !embedded && !voiceMode && !lockedReason ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={liveOn ? 'Leave Live voice' : 'Live voice'}
+              aria-pressed={liveOn}
+              title={liveOn ? 'Leave Live voice' : 'Live voice: talk hands-free, the session answers when you pause for it'}
+              onClick={() => (liveOn ? leaveLive() : setLiveOn(true))}
+              className={cn('size-11 shrink-0 rounded-xl', liveOn && 'text-primary')}
+            >
+              <RadioIcon className="size-5" />
+            </Button>
+          ) : null}
+          {(!embedded || voiceAllowed) && !lockedReason && !liveOn ? (
             <Button
               variant="ghost"
               size="icon"
@@ -812,7 +841,9 @@ export function SessionScreen({
         onPause={(paused) => void queueAction(api.queuePause(host, id, paused))}
       />
       {talk?.banner}
-      {voiceMode ? (
+      {liveOn ? (
+        <LiveDock live={live} speakOn={liveSpeak} onSpeak={setLiveSpeak} canSpeak={speech.available} onExit={leaveLive} />
+      ) : voiceMode ? (
         <VoiceDock
           voice={voiceRec}
           speech={speech}

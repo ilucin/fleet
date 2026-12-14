@@ -9,7 +9,7 @@ const SERVER = 'talk';
 const shimPath = path.join(path.dirname(new URL(import.meta.url).pathname), 'mcp-shim.mjs');
 
 /** The command line (tests read it). */
-export function claudeArgs({ model, instructions, socketPath, node = process.execPath }) {
+export function claudeArgs({ model, effort, instructions, socketPath, node = process.execPath }) {
   const mcp = { mcpServers: { [SERVER]: { command: node, args: [shimPath], env: { AGENT_TALK_SOCKET: socketPath, AGENT_TALK_SERVER: SERVER } } } };
   return [
     '-p',
@@ -25,13 +25,14 @@ export function claudeArgs({ model, instructions, socketPath, node = process.exe
     '--allowedTools', `mcp__${SERVER}`,
     '--system-prompt', instructions,
     ...(model ? ['--model', model] : []),
+    ...(effort ? ['--effort', effort] : []),
   ];
 }
 
 const toolName = (n) => String(n ?? '').replace(new RegExp(`^mcp__${SERVER}__`), '');
 
-export function startClaude({ bin = 'claude', model, instructions, socketPath, cwd, env, spawn, emit }) {
-  const child = spawn(bin, claudeArgs({ model, instructions, socketPath }), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+export function startClaude({ bin = 'claude', model, effort, instructions, socketPath, cwd, env, spawn, emit }) {
+  const child = spawn(bin, claudeArgs({ model, effort, instructions, socketPath }), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   let current = null; // { resolve, text }
   let stderr = '';
   let seq = 0;

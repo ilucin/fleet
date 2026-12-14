@@ -39,6 +39,7 @@ exported_concepts:
   - `code`, `VS Code in Fleet`, beta: needs VS Code's `code` CLI on each host that serves it.
   - `dictation`, `Dictation`: needs `OPENAI_SPEECH_TO_TEXT_API_KEY` or `ELEVENLABS_API_KEY`.
   - `memos`, `Meetings`: needs the same speech-to-text key; optional `web.memos.dir`.
+  - `live`, `Live voice`, beta, opt-in: needs `OPENAI_SPEECH_TO_TEXT_API_KEY` and `claude` on this host (the live module's §live.opt-in).
   - `brain`, `Brain`: needs `web.brain.root`, else `brain_root` from `~/.brainrc`.
   - `focus`, `Focus mode`: needs `web.focus.host` and the `web.focus.start` and `web.focus.stop` commands; optional `web.focus.status`.
   - `beads`, `Beads`: needs `bd` on this host.
@@ -53,6 +54,7 @@ exported_concepts:
   - `inbox`: `inbox.host` (`host`).
   - `code`: `web.code.cli` (`path`, `code (from PATH)`).
   - `memos`: `web.memos.dir` (`path`, `~/.local/share/fleet/memos`).
+  - `live`: `web.live.model` (`text`, `claude-sonnet-5-5`), `web.live.effort` (`text`, `low`).
   - `brain`: `web.brain.root` (`path`, `brain_root from ~/.brainrc`), `web.brain.name` (`text`, `Brain`).
   - `focus`: `web.focus.host` (`host`), `web.focus.start` (`command`, `shortcuts run 'Focus On'`), `web.focus.stop` (`command`, `shortcuts run 'Focus Off'`), `web.focus.status` (`command`, `optional`), `web.focus.minutes` (`number`, `60`).
   - `slack`: `slack.host` (`host`); `github`: `github.host` (`host`).
@@ -63,10 +65,10 @@ exported_concepts:
 
 > spec: §feat.switches
 - `web.features` is an object of :FeatureSwitch: values, one per :OptionalFeature: id.
-  - Absent `web.features`, or an absent id, means on.
+  - Absent `web.features`, or an absent id, means on, except for the opt-in `live`, which is on only when `true`.
   - The old id `notes` is read as `brain`; when both `notes` and `brain` are set, `brain` wins.
   - A value that is not an object fails the :Config: with `config.web.features must be an object { <feature>: true | false }`.
-  - An unknown id fails it with `config.web.features.<key>: unknown feature (known: inbox, operator, code, dictation, memos, brain, focus, beads, lanes, architectures, stacks, slack, github)`.
+  - An unknown id fails it with `config.web.features.<key>: unknown feature (known: inbox, operator, code, dictation, memos, live, brain, focus, beads, lanes, architectures, stacks, slack, github)`.
   - A value that is not a boolean fails it with `config.web.features.<key> must be true or false`.
 
 > spec: §feat.off-normalized
@@ -75,9 +77,10 @@ exported_concepts:
   - `brain`: no brain folder; `focus`: no focus host and no commands.
   - `code`: VS Code is not served; `operator`, `memos`, `beads`: the server builds none of them.
   - `dictation`: the :WebUi: offers no microphone; the server keeps its transcription route.
+  - `live` (off, or absent): no :WebUi: Live voice button, and no talker is started here (§live.opt-in).
   - `lanes`: the server serves no lanes and takes no lane edits; on the grouping host the pass does no lane work. The lanes config and the stored lane assignments are kept.
   - `architectures`: no map is built and no agent talks about one here; `stacks`: no background sync; `slack` and `github`: this server runs no bridge, though `slack.host` and `github.host` still read as set (§arch.feature, §stack.feature, §slack.feature, §prs.feature).
-  - Their routes on such a server answer 409 with `<what> are switched off (web.features.<id>)`: `architectures are switched off (web.features.architectures)`, `session stacks are switched off (web.features.stacks)`, `Slack is switched off (web.features.slack)`, `GitHub is switched off (web.features.github)`.
+  - Their routes on such a server answer 409 with `<what> are switched off (web.features.<id>)`: `architectures are switched off (web.features.architectures)`, `session stacks are switched off (web.features.stacks)`, `Slack is switched off (web.features.slack)`, `GitHub is switched off (web.features.github)`, `Live voice is switched off (web.features.live)`.
 
   ***acceptance tests***
   - A :Config: with `inbox.host` `laptop` on `laptop`, `web.notes.root` `/notes` and `web.features` `{ "inbox": false, "notes": false }`: the server reads the switches as `{ inbox: false, brain: false }`, runs no inbox, reads `inbox.host` as unset and has no brain folder.
@@ -89,6 +92,7 @@ exported_concepts:
   - That peer answer is read in the background, at most once a minute with a 5-second limit, and never waited for: until it is known, and while the inbox host does not answer, the lines are empty.
   - `operator`: `OPENAI_TEXT_TO_SPEECH_API_KEY` without a text-to-speech key, and `OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY` without a speech-to-text key.
   - `dictation` and `memos`: `OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY` without a speech-to-text key.
+  - `live`: `OPENAI_SPEECH_TO_TEXT_API_KEY (live transcription runs on OpenAI Realtime)` without the OpenAI key, and `claude on this host (the talker)` without `claude`.
   - `brain`: `web.brain.root` without a brain folder.
   - `focus`: `web.focus.host` without a focus host; when the focus host is this :Host: and `web.focus.start` or `web.focus.stop` is unset, `web.focus.start and web.focus.stop (the commands, on this host)`.
   - `beads`: `bd on this host` when the server runs no beads reader; `web.beads.enabled (it is false)` when its reader reads nothing.

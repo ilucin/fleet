@@ -711,7 +711,7 @@ export interface FeatureSetting {
   value: string | number | null
 }
 
-export type FeatureId = 'inbox' | 'operator' | 'code' | 'dictation' | 'memos' | 'brain' | 'focus' | 'beads' | 'lanes' | 'architectures' | 'stacks' | 'slack' | 'github'
+export type FeatureId = 'inbox' | 'operator' | 'code' | 'dictation' | 'memos' | 'live' | 'brain' | 'focus' | 'beads' | 'lanes' | 'architectures' | 'stacks' | 'slack' | 'github'
 
 /** GET /api/features. `restart`: the server can restart itself to apply a switch. */
 export interface FeaturesResponse {

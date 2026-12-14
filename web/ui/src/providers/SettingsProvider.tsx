@@ -31,6 +31,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           speak: data?.speak?.enabled === true,
           operator: featureActive(features, 'operator', data?.operator?.enabled === true),
           memos: featureActive(features, 'memos', data?.memos?.enabled === true),
+          // Opt-in and newer than the switches: an older server has no Live voice.
+          live: featureActive(features, 'live', false),
           // Before the switches, the Inbox was always listed and VS Code always offered.
           inbox: featureActive(features, 'inbox', true),
           code: featureActive(features, 'code', true),

@@ -1,5 +1,6 @@
 // Optional features: the parts of Fleet a host can do without, in one registry. Each has a switch
-// (config `web.features.<id>`: true / false; absent = on, the behaviour before the switch existed)
+// (config `web.features.<id>`: true / false; absent = on, the behaviour before the switch existed,
+// except for an opt-in feature such as Live voice: absent = off)
 // and requirements (keys, config, binaries). A feature is active when it is switched on and its
 // requirements are met; Settings lists them all in its Features group, a page each with the switch
 // on top, what the feature is for, what it still needs and its settings. The CLI owns the config:
@@ -9,10 +10,11 @@
 /**
  * The registry, in the order Settings lists it. `requires` is what the feature needs, as the user
  * would set it up (shown while it is missing); `beta`: still experimental; `settings`: the config
- * keys its Settings page edits (kind: host | text | path | command | number); `whenOff`: what
+ * keys its Settings page edits (kind: host | text | path | command | number); `optIn`: off until
+ * switched on (absent = off); `whenOff`: what
  * switching it off does, here and to other features (its page says so).
  * @typedef {{ key: string, label: string, kind: 'host' | 'text' | 'path' | 'command' | 'number', placeholder?: string, hint?: string }} FeatureSetting
- * @type {{ id: string, label: string, summary: string, requires: string[], beta?: boolean, settings?: FeatureSetting[], whenOff?: string[] }[]}
+ * @type {{ id: string, label: string, summary: string, requires: string[], beta?: boolean, optIn?: boolean, settings?: FeatureSetting[], whenOff?: string[] }[]}
  */
 export const FEATURES = [
   {
@@ -53,6 +55,18 @@ export const FEATURES = [
     summary: 'Record a conversation; its transcript is saved with a title as a markdown note.',
     requires: ['OPENAI_SPEECH_TO_TEXT_API_KEY or ELEVENLABS_API_KEY', 'optional: web.memos.dir, the folder the notes go to'],
     settings: [{ key: 'web.memos.dir', label: 'Notes folder', kind: 'path', placeholder: '~/.local/share/fleet/memos', hint: 'Where each memo is saved as markdown (a folder in your brain, say).' }],
+  },
+  {
+    id: 'live',
+    label: 'Live voice',
+    summary: 'Hands-free talk with a session: what you say is transcribed as you talk, a fast talker answers when you pause for it, and real work goes to the session.',
+    requires: ['OPENAI_SPEECH_TO_TEXT_API_KEY (live transcription runs on OpenAI Realtime)', 'claude on this host (the talker)'],
+    beta: true,
+    optIn: true,
+    settings: [
+      { key: 'web.live.model', label: 'Talker model', kind: 'text', placeholder: 'claude-sonnet-5-5', hint: 'The model that decides when to speak and answers; the session itself keeps its own.' },
+      { key: 'web.live.effort', label: 'Talker effort', kind: 'text', placeholder: 'low', hint: 'low, medium, high, xhigh or max: higher thinks longer before it speaks.' },
+    ],
   },
   {
     id: 'brain',
@@ -148,6 +162,7 @@ export const FEATURE_OFF = Object.freeze({
   stacks: 'session stacks are switched off (web.features.stacks)',
   slack: 'Slack is switched off (web.features.slack)',
   github: 'GitHub is switched off (web.features.github)',
+  live: 'Live voice is switched off (web.features.live)',
 });
 
 /** Old feature ids still read from the config: `notes` is now `brain`. */
@@ -172,8 +187,11 @@ export function featureSwitches(raw) {
   return out;
 }
 
-/** Is the feature switched on? Absent = on. */
-export const featureOn = (switches, id) => switches?.[id] !== false;
+/** The opt-in features: off until their switch is set to true. */
+const OPT_IN = new Set(FEATURES.filter((f) => f.optIn).map((f) => f.id));
+
+/** Is the feature switched on? Absent = on, except for an opt-in feature (absent = off). */
+export const featureOn = (switches, id) => (OPT_IN.has(id) ? switches?.[id] === true : switches?.[id] !== false);
 
 /**
  * The registry as Settings shows it. `missing` = { [id]: string[] }, the requirements this host

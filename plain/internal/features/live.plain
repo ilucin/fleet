@@ -1,0 +1,124 @@
+---
+description: "Live voice (opt-in, `web.features.live`): hands-free talk with a session in the web UI. The browser streams speech to OpenAI Realtime transcription, free rules decide when a reply may be due, a warm talker (`web.live.model`, Sonnet 5.5 by default) answers in streamed sentences or hands work to the session's queue, with Answer now, a speak switch and a latency log."
+key: live
+import:
+  - internal/fleet
+requires:
+  - internal/features/dictation
+---
+
+***definitions***
+
+- :LiveMode: is the state of one :Session:'s screen in the :WebUi: in which the :LiveDock: replaces the message box; it lasts until the :User: leaves it or the screen.
+
+- :LiveDock: is the footer that replaces a :Session:'s message box in Live voice: the last exchanges, what is being heard, the mic switch, `Answer now`, the speak switch and a way out.
+
+- :Utterance: is one stretch of the :User:'s speech that OpenAI Realtime transcription ends and transcribes as one piece.
+
+- :Talker: is the warm headless Claude conversation the :WebServer: the browser talks to runs for one :Session: in :LiveMode:, through `web/lib/agent-talk` with no tools; it decides whether to speak and what to say.
+
+- :TalkerAnswer: is one whole answer of the :Talker:, in one of three forms: `.` (stay silent), words to speak, or words followed by a last line `TASK: <instruction>`.
+
+- :LiveRule: is the free check the :WebServer: runs before the :Talker: is asked: from the last :Utterance:, the silence after it so far and whether a question waits for the :User:'s answer, it gives a reason (`question`, `answer`, `instruction`, `long-pause`, `answer-now`) or none.
+
+- :LiveSettings: are the :Config: key `web.live` of one machine, read by its :WebServer: at start: `{ model, effort }`.
+
+- :LatencyRecord: is one called turn's timings as the browser measured them, with the :WebServer:'s own, kept as one JSON line in `${XDG_STATE_HOME:-~/.local/state}/fleet/live-latency.jsonl`.
+
+***functional specs***
+
+> spec: §live.opt-in
+- Live voice is the optional feature `live` (`Live voice`, beta), and the one feature that is off while its switch `web.features.live` is absent: only `true` turns it on.
+  - It needs `OPENAI_SPEECH_TO_TEXT_API_KEY` (an ElevenLabs key does not do: live transcription runs on OpenAI Realtime) and `claude` on the :WebServer:'s :Host:.
+  - Its settings are `web.live.model` (`text`, `claude-sonnet-5-5`) and `web.live.effort` (`text`, `low`).
+  - `GET /api/settings` carries `live: { enabled: true, model }` while it is switched on, else `live: { enabled: false }`.
+  - Switched off, every Live route answers 409 `Live voice is switched off (web.features.live)`.
+
+> spec: §live.settings
+- :LiveSettings: `model` is a model id (letters, digits and `._[]-`), `claude-sonnet-5-5` when unset; `effort` is one of `low`, `medium`, `high`, `xhigh` and `max`, `low` when unset.
+  - Another `web.live` fails the :Config: with `config.web.live must be an object { model, effort }`, `config.web.live.model must be a model id (letters, digits and ._[]-)` or `config.web.live.effort must be one of low, medium, high, xhigh, max`.
+
+> spec: §live.routes
+- The Live routes are served by the :WebServer: the browser talks to, whichever :Host: the :Session: is on; they take only `POST` (another method answers 405 `method not allowed`).
+  - `/api/live/token`, and `/api/live/<host>/<session id>/` followed by `start`, `turn`, `interrupt`, `stop` or `latency`; another path under `/api/live/` answers 404 `not found`.
+  - A host or session id that is not 1–128 characters of `A–Z a–z 0–9 . _ -` answers 400 `invalid session`.
+  - `turn` or `interrupt` for a :Session: whose :Talker: was not started answers 409 `live voice is not started for this session`.
+  - The :Session:'s messages and prompt queue are reached through the :HttpApi: of this :WebServer:, which forwards to the :Session:'s :Host:.
+
+> spec: §live.token
+- `POST /api/live/token` asks OpenAI for a short-lived Realtime transcription token with the speech-to-text key and answers `{ value, expiresAt, model, language, pauseMarksMs }`.
+  - The session it asks for transcribes with `gpt-4o-transcribe`, in `web.voice.language` when set, ends each :Utterance: by semantic voice activity detection (eagerness `high`), with near-field noise reduction.
+  - `pauseMarksMs` is `[800, 1200, 2500]`.
+  - Without the key: 501 `live voice needs OPENAI_SPEECH_TO_TEXT_API_KEY on this server`; OpenAI unreachable or refusing: 502 `transcription service unreachable: <reason>` or `transcription token failed: <message>`.
+
+> spec: §live.start
+- `POST …/start` starts the :Session:'s :Talker: once, with the model and effort of :LiveSettings:, and answers `{ host, id, model, effort }` once its warm-up turn is done.
+  - A start while it runs answers the same, without a second :Talker:.
+  - A :Talker: that fails to start answers 502 `the talker did not start: <reason>`, and the next start tries again.
+  - `POST …/stop` closes it and answers `{ stopped }`; a :Talker: with no turn for 10 minutes is closed too.
+
+> spec: §live.rules
+- The :LiveRule: gives, in this order:
+  - `answer-now` when the :User: tapped `Answer now`;
+  - `question` when the last :Utterance: ends with `?`, starts its last sentence with a question word (such as `šta`, `jel`, `kako`, `možeš`, `what`, `can`), asks for a view (`šta misliš`, `ima li smisla`, `reci mi`, `objasni`, `what do you think`) or names the agent (`Fleet`, `Claude`), after 800 ms of silence;
+  - `answer` when the :Session:'s last message since the :Talker:'s last turn, or the :Talker:'s own last answer, ends with `?`, after 1000 ms;
+  - `instruction` when the last sentence asks for something to be done (`ajmo`, `ajde`, `napravi`, `pošalji`, `pokreni`, `provjeri`, `možeš <verb>`, `go ahead`), after 1200 ms;
+  - `long-pause` after 2500 ms of silence, whatever was said; else none.
+
+  ***acceptance tests***
+  - `Šta si napravio, jel čekaš mene nešto?` gives `question` after 900 ms and none after 500 ms.
+  - `Plain specifikacija je trebala biti odgovor na to.` gives none after 1900 ms and `long-pause` after 2600 ms.
+  - `Da, definitivno.` gives `answer` after 1100 ms when the :Session: last asked `Da ga mergeam?`, and none otherwise.
+
+> spec: §live.turn
+- `POST …/turn` with `{ text?, silentMs, force? }` adds `text`, a new :Utterance:, to what the :Talker: has not heard yet, then runs the :LiveRule: on the last :Utterance: with `silentMs`.
+  - Without a reason, or with nothing new heard and no `force`, it answers `{ called: false }` at once; while the :Talker: answers a turn it answers `{ called: false, busy: true }`.
+  - With a reason it asks the :Talker:, and answers `application/x-ndjson`: a line `{ type: "decision", rule }`, a line `{ type: "sentence", text }` for each sentence of the answer as soon as it is written, and a last line `{ type: "done", rule, say, task, queued, ms }`.
+  - `ms` is `{ rule, ttft, firstSentence, talker, total }`: the rule check, the :Talker:'s first word, the first sentence, the :Talker:'s whole turn and the whole call.
+  - What is sent first is `[session status: <status>; its latest messages]` with the :Session:'s last eight user and final assistant messages as `User:` and `Session:` lines, each cut to 400 characters, or only `[session status: <status>]` while they did not change since the last turn.
+  - Then each :Utterance: heard since as a `User:` line, the last as `User (silent <s> s so far): <text>`, and `[the user tapped "answer now"]` after a forced turn.
+
+  ***acceptance tests***
+  - After `Ovako, imam jedan problem.` (300 ms, not called) and `Šta si napravio?` at 900 ms, the :Talker: gets the :Session:'s messages, both lines with `(silent 0.9 s so far)` on the second, and the answer streams `decision`, two `sentence` lines and `done` with `rule` `question`.
+
+> spec: §live.answer-forms
+- The :TalkerAnswer: `.` streams no sentence and says nothing.
+  - A `TASK:` line is never streamed nor read; its instruction is added to the :Session:'s prompt queue as `[live] <instruction>`, and `done` carries it as `task` with `queued: true` (or `queueError` when the queue refused it).
+  - The :Talker:'s brief describes the :User:'s situation: speech transcribed in pieces with mistakes, often other people in the room, talking over them worse than a late answer, and an approval given on a condition never handed on as a task.
+
+> spec: §live.interrupt
+- `POST …/interrupt` stops the :Talker:'s turn under way and answers `{ interrupted }`; the browser calls it when the :User: talks over a reply.
+
+> spec: §live.latency-log
+- `POST …/latency` with a :LatencyRecord: appends it as one JSON line `{ at, session, model, … }`, and logs it, then answers `{ ok: true }`.
+  - Only keys of 1–40 letters and digits are kept, with numbers (rounded), booleans and strings up to 64 characters.
+  - The :WebServer: also logs each called turn: its reason, whether it spoke or handed a task, and its `ms`.
+
+> spec: §live.button
+- While Live voice is on (§live.opt-in), the header of a :Session:'s screen offers a Live voice button, left of the voice mode button, except when embedded, while voice mode is on, or while the :Session: cannot take messages.
+  - It turns :LiveMode: on and off for that screen; while :LiveMode: is on the voice mode button is hidden.
+  - :LiveMode: is not kept: leaving the screen ends it, stops the mic and closes the :Talker:.
+  - While it is on the screen is kept awake.
+
+> spec: §live.dock
+- The :LiveDock: shows the last eight exchanges (`You` and `Live`, a handed-over task as `→ to the session: <task>`), the words of the :Utterance: being heard, the mic switch, a status line, `Answer now`, the speak switch and `Leave Live voice`.
+  - The status line reads `Mic off — tap the mic to talk hands-free`, `Connecting…`, `Listening`, `Hearing you…`, `Thinking…` or `Speaking — talk to interrupt`, with the last error under it.
+  - The mic switch starts listening: it asks for a token, starts the :Talker: and opens the microphone (echo cancellation, noise suppression), streamed to OpenAI Realtime over WebRTC; switched off, nothing is heard and the :Talker: keeps its conversation.
+  - `Answer now` calls the turn with `force`, so the :Talker: answers what was said without waiting.
+
+> spec: §live.pause
+- The browser calls the turn route when an :Utterance:'s transcript arrives, with the silence since the end of speech, and again at each of `pauseMarksMs` still ahead, until a turn asks the :Talker: or the :User: speaks again.
+
+> spec: §live.speak
+- The speak switch is kept on the device as `fleet.live.speak`, on at first, and is independent of the mic switch.
+  - While it is on, each streamed sentence is read aloud as soon as it arrives, after the one being read, through `POST /api/speak` (or the device's voice).
+  - Switching it off while a reply is read stops the reading at once and drops what waits; the reply stays as text, marked `(not read)`, and the :Talker:'s turn is not stopped.
+  - While it is off, replies show as text only, marked `(not read)`; switching it on again reads only later replies.
+
+> spec: §live.barge-in
+- When the :User: starts speaking while a reply is read or written, and still speaks 400 ms later, the reading stops, what waits is dropped, and the turn is interrupted (§live.interrupt).
+  - A transcript of which at least 60% of the words (three or more) are in a reply read in the last 15 seconds is taken for the reply heard back through the speaker and ignored.
+
+> spec: §live.latency
+- For each called turn the browser sends a :LatencyRecord: with `rule`, `spoke`, `task`, `speak`, `speechToTranscript`, `transcriptToCall`, `callToDecision`, `serverRule`, `talkerFirstWord`, `serverFirstSentence`, `talkerTotal`, `callToFirstSentence`, `firstSentenceToAudio` and `speechStopToFirstAudio` (ms, `null` for a step not reached).
+  - It is sent once the first sound of the reply plays, or once the turn ends with nothing read.

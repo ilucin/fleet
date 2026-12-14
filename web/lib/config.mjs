@@ -5,11 +5,12 @@
 //   { version, self, defaultHost, hosts: { name: { ssh, web, editorSsh } },
 //     web: { port, bind, dir, ui, editor, editorSsh, quickReplies, models: [ { id, label } ],
 //            features: { inbox, operator, code, dictation, memos, brain, focus, beads, lanes,
-//                        architectures, stacks, slack, github },  (switches; absent = on)
+//                        architectures, stacks, slack, github, live },  (switches; absent = on, but live is opt-in)
 //            autoName: { enabled, intervalMinutes },
 //            grouping: { enabled, intervalMinutes }, uploads: { dir, maxMB, retentionDays },
 //            memos: { dir, audioDir, model, vocabulary },
 //            voice: { provider, language, keepTakes, takesDir },
+//            live: { model, effort },
 //            briefs: { enabled, model, idleMs, minIntervalMs, maxDeltaChars, maxCallsPerHour, … },
 //            stacks: { syncMinutes },
 //            relay: { listen, via, allow: [ "host:port" ] } },
@@ -33,6 +34,9 @@ import path from 'node:path';
 import { DEFAULT_EDITOR, EDITORS } from './editor.mjs';
 import { loadSettings } from './load.mjs';
 import { featureOn, featureSwitches } from './features.mjs';
+
+/** The talker efforts web.live.effort takes (claude --effort). */
+const LIVE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 import { DEFAULT_FOCUS_MINUTES } from './focus.mjs';
 
 export const DEFAULT_PORT = 7777;
@@ -1107,6 +1111,13 @@ export function normalizeConfig(
     dir: path.join(fleetStateDir(env, home), 'operator'),
   };
 
+  // web.live: Live voice (lib/live.mjs) — the talker's model and effort.
+  const wl = web.live == null ? {} : web.live;
+  if (!isObject(wl)) throw new Error('config.web.live must be an object { model, effort }');
+  if (wl.model != null && (typeof wl.model !== 'string' || !MODEL_ID_RE.test(wl.model))) throw new Error('config.web.live.model must be a model id (letters, digits and ._[]-)');
+  if (wl.effort != null && !LIVE_EFFORTS.includes(wl.effort)) throw new Error(`config.web.live.effort must be one of ${LIVE_EFFORTS.join(', ')}`);
+  const live = { model: wl.model ?? null, effort: wl.effort ?? null };
+
   // web.focus: the Focus toggle (lib/focus.mjs). `host` is the machine you sit at, whose server runs
   // the commands; `start` (`{minutes}` → the length), `stop` and an optional `status` are shell
   // commands, read by that host's server; `minutes` is a session's default length.
@@ -1206,6 +1217,7 @@ export function normalizeConfig(
     stacks,
     restore,
     operator,
+    live,
     focus,
     theme,
     relay,

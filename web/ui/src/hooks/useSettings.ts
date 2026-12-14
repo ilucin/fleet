@@ -26,6 +26,8 @@ export interface SettingsState {
   operator: boolean
   /** This server keeps voice memos (/api/memos). */
   memos: boolean
+  /** Live voice (the opt-in `live` feature): hands-free talk with a session. */
+  live: boolean
   /** The Inbox module (the `inbox` feature). */
   inbox: boolean
   /** VS Code in Fleet (the `code` feature). */
@@ -63,7 +65,7 @@ export const QUICK_KEYS: { label: string; key: SessionKey }[] = [
   { label: '↓', key: 'Down' },
 ]
 
-export const DEFAULT_SETTINGS: SettingsState = { self: null, hosts: [], quickReplies: DEFAULT_QUICK_REPLIES, uploadMaxMB: null, models: DEFAULT_MODELS, voice: false, dictation: false, features: [], speak: false, operator: false, memos: false, inbox: false, code: false, lanes: true, architectures: true, stacks: true, slack: true, github: true, focusHost: null, setup: { problems: [], prompt: null }, loaded: false }
+export const DEFAULT_SETTINGS: SettingsState = { self: null, hosts: [], quickReplies: DEFAULT_QUICK_REPLIES, uploadMaxMB: null, models: DEFAULT_MODELS, voice: false, dictation: false, features: [], speak: false, operator: false, memos: false, live: false, inbox: false, code: false, lanes: true, architectures: true, stacks: true, slack: true, github: true, focusHost: null, setup: { problems: [], prompt: null }, loaded: false }
 
 export const SettingsContext = createContext<SettingsState>(DEFAULT_SETTINGS)
 

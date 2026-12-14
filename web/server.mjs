@@ -59,6 +59,7 @@ import { RELIEF_RESUME_PROMPT, createRelief } from './lib/relief.mjs';
 import { createUsageAlerts } from './lib/usage.mjs';
 import { createMemos } from './lib/memos.mjs';
 import { createMeetings } from './lib/meetings.mjs';
+import { createLive } from './lib/live.mjs';
 import { createApi } from './lib/api.mjs';
 import { createHttpServer } from './lib/app.mjs';
 import { createCodeProxy, findCodeCli } from './lib/code.mjs';
@@ -511,6 +512,18 @@ const memos = !featureOn(config.features, 'memos') ? null : createMemos({ ...con
 // Meetings: a memo recording a session listens to; the API hands itself over as the way to the session's queue.
 const meetings = memos ? createMeetings({ store: memos.store, log }) : null;
 memos?.setMeetings(meetings);
+// Live voice (opt-in, web.features.live): Realtime transcription tokens with the same OpenAI key,
+// and a talker per session run here by agent-talk; the API hands itself over as the way to the session.
+const live = createLive({
+  enabled: featureOn(config.features, 'live'),
+  getKey: transcribeKey,
+  claudeBin,
+  language: config.voice?.language ?? null,
+  model: config.live?.model ?? null,
+  effort: config.live?.effort ?? null,
+  latencyFile: path.join(fleetStateDir(process.env), 'live-latency.jsonl'),
+  log,
+});
 // ghIdentities and usage as the config file has them now: a spawn sees a `fleet config set` (a new
 // identity, usage.enabled) at once, like the CLI, with no restart.
 const reloadSpawnSettings = createSpawnSettingsReloader({ config, log });
@@ -727,6 +740,7 @@ const handleApi = createApi({
   transcriber,
   memos,
   meetings,
+  live,
   speaker: createSpeaker({ getKey: speechKey, voice: config.operator.voice ?? undefined, log }),
   operator,
   files: createFiles({ home: os.homedir(), run, touched, roots: config.files.roots }),
@@ -1028,6 +1042,7 @@ function shutdown(signal) {
   stacks.stop();
   operator?.stop();
   archTalks?.closeAll();
+  live.closeAll();
   uploader.stop();
   handleApi.stop();
   relay?.close();

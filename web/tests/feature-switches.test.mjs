@@ -88,7 +88,8 @@ test('registry: the four are listed after Lanes, on by default, Slack and GitHub
   assert.deepEqual(by.slack.settings.map((s) => [s.key, s.kind]), [['slack.host', 'host']]);
   assert.deepEqual(by.github.settings.map((s) => [s.key, s.kind]), [['github.host', 'host']]);
   assert.deepEqual([by.architectures.settings, by.stacks.settings], [[], []]);
-  assert.equal(featuresView(ALL_OFF).filter((f) => f.active).length, FEATURE_IDS.length - 4);
+  // The four, and Live voice: opt-in, off while its switch is absent.
+  assert.equal(featuresView(ALL_OFF).filter((f) => f.active).length, FEATURE_IDS.length - 5);
 });
 
 test('config: switched off, the Slack and GitHub bridges, the stacks sync and the inbox PRs are off; their config is kept', () => {
