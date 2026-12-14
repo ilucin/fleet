@@ -363,11 +363,13 @@ function bridgeMap(raw, section) {
  * "forever"; default: `connections.keep`), `from` the GitHub logins whose request may start one ("anyone" for
  * everyone), `repos` the repositories (`owner/name`, or `owner/*` for all of an owner's) whose PRs
  * start one whoever asked (a reviewer CODEOWNERS or a team's auto-assignment picks). Either match is
- * enough; both empty = nobody. Both compare case-insensitively.
+ * enough; both empty = nobody. Both compare case-insensitively. `max`: the most sessions of the
+ * bridge's connections awake on its host at once (lib/github.mjs makes room by putting the longest
+ * idle to sleep, else holds the start); unset = no limit.
  */
 export function githubSpawn(raw) {
   if (raw == null || raw === false) return null;
-  if (!isObject(raw)) throw new Error('config.github.spawn must be an object { dir, model, harness, keep, task, from, repos }');
+  if (!isObject(raw)) throw new Error('config.github.spawn must be an object { dir, model, harness, keep, task, from, repos, max }');
   const str = (k) => {
     const v = raw[k];
     if (v == null || v === '') return null;
@@ -397,7 +399,13 @@ export function githubSpawn(raw) {
       keep = mins;
     }
   }
-  return { dir: str('dir'), model: str('model'), harness: str('harness'), task: str('task'), keep, from, repos };
+  let max = null;
+  if (raw.max != null && raw.max !== '') {
+    const n = typeof raw.max === 'string' && /^\s*\d+\s*$/.test(raw.max) ? Number(raw.max) : raw.max;
+    if (!Number.isSafeInteger(n) || n < 1) throw new Error('config.github.spawn.max must be a whole number of sessions, 1 or more');
+    max = n;
+  }
+  return { dir: str('dir'), model: str('model'), harness: str('harness'), task: str('task'), keep, from, repos, max };
 }
 
 const PRODUCTIVE_FROM_RE = /^(\d+|[^\s@]+@[^\s@]+\.[^\s@]+)$/;
@@ -418,7 +426,7 @@ export function productiveSpawn(raw) {
     else throw new Error('config.productive.spawn.from must be "anyone" or a list of Productive person ids or emails');
   }
   // The rest is github.spawn's shape (dir, model, harness, task, keep).
-  const { repos: _repos, ...g } = githubSpawn({ ...raw, from: [], repos: null });
+  const { repos: _repos, max: _max, ...g } = githubSpawn({ ...raw, from: [], repos: null, max: null });
   return { ...g, from };
 }
 

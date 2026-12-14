@@ -286,7 +286,12 @@ CODEOWNERS, or let the team's auto-assignment pick it.
 (`keep`, default `connections.keep`: such sessions sleep after that long idle; the next event resumes them, and if
 that fails a new session takes the connection over and reads the PR's history first). Once its PR is
 merged or closed, such a session is put to sleep as soon as it is idle (after a 10-minute grace);
-an ended connection shows `retired: true` then. Sessions connected by hand are left alone. `github.spawn`
+an ended connection shows `retired: true` then. Sessions connected by hand are left alone.
+`github.spawn.max` (a whole number, default no limit) caps how many of the bridge's connected sessions are
+awake on `github.host` at once: before a new review session starts, or a slept one resumes or is taken
+over there, the session idle the longest is put to sleep (only one listed idle for 5+ minutes, with
+nothing waiting and no background work); when none can sleep, the start or the wake waits, as under heavy
+load, and is tried again. `github.spawn`
 applies within a few seconds; `github.host` needs a restart of the web server.
 
 ### Productive connections

@@ -40,11 +40,12 @@ requires:
   - `bridges` is a :BridgeMap:; `host` and `bridges` are read at start, `spawn` live (§slack.live-settings).
 
 > spec: §ghc.spawn-config
-- :Config: `github.spawn` is `{ dir, model, harness, keep, task, from, repos }`; `null` or `false` is off.
-  - Not an object: `config.github.spawn must be an object { dir, model, harness, keep, task, from, repos }`; a non-string field: `config.github.spawn.<key> must be a string`.
+- :Config: `github.spawn` is `{ dir, model, harness, keep, task, from, repos, max }`; `null` or `false` is off.
+  - Not an object: `config.github.spawn must be an object { dir, model, harness, keep, task, from, repos, max }`; a non-string field: `config.github.spawn.<key> must be a string`.
   - `from`: `"anyone"` or a list of logins `[A-Za-z0-9][A-Za-z0-9-]{0,38}`, a leading `@` dropped (`config.github.spawn.from must be "anyone" or a list of GitHub logins`).
   - `repos`: a list of `owner/name` or `owner/*` (`config.github.spawn.repos must be a list of repositories like "owner/name" or "owner/*"`).
   - `keep`: unset follows `connections.keep`; `never` or `0`, or a duration from 10m to 30d (`config.github.spawn.keep must be a duration from 10m to 30d (like 12h, 1d), or "never"`).
+  - `max`: a whole number from 1 (`config.github.spawn.max must be a whole number of sessions, 1 or more`), the most awake :Session: items §ghc.spawn-max allows; unset means no limit.
 
 > spec: §ghc.pr-ref
 - A pull request is named by `https://github.com/<owner>/<repo>/pull/<n>` (anything may follow) or `<owner>/<repo>#<n>`, owner and repo of `A–Z a–z 0–9 _ . -`, `n` a positive integer.
@@ -133,6 +134,7 @@ requires:
   - When the second counted try does not bring the :Session: back, a new :Session: takes the :PrConnection: over in that try (§ghc.takeover); after the first failed try it waits for the next.
   - A :Host: that does not answer is left alone that round.
   - A refusal for heavy load does not count and sets `heldSince` until the :Session: is back.
+  - A restore on the :Bridge:'s own :Host: and every takeover first make room (§ghc.spawn-max); with no room the try is held the same way: it does not count, and `heldSince` is set.
 
 > spec: §ghc.takeover
 - A takeover starts a new :Session: on the :Bridge:'s own :Host: (§ghc.session-start) and moves the :PrConnection: to it, keeping its id.
@@ -152,14 +154,29 @@ requires:
   - The :PrConnection: takes `github.spawn`'s `task` and `keep` and `startedBy: { login, at }`.
   - Its intro ends with `@<requester> requested your review (as @<login>) on <repo>#<n>. Review it: read the whole diff and enough context, check CI, then leave your review on the PR.` (`GitHub` when there is no requester).
   - Each request starts at most one :Session:.
+  - The start first makes room (§ghc.spawn-max); with no room it is held (§ghc.spawn-held).
 
   ***acceptance tests***
   - With `github.spawn: { repos: ["acme/*"] }`, a CODEOWNERS rule requests the account's review on `acme/web#7`: a :Session: `review-web-7` starts on the bridge's :Host:, connected to the PR. A later request on `other/lib#3` by someone not in `from` starts nothing.
 
 > spec: §ghc.spawn-held
-- A spawn the :Host: refuses for heavy load is not judged yet: the PR is held (`held` in the :GithubState:) and read again every 30 seconds.
+- A spawn the :Host: refuses for heavy load, or one with no room (§ghc.spawn-max), is not judged yet: the PR is held (`held` in the :GithubState:) and read again every 30 seconds.
   - When it is still open and unconnected, §ghc.spawn is tried again; held again, it keeps its first `at`.
   - One held entry per PR; a restart keeps them.
+
+> spec: §ghc.spawn-max
+- With `github.spawn.max` set, a spawn, a takeover or a restore on the :Bridge:'s own :Host: first makes room: it goes ahead only while fewer than `max` :PrConnection: items of this :Bridge: have their :Session: listed on that :Host:.
+  - :PrConnection: items on other :Host: items do not count, and their restores are not capped: the cap guards the memory of the :Bridge:'s own :Host:.
+  - At `max` or more, the :Bridge: puts to sleep, by the sleep of §slack.sleep, enough of those :Session: items to leave one place free, the one idle the longest first.
+  - Only a truly inactive :Session: can be put to sleep this way: listed `idle` (never `busy` or `waiting`), idle for at least 5 minutes since its last activity (§slack.sleep) and at least 8 seconds since its last delivery, its :PrConnection: with no intro or :PrEvent: pending, not held (`heldSince`), not being delivered to or woken, and its :ConnectionKeep: not forever.
+  - The sleep is `--if-idle`, so a :Session: holding background agents or shells, a `CronCreate` job or a `ScheduleWakeup` is refused; that refusal counts as activity, and the next one is tried.
+  - The note reads `GitHub: asleep to make room (github.spawn.max); the next review event wakes it`.
+  - When too few can sleep, there is no room; for 30 seconds after that, every other try also finds no room without trying a sleep.
+  - A lower `max` puts nothing to sleep by itself; the cap applies at the next spawn, takeover or restore.
+
+  ***acceptance tests***
+  - With `github.spawn: { repos: ["acme/*"], keep: "30m", max: 2 }`, `review-web-1` and `review-web-2` are awake and idle, `review-web-1` idle the longer. A review request on `acme/web#3` puts `review-web-1` to sleep, then starts `review-web-3`.
+  - The same, but `review-web-1` runs a background shell and `review-web-2` is busy: nothing sleeps, `acme/web#3` is held. `review-web-2` turns idle: still held, as it just finished a turn. Five minutes later it sleeps and `review-web-3` starts.
 
 > spec: §ghc.sweep
 - While `github.spawn` is set, the :Bridge: also searches, at its start and then every 10 minutes, for PRs that wait for the :GithubAccount:'s review.

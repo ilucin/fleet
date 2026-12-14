@@ -37,6 +37,9 @@
 // and when that fails a new session takes the link over and reads the PR's history first. A
 // restore the host refuses because it is under heavy load (lib/load.mjs) is not a failure: the
 // link waits and tries again until the host recovers (plain/internal/core/host-load.plain).
+// With `spawn.max`, at most that many links' sessions are awake on this host: a spawn, a takeover
+// or a restore here first puts the longest-idle one with nothing waiting to sleep, else it is held
+// the same way as under heavy load (§ghc.spawn-max).
 // A session the bridge started itself (`startedBy`) is put to sleep once its PR is merged or
 // closed and it is idle (after a short grace): nothing will ever be typed into it again.
 //
@@ -339,7 +342,7 @@ const tmuxName = (repo, number) => `review-${String(repo).split('/').pop()}-${nu
 
 /**
  * @param deps
- *   settings      { spawn: { dir, model, harness, keep (minutes), from: [login], repos: ['owner/name' | 'owner/*'], task } | null, login?, cli?, notifications? } — read live
+ *   settings      { spawn: { dir, model, harness, keep (minutes), from: [login], repos: ['owner/name' | 'owner/*'], task, max } | null, login?, cli?, notifications? } — read live
  *                 `login`: the account's login when `gh api user` cannot tell (an app's token); `cli`: the command a
  *                 session posts with (default `gh`); `notifications: false`: no inbox (an app) — linked PRs are read
  *                 every few minutes only
@@ -353,6 +356,9 @@ const tmuxName = (repo, number) => `review-${String(repo).split('/').pop()}-${nu
  *   file          the state file
  */
 const HELD_RETRY_MS = 30 * 1000;
+const NO_ROOM_MS = 30 * 1000; // after no session could sleep for `spawn.max`, tries find no room this long without trying
+const ROOM_MIN_IDLE_MS = 5 * 60_000; // only a session idle this long may sleep for `spawn.max` (not one that just finished a turn)
+const ROOM_NOTE = 'GitHub: asleep to make room (github.spawn.max); the next review event wakes it';
 const SWEEP_MS = 10 * 60_000; // review requests are also searched for this often (notifications can be lost)
 const SWEEP_MAX = 100; // PRs one sweep reads (one search page)
 
@@ -387,6 +393,7 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
   let lastSweepAt = null;
   let sweepError = null;
   const swept = new Map(); // PR key → its updated_at when the sweep last read it
+  let noRoomUntil = 0;
   const prCache = new Map(); // PR key → the last state read (for prompts)
   let ticking = false;
 
@@ -701,6 +708,7 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
   /** Open a session for `pr` and link it (or hand an existing link over to it: `takeOver`). */
   async function startSession(pr, { first = '', startedBy = null, takeOver = null }) {
     const cfg = settings.spawn ?? {};
+    await makeRoom(takeOver);
     const r = await spawn({
       name: tmuxName(pr.repo, pr.number),
       ...(cfg.dir ? { dir: cfg.dir } : {}),
@@ -798,6 +806,13 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
     l.wakeTries = (l.wakeTries ?? 0) + 1;
     await save();
     if (l.wakeTries <= WAKE_TRIES && restore) {
+      if ((l.host || self) === self) {
+        try {
+          await makeRoom(l);
+        } catch (err) {
+          return holdWake(l, err);
+        }
+      }
       for (const args of [[l.session], ['--closed', l.session]]) {
         try {
           const r = await restore(args, l.host);
@@ -838,7 +853,60 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
     }
   }
 
-  /** A wake the host refused (heavy load): the try does not count; logged once per wait. */
+  /**
+   * `spawn.max`: before a session of a link starts or resumes on this host, the links' sessions
+   * awake here stay under the cap — the longest idle with nothing waiting are put to sleep
+   * (`--if-idle`). No room: throws `overloaded`, so the caller holds it as under heavy load.
+   * `except`: the link being woken or taken over (not awake, never put to sleep here).
+   */
+  async function makeRoom(except = null) {
+    const max = settings.spawn?.max;
+    if (!Number.isSafeInteger(max) || max < 1) return;
+    const full = (why) => Object.assign(new Error(`github.spawn.max is ${max}: ${why}`), { overloaded: true });
+    if (now() < noRoomUntil) throw full('no session could sleep to make room');
+    const sessions = await listSessions(self);
+    if (!sessions) throw full(`${self} lists no sessions`);
+    const awake = [];
+    for (const l of state.links) {
+      if (l === except || (l.host || self) !== self) continue;
+      const s = findSession(sessions, l.session);
+      if (s) awake.push({ l, s });
+    }
+    let over = awake.length - max + 1;
+    if (over <= 0) return;
+    // Only a truly inactive one: listed idle, nothing pending or held on its link, not just
+    // delivered to, idle a while, and not kept forever. `--if-idle` refuses one with background work.
+    const quiet = ({ l, s }) =>
+      s.status === 'idle' &&
+      !busy.has(l.id) &&
+      !l.intro &&
+      !l.pending.length &&
+      !l.heldSince &&
+      now() - (lastDelivery.get(l.id) ?? 0) >= DELIVER_GAP_MS &&
+      now() - (l.lastActive ?? l.createdAt) >= ROOM_MIN_IDLE_MS &&
+      effectiveKeep(l, defaultKeep) > 0;
+    const sleepable = awake
+      .filter(quiet)
+      .sort((a, b) => (a.l.lastActive ?? a.l.createdAt) - (b.l.lastActive ?? b.l.createdAt));
+    for (const { l } of sleepable) {
+      if (!sleep) break;
+      try {
+        await sleep(l.session, l.host, { reason: 'asleep', note: ROOM_NOTE });
+        l.asleep = true;
+        await save();
+        log(`[github] ${l.id}: ${l.sessionName ?? l.session} asleep to make room (github.spawn.max ${max})`);
+        if (--over <= 0) return;
+      } catch (err) {
+        // Something waits on it (background work, a wake-up of its own): it counts as active.
+        if (err?.held) l.lastActive = now();
+        else log(`[github] ${l.id}: sleep failed: ${err?.message ?? err}`);
+      }
+    }
+    noRoomUntil = now() + NO_ROOM_MS;
+    throw full(`${awake.length} sessions awake, none can sleep now`);
+  }
+
+  /** A wake the host refused (heavy load, or no room under `spawn.max`): the try does not count; logged once per wait. */
   async function holdWake(l, err) {
     l.wakeTries = Math.max(0, (l.wakeTries ?? 1) - 1);
     if (!l.heldSince) {

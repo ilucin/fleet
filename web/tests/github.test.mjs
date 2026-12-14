@@ -146,12 +146,14 @@ const overloaded = () => Object.assign(new Error('shed is under heavy load (memo
 function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.parse('2026-01-01T00:00:00Z'), extra = {}, dir: reuse = null, close = null, restoreFails = false } = {}) {
   const dir = reuse ?? fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-github-'));
   let busyHost = false;
+  const heldAwake = new Set();
   const gh = fakeGithub();
   let t = startAt;
   const sessions = [];
   const sent = [];
   const spawned = [];
   const slept = [];
+  const sleptWith = [];
   const restored = [];
   const bridge = createGithubBridge({
     settings: { spawn: spawnCfg, ...extra },
@@ -166,12 +168,14 @@ function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.pa
     spawn: async (body) => {
       if (busyHost) throw overloaded();
       spawned.push(body);
-      const id = spawned.length === 1 ? SID : SID2;
+      const id = spawned.length === 1 ? SID : spawned.length === 2 ? SID2 : `cccccccc-0000-0000-0000-${String(spawned.length).padStart(12, '0')}`;
       sessions.push({ session_id: id, tmux_session: body.name, name: body.name, status: 'idle', handle: `%${spawned.length}` });
       return { name: body.name, tmuxSession: body.name };
     },
-    sleep: async (id) => {
+    sleep: async (id, host, opts) => {
+      if (heldAwake.has(id)) throw Object.assign(new Error('held'), { held: 'a background shell runs' });
       slept.push(id);
+      sleptWith.push(opts);
       const i = sessions.findIndex((s) => s.session_id === id);
       if (i >= 0) sessions.splice(i, 1);
     },
@@ -203,8 +207,11 @@ function setup({ spawnCfg = { from: ['alex'], keep: 24 * 60 }, startAt = Date.pa
     sent,
     spawned,
     slept,
+    sleptWith,
     restored,
     dir,
+    /** `fleet sleep --if-idle` refuses this session (background work). */
+    holdAwake: (id, v = true) => (v ? heldAwake.add(id) : heldAwake.delete(id)),
     advance: (ms) => {
       t += ms;
     },
@@ -660,6 +667,10 @@ test('config: github.host enables the bridge on that host; spawn.from is a login
   assert.deepEqual(githubSpawn({ repos: [' productiveio/sheds ', 'acme/*'] }).repos, ['productiveio/sheds', 'acme/*']);
   assert.throws(() => githubSpawn({ repos: ['sheds'] }), /spawn.repos must be/);
   assert.throws(() => githubSpawn({ repos: ['*/*'] }), /spawn.repos must be/);
+  assert.equal(githubSpawn({}).max, null); // no limit
+  assert.equal(githubSpawn({ max: 12 }).max, 12);
+  assert.equal(githubSpawn({ max: '8' }).max, 8);
+  for (const bad of [0, -1, 2.5, 'lots', true]) assert.throws(() => githubSpawn({ max: bad }), /spawn.max must be a whole number/);
   assert.throws(() => githubSpawn({ repos: 'acme/app' }), /spawn.repos must be/);
   const app = normalizeConfig({ self: 'hub', github: { host: 'hub', gh: 'gh-fleetbot', cli: 'gh-fleetbot', login: 'fleetbot', notifications: false } }, { env: {} }).github;
   assert.deepEqual([app.gh, app.cli, app.login, app.notifications], ['gh-fleetbot', 'gh-fleetbot', 'fleetbot', false]);
@@ -782,4 +793,99 @@ test('retire with close: a session it started is closed as auto ("PR #n merged")
   await s.tick();
   assert.deepEqual(closed, [{ id: SID, note: 'PR #10 merged' }]);
   assert.deepEqual(s.slept, []);
+});
+
+const MAX_CFG = { from: ['alex'], keep: 30, max: 2 };
+
+/** A review request on PR `n`, then ticks until its session got the intro. */
+async function requestReview(s, n) {
+  const pr = s.gh.pr(n, { requested: true });
+  pr.requests.push({ id: `R${n}`, at: s.at(1000), actor: 'alex' });
+  s.gh.notify(n, 'review_requested');
+  await s.tick();
+  await s.tick();
+  return pr;
+}
+
+test('§ghc.spawn-max: at the cap, the longest-idle session with nothing waiting sleeps and the new review session starts', async () => {
+  const s = setup({ spawnCfg: MAX_CFG });
+  await s.bridge.tick();
+  await requestReview(s, 1);
+  s.idle();
+  s.advance(5 * 60_000);
+  await requestReview(s, 2);
+  s.idle();
+  assert.equal(s.spawned.length, 2);
+  assert.deepEqual(s.slept, [], 'under the cap: nothing sleeps');
+  await requestReview(s, 3);
+  assert.deepEqual(s.slept, [SID], 'review-app-1, idle the longest, made room');
+  assert.match(s.sleptWith[0].note, /github\.spawn\.max/);
+  assert.equal(s.spawned.length, 3);
+  assert.equal(s.spawned[2].name, 'review-app-3');
+  const links = (await s.bridge.status()).links;
+  assert.deepEqual(links.map((l) => [l.number, l.asleep]), [[1, true], [2, false], [3, false]]);
+  assert.equal(s.bridge._state().held.length, 0);
+});
+
+test('§ghc.spawn-max: nothing can sleep (busy, held awake) → the request is held, and starts once one can sleep', async () => {
+  const s = setup({ spawnCfg: MAX_CFG });
+  await s.bridge.tick();
+  await requestReview(s, 1);
+  await requestReview(s, 2);
+  s.holdAwake(SID); // a background shell
+  // review-app-1 idle long enough, review-app-2 stays busy (its intro was just typed in).
+  s.sessions.find((x) => x.session_id === SID).status = 'idle';
+  s.advance(10 * 60_000);
+  const pr3 = s.gh.pr(3, { requested: true });
+  pr3.requests.push({ id: 'R3', at: s.at(1000), actor: 'alex' });
+  s.gh.notify(3, 'review_requested');
+  await s.tick();
+  assert.equal(s.spawned.length, 2, 'no room: not started');
+  assert.deepEqual(s.slept, [], 'the held one is refused, the busy one never tried');
+  assert.deepEqual(s.bridge._state().held.map((h) => h.number), [3]);
+  // Still busy at the next retry: still held.
+  await s.tick();
+  assert.equal(s.spawned.length, 2);
+  // review-app-2 just finished its turn: not evicted yet.
+  s.idle();
+  await s.tick();
+  assert.equal(s.spawned.length, 2, 'idle under 5 minutes: not put to sleep');
+  assert.deepEqual(s.slept, []);
+  // Idle 5 minutes: it sleeps (review-app-1 still refuses), and #3 starts.
+  s.advance(5 * 60_000);
+  await s.tick();
+  assert.deepEqual(s.slept, [SID2]);
+  assert.equal(s.spawned.length, 3);
+  assert.equal(s.bridge._state().held.length, 0);
+});
+
+test('§ghc.spawn-max: a wake on this host at the cap is held (not a counted try) until a session can sleep', async () => {
+  const s = setup({ spawnCfg: { ...MAX_CFG, max: 1 } });
+  await s.bridge.tick();
+  const pr1 = await requestReview(s, 1);
+  s.idle();
+  s.advance(31 * 60_000);
+  await s.tick(); // keep: review-app-1 sleeps
+  assert.deepEqual(s.slept, [SID]);
+  await requestReview(s, 2); // room: #1 is asleep
+  assert.equal(s.spawned.length, 2);
+  // A mention on #1 while review-app-2 is busy: no room, nothing restored.
+  pr1.comments.push({ id: 400, body: '@mak one more thing', at: s.at(), author: user('alex') });
+  s.gh.notify(1, 'mention');
+  await s.tick();
+  assert.deepEqual(s.restored, []);
+  let l1 = (await s.bridge.status()).links.find((l) => l.number === 1);
+  assert.ok(l1.heldSince > 0);
+  assert.equal(s.bridge._state().links.find((l) => l.number === 1).wakeTries, 0);
+  // review-app-2 idle a while: it sleeps, #1 resumes and gets the mention.
+  s.idle();
+  await s.tick();
+  s.advance(6 * 60_000);
+  await s.tick();
+  assert.deepEqual(s.slept, [SID, SID2]);
+  assert.deepEqual(s.restored, [[SID]]);
+  l1 = (await s.bridge.status()).links.find((l) => l.number === 1);
+  assert.equal(l1.heldSince, null);
+  await s.tick();
+  assert.match(s.sent.at(-1).text, /one more thing/);
 });
