@@ -191,12 +191,11 @@ requires:
   - While it is on, the screen is kept awake.
 
   ***acceptance tests***
-  - Turning voice mode on for `workstation/abc123` stores `fleet.voiceMode.workstation/abc123` and sends one message that starts with `[voice mode] I'm talking by voice`
+  - Turning voice mode on for `workstation/abc123` stores `fleet.voiceMode.workstation/abc123` and sends one message that starts with `[voice mode] The user is in voice mode`
 
 > spec: §op.voice-brief
-- The voice brief starts with `[voice mode] I'm talking by voice` and tells the :Session: that messages are speech-to-text and its final reply is read aloud.
-  - Replies are two or three short plain sentences, without markdown, in the :User:'s language.
-  - The :Session: stays available to talk: real work goes to background subagents, and it replies at once.
+- The voice brief starts with `[voice mode] The user is in voice mode` and describes the :User:'s situation rather than giving rules: they speak through speech-to-text, so words may be misheard, and hear the final reply read aloud.
+  - It says they want a conversation: short spoken answers in their language, and the :Session: staying available while real work runs in the background.
   - It ends by asking for one short sentence that it is ready.
 
 > spec: §op.voice-dock

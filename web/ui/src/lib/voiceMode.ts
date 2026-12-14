@@ -8,7 +8,7 @@
 export const VOICE_TAG = '[voice mode]'
 
 /** Sent once when voice mode turns on: how to answer while it lasts. */
-export const VOICE_BRIEF = `${VOICE_TAG} I'm talking by voice: speech-to-text, expect misheard words, and your final reply is read aloud. Keep it short: two or three plain sentences, no markdown, in my language. Stay available to talk: do real work through background subagents and reply right away. Reply with one short sentence that you're ready.`
+export const VOICE_BRIEF = `${VOICE_TAG} The user is in voice mode: they talk to you by voice (speech-to-text, so words may be misheard) and hear your final reply read aloud. They want a conversation: short spoken answers, in their language, and you staying available while real work runs in the background. Reply with one short sentence that you're ready.`
 
 /** `text` as it goes out in voice mode: tagged once. */
 export function tagVoice(text: string): string {

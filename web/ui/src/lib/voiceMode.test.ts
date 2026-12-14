@@ -14,7 +14,7 @@ describe('tagVoice', () => {
     expect(VOICE_BRIEF.startsWith(VOICE_TAG)).toBe(true)
   })
   it('§op.voice-brief: opens with the spoken-input line', () => {
-    expect(VOICE_BRIEF.startsWith(`${VOICE_TAG} I'm talking by voice`)).toBe(true)
+    expect(VOICE_BRIEF.startsWith(`${VOICE_TAG} The user is in voice mode`)).toBe(true)
   })
 })
 
