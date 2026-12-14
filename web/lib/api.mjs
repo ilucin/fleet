@@ -1056,7 +1056,7 @@ export function createApi({
   /**
    * Slack links (lib/slack.mjs), on the `slack.host` server; the others proxy there. GET status
    * → `{ enabled, host, socket, bot, links, ended }`; POST link `{ host, session | pane, url,
-   * minutes, task? }`; POST reply `{ link, text, thread?, pane? }`; POST links/:id/unlink;
+   * minutes, task? }`; POST reply `{ link, text, blocks?, thread?, anyway?, pane? }`; POST links/:id/unlink;
    * POST links/:id/relink `{ minutes? }`.
    */
   /** Where a reply comes from: a proxying server stamps its own name; a direct call is this host's. */

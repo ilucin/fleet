@@ -17,6 +17,7 @@ import {
   blockedWhat,
   createSlackBridge,
   createSlackDownload,
+  formBody,
   SlackError,
   createSocketClient,
   linkPrompt,
@@ -679,6 +680,51 @@ test('a channel link: every thread in it, replies take --thread', async (t) => {
   assert.equal(fx.slack.calls.findLast((c) => c.method === 'chat.postMessage').params.thread_ts, '1792778000.000001');
   await fx.bridge.reply({ link: link.id, text: 'top-level' });
   assert.equal(fx.slack.calls.findLast((c) => c.method === 'chat.postMessage').params.thread_ts, undefined);
+});
+
+test('reply with blocks: Block Kit blocks go with the fallback text, in a thread only', async (t) => {
+  const fx = fixture(t);
+  const link = await fx.bridge.link({ session: SID, url: URL_, minutes: 5, host: 'h' });
+  const cell = (text) => ({ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text }] }] });
+  const blocks = [{ type: 'header', text: { type: 'plain_text', text: 'Report' } }, { type: 'table', rows: [[cell('a'), cell('b')]] }];
+  await fx.bridge.reply({ link: link.id, text: 'Report fallback', blocks, pane: '%5' });
+  const post = fx.slack.calls.findLast((c) => c.method === 'chat.postMessage');
+  assert.deepEqual(post.params, { channel: 'C0123ABCDEF', text: 'Report fallback', blocks, thread_ts: THREAD, unfurl_links: false, unfurl_media: false });
+  // Sent form-encoded as Slack takes it: the blocks as one JSON field.
+  assert.equal(new URLSearchParams(formBody(post.params)).get('blocks'), JSON.stringify(blocks));
+
+  const n = fx.slack.calls.length;
+  await assert.rejects(fx.bridge.reply({ link: link.id, text: '', blocks }), (err) => err.status === 400 && /fallback/.test(err.message));
+  await assert.rejects(fx.bridge.reply({ link: link.id, text: 'x', blocks: [] }), (err) => err.status === 400 && /non-empty array/.test(err.message));
+  await assert.rejects(fx.bridge.reply({ link: link.id, text: 'x', blocks: { type: 'divider' } }), { status: 400 });
+  await assert.rejects(fx.bridge.reply({ link: link.id, text: 'x', blocks: [{ type: 'divider' }, 'text'] }), (err) => /blocks\[1\]/.test(err.message));
+  await assert.rejects(fx.bridge.reply({ link: link.id, text: 'x', blocks: Array(51).fill({ type: 'divider' }) }), (err) => /max 50/.test(err.message));
+  assert.equal(fx.slack.calls.length, n, 'nothing reaches Slack');
+
+  // What Slack refuses comes back as a 400 with its reason.
+  fx.slack.handlers['chat.postMessage'] = () => {
+    throw Object.assign(new SlackError('Slack chat.postMessage: invalid_blocks', 502), { slack: 'invalid_blocks', details: ['[ERROR] must provide a string [json-pointer:/blocks/0/text/text]'] });
+  };
+  await assert.rejects(fx.bridge.reply({ link: link.id, text: 'x', blocks: [{ type: 'header', text: {} }] }), (err) => err.status === 400 && /\(invalid_blocks\): \[ERROR\] must provide a string/.test(err.message) && /nothing posted/.test(err.message));
+});
+
+test('reply with blocks: a channel link takes them only in a thread', async (t) => {
+  const fx = fixture(t);
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  const link = await fx.bridge.link({ session: SID, url: CHANNEL_URL, minutes: 5, host: 'h' });
+  const blocks = [{ type: 'section', text: { type: 'mrkdwn', text: 'hi' } }];
+  await assert.rejects(fx.bridge.reply({ link: link.id, text: 'Headline', blocks }), (err) => err.status === 400 && /headline/.test(err.message));
+  const head = (await fx.bridge.reply({ link: link.id, text: 'Headline' })).ts;
+  await fx.bridge.reply({ link: link.id, text: 'Details', blocks, thread: head });
+  const post = fx.slack.calls.findLast((c) => c.method === 'chat.postMessage');
+  assert.equal(post.params.thread_ts, head);
+  assert.deepEqual(post.params.blocks, blocks);
+});
+
+test('createSlackApi: an error keeps what Slack says is wrong', async () => {
+  const fetch = async () => ({ status: 200, json: async () => ({ ok: false, error: 'invalid_blocks', response_metadata: { messages: ['[ERROR] bad'] } }) });
+  const call = createSlackApi({ getToken: async () => 'xoxb-test', fetch });
+  await assert.rejects(call('chat.postMessage', {}), (err) => err.slack === 'invalid_blocks' && err.details[0] === '[ERROR] bad');
 });
 
 test('a channel link: threads first — answers in threads, top-level only a one-line headline', async (t) => {

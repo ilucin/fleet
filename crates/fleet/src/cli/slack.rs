@@ -286,14 +286,44 @@ fn unlink_body() -> Value {
     body
 }
 
-/// `fleet slack reply <link> <text> [--thread <ts>]`: post in the linked thread.
-pub fn reply(id: &str, text: &str, thread: Option<&str>, anyway: bool, json: bool) -> Result<()> {
+/// The blocks of a `--blocks` file: a JSON array of Block Kit blocks, or an object with a
+/// `blocks` array (a chat.postMessage payload). The bridge checks each block; Slack the rest.
+fn blocks_of(path: &str, raw: &str) -> Result<Value> {
+    let v: Value = serde_json::from_str(raw)
+        .map_err(|e| Error::Other(format!("--blocks {path}: not JSON ({e})")))?;
+    let blocks = match v {
+        Value::Array(_) => v,
+        Value::Object(mut o) => o.remove("blocks").unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    if !blocks.is_array() {
+        return Err(Error::Other(format!(
+            "--blocks {path}: expected an array of Block Kit blocks, or an object with a `blocks` array"
+        )));
+    }
+    Ok(blocks)
+}
+
+/// `fleet slack reply <link> <text> [--thread <ts>] [--blocks <file>]`: post in the linked thread.
+pub fn reply(
+    id: &str,
+    text: &str,
+    thread: Option<&str>,
+    blocks: Option<&str>,
+    anyway: bool,
+    json: bool,
+) -> Result<()> {
     let mut body = json!({ "link": id, "text": text });
     if anyway {
         body["anyway"] = json!(true);
     }
     if let Some(t) = thread {
         body["thread"] = json!(t);
+    }
+    if let Some(path) = blocks {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| Error::Other(format!("--blocks {path}: cannot read ({e})")))?;
+        body["blocks"] = blocks_of(path, &raw)?;
     }
     if let Some(pane) = crate::core::done::own_pane_from_env(None) {
         body["pane"] = json!(pane);
@@ -939,6 +969,31 @@ mod tests {
         assert_eq!(b["tmuxSession"], "bot-x");
         assert_eq!(b["keep"], "0");
         assert_eq!(b["bot"], "desk");
+    }
+
+    #[test]
+    fn blocks_come_from_an_array_or_a_post_message_payload() {
+        let arr = blocks_of("f", r#"[{"type":"divider"}]"#).unwrap();
+        assert_eq!(arr, json!([{ "type": "divider" }]));
+        let payload = r#"{"channel":"C1","text":"x","blocks":[{"type":"divider"}]}"#;
+        assert_eq!(blocks_of("f", payload).unwrap(), arr);
+        for bad in [
+            r#"{"text":"x"}"#,
+            r#""divider""#,
+            r#"{"blocks":{"type":"divider"}}"#,
+        ] {
+            let e = blocks_of("f", bad).unwrap_err().to_string();
+            assert!(
+                e.contains("expected an array of Block Kit blocks"),
+                "{bad}: {e}"
+            );
+        }
+        assert!(
+            blocks_of("f", "nope")
+                .unwrap_err()
+                .to_string()
+                .contains("not JSON")
+        );
     }
 
     #[test]

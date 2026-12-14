@@ -952,7 +952,7 @@ enum SlackCmd {
         /// The connection id (sl-xxxxxx)
         #[arg(value_name = "CONNECTION")]
         link: String,
-        /// The message (Slack mrkdwn)
+        /// The message (Slack mrkdwn); with --blocks, the fallback text notifications and search show
         text: String,
         /// For a channel connection: the thread to answer in (a message ts)
         #[arg(long, value_name = "TS")]
@@ -960,6 +960,10 @@ enum SlackCmd {
         /// Post even when it mentions people who are not in the channel
         #[arg(long)]
         anyway: bool,
+        /// Post Block Kit blocks from this JSON file: an array of blocks, or an object with a
+        /// `blocks` array (a chat.postMessage payload); only in a thread or a one-on-one DM
+        #[arg(long, value_name = "PATH")]
+        blocks: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -2086,9 +2090,10 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 link,
                 text,
                 thread,
+                blocks,
                 anyway,
                 json,
-            } => slack_cmd::reply(&link, &text, thread.as_deref(), anyway, json)?,
+            } => slack_cmd::reply(&link, &text, thread.as_deref(), blocks.as_deref(), anyway, json)?,
             SlackCmd::React {
                 link,
                 ts,

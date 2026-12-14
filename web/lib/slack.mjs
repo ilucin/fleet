@@ -85,9 +85,23 @@ export const MODES = Object.freeze(['mention', 'proactive']);
 /** After the session replied, this long counts as an ongoing exchange (mention mode). */
 export const MAX_REPLY = 3900; // Slack truncates a message's text past 40k; keep replies readable
 export const MAX_HEADLINE = 300; // a top-level post where several people read: one short line, details in its thread
+/** Block Kit blocks in one reply: Slack's own limit per message. */
+export const MAX_BLOCKS = 50;
 /** The 409 a link gets for a place another session holds: what a caller that retries on 409 must not retry. */
 export const HELD_MARK = 'is already connected to';
 const BOT_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+/**
+ * Block Kit blocks for a reply: an array of 1–50 objects, each with a `type`. Slack checks the rest
+ * (`invalid_blocks`), so any block it takes goes through: tables, headers, context, rich text.
+ */
+export function checkBlocks(blocks) {
+  if (!Array.isArray(blocks) || !blocks.length) throw new SlackError('blocks must be a non-empty array of Block Kit blocks');
+  if (blocks.length > MAX_BLOCKS) throw new SlackError(`too many blocks (${blocks.length}, max ${MAX_BLOCKS}) — split the message`);
+  const bad = blocks.findIndex((b) => b === null || typeof b !== 'object' || Array.isArray(b) || typeof b.type !== 'string' || !b.type);
+  if (bad >= 0) throw new SlackError(`blocks[${bad}] must be an object with a type (a Block Kit block)`);
+  return blocks;
+}
 
 /** A one-on-one DM: the only place a session may post outside a thread at length. */
 export function oneOnOne(link) {
@@ -426,6 +440,8 @@ export function createSlackApi({ getToken, fetch = globalThis.fetch, timeoutMs =
     if (!body?.ok) {
       const e = new SlackError(`Slack ${method}: ${body?.error ?? `HTTP ${res.status}`}`, 502);
       e.slack = body?.error ?? null;
+      // What Slack says is wrong, e.g. with invalid_blocks: `[ERROR] … [json-pointer:/blocks/0/text]`
+      e.details = Array.isArray(body?.response_metadata?.messages) ? body.response_metadata.messages : [];
       throw e;
     }
     return body;
@@ -1233,29 +1249,37 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     return { link: l.id, id: f.id, name: f.name ?? f.title ?? f.id, mimetype: f.mimetype ?? null, size: bytes.length, data: bytes.toString('base64') };
   }
 
-  async function reply({ link: id, text, thread, anyway = false, pane, session: sessionId, host }) {
+  async function reply({ link: id, text, blocks, thread, anyway = false, pane, session: sessionId, host }) {
     const l = await ownLink({ link: id, pane, session: sessionId, host }, 'nothing posted');
     const body = typeof text === 'string' ? text.trim() : '';
-    if (!body) throw new SlackError('text is required');
+    if (!body) throw new SlackError(blocks != null ? 'text is required — with blocks, it is the fallback notifications and search show' : 'text is required');
     if (body.length > MAX_REPLY) throw new SlackError(`text is too long (max ${MAX_REPLY} chars) — say less, or link to a file`);
+    if (blocks != null) checkBlocks(blocks);
     let threadTs = l.threadTs;
     if (!threadTs && thread != null) {
       if (!/^\d{10}\.\d{6}$/.test(String(thread))) throw new SlackError('thread must be a Slack timestamp like 1792777175.569809');
       threadTs = String(thread);
     }
-    if (!threadTs && !oneOnOne(l) && (body.length > MAX_HEADLINE || body.includes('\n'))) {
+    if (!threadTs && !oneOnOne(l) && (blocks != null || body.length > MAX_HEADLINE || body.includes('\n'))) {
       throw new SlackError(`outside a thread, post only a one-line headline (max ${MAX_HEADLINE} chars), then the details in its thread with --thread <its ts>; to answer a message, use --thread <its ts>`);
     }
     if (!bot) await whoami().catch(() => {});
     if (!anyway) await mentionsOutside(l, body);
-    const r = await call('chat.postMessage', {
-      channel: l.channel,
-      text: body,
-      ...(threadTs ? { thread_ts: threadTs } : {}),
-      ...postAs(l),
-      unfurl_links: false,
-      unfurl_media: false,
-    });
+    let r;
+    try {
+      r = await call('chat.postMessage', {
+        channel: l.channel,
+        text: body,
+        ...(blocks != null ? { blocks } : {}),
+        ...(threadTs ? { thread_ts: threadTs } : {}),
+        ...postAs(l),
+        unfurl_links: false,
+        unfurl_media: false,
+      });
+    } catch (err) {
+      if (err?.slack === 'invalid_blocks') throw new SlackError(`Slack refused the blocks (invalid_blocks)${err.details?.length ? `: ${clip(err.details.join('; '), 500)}` : ''} — nothing posted`, 400);
+      throw err;
+    }
     l.posts = [...(l.posts ?? []), r.ts].slice(-MAX_POSTS);
     l.replies = (l.replies ?? 0) + 1;
     l.lastActive = now();

@@ -319,7 +319,7 @@ exported_concepts:
   - A proxying :WebServer: stamps its own name as `host`, so the pane is checked on the caller's :Host:.
 
 > spec: §slack.reply
-- `POST /api/slack/reply` with `{ link, text, thread?, anyway?, pane? }` posts `text` in the :SlackConnection:'s place and answers `{ ok, link, channel, ts, threadTs, permalink }`.
+- `POST /api/slack/reply` with `{ link, text, blocks?, thread?, anyway?, pane? }` posts `text` in the :SlackConnection:'s place and answers `{ ok, link, channel, ts, threadTs, permalink }`.
   - A thread :SlackConnection: always posts in its thread; another posts in `thread` when given (`thread must be a Slack timestamp like 1792777175.569809`).
   - Empty: `text is required`; over 3900 characters: `text is too long (max 3900 chars) — say less, or link to a file`.
   - Links and media are not unfurled.
@@ -334,9 +334,20 @@ exported_concepts:
   ***acceptance tests***
   - A channel :SlackConnection: replies `<@U1> have a look` while U1 is not in the channel: nothing is posted and the 409 names U1 and the invite command; the same reply with `anyway` is posted.
 
+> spec: §slack.reply-blocks
+- A reply with `blocks` posts those Block Kit blocks (a native table, a header, context lines…) with `text` as the fallback that notifications and search show.
+  - `blocks` is an array of 1 to 50 objects, each with a `type`; Slack checks the rest.
+  - Not an array or empty: 400 `blocks must be a non-empty array of Block Kit blocks`; over 50: 400 `too many blocks (<n>, max 50) — split the message`; an item without a `type`: 400 `blocks[<i>] must be an object with a type (a Block Kit block)`.
+  - Without `text`: 400 `text is required — with blocks, it is the fallback notifications and search show`.
+  - Slack refusing them (`invalid_blocks`): 400 `Slack refused the blocks (invalid_blocks)[: <what Slack says is wrong>] — nothing posted`.
+  - Blocks are details, so §slack.threads-first refuses them outside a thread, as it refuses a long post.
+
+  ***acceptance tests***
+  - A thread :SlackConnection: replies with a `header` and a `table` block and a fallback text: Slack gets both, in the thread. An empty `blocks` array is refused with 400 and nothing reaches Slack.
+
 > spec: §slack.threads-first
-- Outside a thread, in a channel or group DM :SlackConnection:, only a one-line post of at most 300 characters is accepted.
-  - Anything longer or with a newline fails 400 `outside a thread, post only a one-line headline (max 300 chars), then the details in its thread with --thread <its ts>; to answer a message, use --thread <its ts>`.
+- Outside a thread, in a channel or group DM :SlackConnection:, only a one-line post of at most 300 characters, without blocks, is accepted.
+  - Anything longer, with a newline or with blocks fails 400 `outside a thread, post only a one-line headline (max 300 chars), then the details in its thread with --thread <its ts>; to answer a message, use --thread <its ts>`.
   - A one-on-one DM (`dm` set or a `D…` channel) is exempt.
 
   ***acceptance tests***
@@ -643,7 +654,9 @@ exported_concepts:
 - `fleet slack disconnect <sl-id> [--json]` (alias `unlink`) prints `disconnected <id>`; run inside a :Session:, it sends that :Session:'s pane and :Host: as `fromPane` and `host` (§slack.self-disconnect).
 
 > spec: §slack.cli-reply
-- `fleet slack reply <sl-id> <text> [--thread <ts>] [--anyway] [--json]` prints `posted in Slack (<id>), ts <ts>` and the permalink below.
+- `fleet slack reply <sl-id> <text> [--thread <ts>] [--blocks <path>] [--anyway] [--json]` prints `posted in Slack (<id>), ts <ts>` and the permalink below.
+  - `--blocks` reads a JSON file: an array of Block Kit blocks, or an object with a `blocks` array (a `chat.postMessage` payload), sent as `blocks` with `<text>` as the fallback (§slack.reply-blocks).
+  - A file it cannot read: `--blocks <path>: cannot read (<error>)`; not JSON: `--blocks <path>: not JSON (<error>)`; neither shape: `--blocks <path>: expected an array of Block Kit blocks, or an object with a `blocks` array`. Nothing is sent.
 
 > spec: §slack.cli-react
 - `fleet slack react <sl-id> <ts> <emoji> [--remove] [--json]` prints `reacted :<emoji>: on <ts> (<id>)`, or `removed …`.
