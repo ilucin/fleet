@@ -28,14 +28,21 @@ final class VoiceRecorder {
 
     func prewarm() {
         guard recorder == nil else { return }
+        guard activateSession() else { return }
+        guard AVAudioApplication.shared.recordPermission == .granted else { return }
+        prepareRecorder()
+    }
+
+    /// The audio session for takes and reading aloud (Live voice sets its own, this one comes back after).
+    @discardableResult
+    func activateSession() -> Bool {
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playAndRecord, mode: .spokenAudio,
                                     options: [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP])
             try session.setActive(true)
-        } catch { return }
-        guard AVAudioApplication.shared.recordPermission == .granted else { return }
-        prepareRecorder()
+            return true
+        } catch { return false }
     }
 
     private func prepareRecorder() {

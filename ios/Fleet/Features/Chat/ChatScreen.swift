@@ -18,6 +18,8 @@ struct ChatScreen: View {
     @State private var preview: FileStat?
     @State private var atBottom = true
     @State private var readAloud = VoiceQueues.readAloud
+    /// Live voice (§iosliv.button): on while this is set; leaving the chat ends it.
+    @State private var live: LiveSession?
     @AppStorage("chat.hideNotes") private var hideNotes = false
     @FocusState private var composerFocused: Bool
     @Environment(\.dismiss) private var dismissChat
@@ -35,6 +37,9 @@ struct ChatScreen: View {
         VStack(spacing: 0) {
             messages.background(Theme.background)
             if meeting.isMeeting(of: session) { MeetingBar(messages: chat.messages, status: chat.status) }
+            if let live {
+                LiveDock(live: live, leave: leaveLive)
+            } else {
             if let countdown { CountdownBar(countdown: countdown, send: { sendVoice(countdown.text) }, cancel: cancelCountdown) }
             Composer(draft: $draft, focused: $composerFocused, session: session,
                      voiceMode: chat.voiceMode, error: $sendError,
@@ -45,6 +50,7 @@ struct ChatScreen: View {
                      onMic: { app.voice.stopAll(sessionID, speaker: speaker) },
                      onSend: { Task { await sendDraft() } },
                      onTranscript: handleTranscript)
+            }
         }
         .navigationTitle(session?.displayTitle ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
@@ -59,10 +65,19 @@ struct ChatScreen: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button { toggleVoiceMode() } label: {
-                    Image(systemName: chat.voiceMode ? "waveform.circle.fill" : "waveform.circle")
+                if offersLive {
+                    Button { if live == nil { enterLive() } else { leaveLive() } } label: {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .foregroundStyle(live == nil ? Theme.foreground : Theme.primary)
+                    }
+                    .accessibilityLabel("Live voice")
                 }
-                .accessibilityLabel("Voice mode")
+                if live == nil {
+                    Button { toggleVoiceMode() } label: {
+                        Image(systemName: chat.voiceMode ? "waveform.circle.fill" : "waveform.circle")
+                    }
+                    .accessibilityLabel("Voice mode")
+                }
                 Button { showDetails = true } label: { Image(systemName: "ellipsis.circle") }
                     .accessibilityLabel("Session details")
             }
@@ -81,6 +96,11 @@ struct ChatScreen: View {
         .task {
             // Debug/screenshot hook: `-openDetails YES` with `-openSession`.
             if UserDefaults.standard.bool(forKey: "openDetails") { showDetails = true }
+            // Debug hook: `-liveAuto YES` with `-openSession` enters Live voice once the settings say it is on.
+            if UserDefaults.standard.bool(forKey: "liveAuto") {
+                for _ in 0..<40 where !offersLive { try? await Task.sleep(for: .milliseconds(250)) }
+                if offersLive && live == nil { enterLive() }
+            }
         }
         .sheet(item: $preview) { f in
             if let session { FilePreview(root: f, session: session).environment(fileLinks) }
@@ -110,6 +130,8 @@ struct ChatScreen: View {
             chat.stop()
             chat.onLoaded = nil
             app.voice.close(sessionID, speaker: speaker)
+            live?.stop()
+            live = nil
             UIApplication.shared.isIdleTimerDisabled = false
         }
         // A take ended, or another reading (a speaker button) did: the queue goes on.
@@ -117,7 +139,7 @@ struct ChatScreen: View {
         .onChange(of: speaker.isSpeaking) { _, speaking in if !speaking { pumpVoice() } }
         // §life.read-on-open: opened while unread, and again whenever a reply lands while it stays open.
         .onChange(of: readKey, initial: true) { _, _ in if let s = session { app.markReadIfUnread(s) } }
-        .onChange(of: chat.voiceMode, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
+        .onChange(of: chat.voiceMode || live != nil, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
     }
 
     private var readKey: String {
@@ -308,6 +330,29 @@ struct ChatScreen: View {
         VoiceQueues.readAloud = on
         readAloud = on
         if on { pumpVoice() }
+    }
+
+    /// §iosliv.button: the server's `live` feature is active, voice mode is off and the session is in the list.
+    private var offersLive: Bool {
+        app.settings?.liveActive == true && !chat.voiceMode && session != nil
+    }
+
+    /// Live voice on: the dock replaces the composer and the mic starts listening at once.
+    private func enterLive() {
+        guard let c = app.client, let s = session else { return }
+        speaker.stop()
+        if recorder.phase == .recording { recorder.cancel() }
+        countdown = nil
+        composerFocused = false
+        let l = LiveSession(client: c, session: s)
+        live = l
+        Task { await l.start() }
+    }
+
+    private func leaveLive() {
+        live?.stop()
+        live = nil
+        recorder.activateSession()
     }
 
     private func toggleVoiceMode() {

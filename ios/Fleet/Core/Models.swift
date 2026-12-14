@@ -204,7 +204,13 @@ struct SettingsResponse: Decodable {
     var models: [ModelOption]?
     var stacks: Flag?
     var memos: Flag?
+    /// The optional features (§feat.registry): which are active on this server.
+    var features: [Feature]?
     struct Uploads: Decodable { var maxMB: Double? }
+    struct Feature: Decodable { var id: String; var active: Bool? }
+
+    /// Live voice is offered when the server's `live` feature is active, as the web decides it.
+    var liveActive: Bool { features?.first { $0.id == "live" }?.active ?? false }
     struct Flag: Decodable { var enabled: Bool? }
 }
 

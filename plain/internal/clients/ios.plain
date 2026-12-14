@@ -23,7 +23,7 @@ exported_concepts:
 
 - :IosToast: is the short message at the bottom of every :IosApp: screen: a title, an optional detail, and an error, loading or done mark.
 
-- :IosSettings: is the `GET /api/settings` answer the :IosApp: keeps: it reads `uploads.maxMB`, `transcribe.enabled`, `models` and `stacks.enabled`.
+- :IosSettings: is the `GET /api/settings` answer the :IosApp: keeps: it reads `uploads.maxMB`, `transcribe.enabled`, `models`, `stacks.enabled`, and the `id` and `active` of each entry of `features`.
 
 ***implementation reqs***
 
@@ -102,6 +102,7 @@ exported_concepts:
   - Also per :Session:: `POST files/stat` (§chat.files-stat), `GET files/raw` (§chat.files-raw), `GET brief` (§brief.route-get-put), `POST sleep` (§recov.sleep-route), `POST read` (§life.read-route), `POST snooze` (§life.snooze-route), `POST autoname` (§disc.autoname-session-route), `POST stack/spawn` (§stack.route-spawn).
   - Per :Host:: `GET harnesses` (§spawn.harnesses-route), `POST spawn` (§spawn.web-request), `POST stacks/:id/spawn` (§stack.route-spawn), `GET usage/check` (§usage.check), `POST uploads` (§chat.uploads), `GET dormant` (§recov.dormant-get), `POST dormant/restore` (§recov.dormant-restore-route), `POST dormant/forget` (§recov.dormant-forget-route), `GET dormant/messages` (§recov.dormant-messages).
   - `POST /api/transcribe` (§dict.transcribe-route), `POST /api/speak` (§op.speak-route), `POST /api/voice-log` (§dict.voice-log-route).
+  - Live voice (§live.routes): `POST /api/live/token`, and `POST /api/live/:host/:id/` followed by `start`, `turn`, `interrupt`, `stop` and `latency`; besides the :IosServer:, Live voice reaches only OpenAI Realtime's WebSocket, with the token it got there.
   - The bridge status routes `GET /api/slack` (§slack.bridge-route), `GET /api/github` (§ghc.status), `GET /api/productive`, and `GET /api/veranda`.
 
 > spec: §ios.unknown-fields

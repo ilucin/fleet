@@ -173,6 +173,51 @@ struct FleetClient {
         Task { _ = try? await post("/api/voice-log", json: json) }
     }
 
+    // MARK: Live voice (§live.routes: always this server, whichever host runs the session)
+
+    private func livePath(_ s: Session, _ action: String) -> String {
+        "/api/live/\(s.host.pathEscaped)/\(s.session_id.pathEscaped)/\(action)"
+    }
+    func liveToken() async throws -> LiveToken { try await postJSON("/api/live/token", json: [:]) }
+    /// Starts the session's talker; answers once it is warm (can take a few seconds).
+    func liveStart(_ s: Session) async throws {
+        let r = request("POST", livePath(s, "start"), body: Data("{}".utf8), contentType: "application/json", timeout: 90)
+        _ = try await send(r)
+    }
+    func liveStop(_ s: Session) async throws { try await post(livePath(s, "stop"), json: [:]) }
+    func liveInterrupt(_ s: Session) async throws { try await post(livePath(s, "interrupt"), json: [:]) }
+    func liveLatency(_ s: Session, _ record: [String: Any]) async throws { try await post(livePath(s, "latency"), json: record) }
+
+    /// `POST …/turn`: nil when the talker was not asked (`{ called: false }`), else the lines of
+    /// its streamed answer (application/x-ndjson) as they come.
+    func liveTurn(_ s: Session, body: [String: Any]) async throws -> AsyncThrowingStream<String, Error>? {
+        let r = request("POST", livePath(s, "turn"), body: try JSONSerialization.data(withJSONObject: body),
+                        contentType: "application/json", timeout: 120)
+        let (bytes, resp) = try await Self.session.bytes(for: r)
+        let http = resp as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            var data = Data()
+            for try await b in bytes { data.append(b) }
+            let msg = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? String
+                ?? HTTPURLResponse.localizedString(forStatusCode: status)
+            throw APIError(status: status, message: msg)
+        }
+        guard (http?.value(forHTTPHeaderField: "Content-Type") ?? "").contains("ndjson") else {
+            for try await _ in bytes {}
+            return nil
+        }
+        return AsyncThrowingStream { c in
+            let t = Task {
+                do {
+                    for try await line in bytes.lines { c.yield(line) }
+                    c.finish()
+                } catch { c.finish(throwing: error) }
+            }
+            c.onTermination = { _ in t.cancel() }
+        }
+    }
+
     // MARK: Meetings (memo recordings: always this server, like /api/transcribe)
 
     /// One segment of a recording; answers once it is stored and transcribed.
