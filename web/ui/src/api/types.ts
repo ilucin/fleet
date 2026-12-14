@@ -508,9 +508,22 @@ export interface GithubLink {
   waking: boolean
   delivered: number
   asleep: boolean
+  /** Asleep and waiting to be woken: since when (ms), and why — `load` (heavy load) or `room` (`github.spawn.max`). */
+  heldSince?: number | null
+  heldWhy?: 'load' | 'room' | null
   createdAt: number
   endedAt: number | null
   endReason: string | null
+}
+
+/** A review request waiting to start a session (§ghc.spawn-held). */
+export interface GithubHeld {
+  repo: string
+  number: number
+  url: string
+  at: number
+  why: 'load' | 'room'
+  bridge?: string
 }
 
 /** GET /api/github: the bridge on `github.host` (proxied there). `enabled: false`: no bridge. */
@@ -518,10 +531,16 @@ export interface GithubStatus {
   enabled: boolean
   host: string | null
   /** Every bridge, when several: each one's state and account. */
-  bridges?: { host: string; enabled: boolean; error?: string; login?: string | null }[]
+  bridges?: { host: string; enabled: boolean; error?: string; login?: string | null; awake?: number | null; max?: number }[]
   /** The account the bridge acts as. */
   login?: string | null
   error?: string | null
+  /** `github.spawn` as set; `max` caps the review sessions awake on the bridge's host. */
+  spawn?: { max?: number } | null
+  /** Review sessions awake on the bridge's host at its last tick (null before it). */
+  awake?: number | null
+  /** Review requests waiting to start a session. */
+  held?: GithubHeld[]
   links: GithubLink[]
   ended: GithubLink[]
 }

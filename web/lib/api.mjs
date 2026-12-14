@@ -1314,7 +1314,17 @@ export function createApi({
           enabled: each.some(([, s]) => s.enabled),
           links: each.flatMap(([b, s]) => mark(b, s.links)),
           ended: each.flatMap(([b, s]) => mark(b, s.ended)).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0)),
-          bridges: each.map(([b, s]) => ({ host: b, enabled: !!s.enabled, ...(s.error ? { error: s.error } : {}), ...(s.login !== undefined ? { login: s.login } : {}), ...(s.me !== undefined ? { me: s.me } : {}) })),
+          // GitHub's held review requests (§ghc.status); a kind without them gets none.
+          ...(each.some(([, s]) => Array.isArray(s.held)) ? { held: each.flatMap(([b, s]) => mark(b, s.held)).sort((a, b) => (a.at ?? 0) - (b.at ?? 0)) } : {}),
+          bridges: each.map(([b, s]) => ({
+            host: b,
+            enabled: !!s.enabled,
+            ...(s.error ? { error: s.error } : {}),
+            ...(s.login !== undefined ? { login: s.login } : {}),
+            ...(s.me !== undefined ? { me: s.me } : {}),
+            ...(s.awake !== undefined ? { awake: s.awake } : {}),
+            ...(Number.isSafeInteger(s.spawn?.max) ? { max: s.spawn.max } : {}),
+          })),
         },
       };
     }

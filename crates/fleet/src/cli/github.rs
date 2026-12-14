@@ -33,6 +33,13 @@ fn link_line(l: &Value) -> String {
         }
         _ => {}
     }
+    if let Some(since) = l["heldSince"].as_i64() {
+        extra.push(format!(
+            "held {} ({})",
+            ago(since),
+            held_why(l["heldWhy"].as_str())
+        ));
+    }
     if let Some(n) = l["pending"].as_i64().filter(|n| *n > 0) {
         extra.push(format!("{n} waiting"));
     }
@@ -49,6 +56,40 @@ fn link_line(l: &Value) -> String {
         } else {
             format!("  ({})", extra.join(", "))
         }
+    )
+}
+
+/// Why a start or wake waits (§ghc.view `heldWhy`, §ghc.spawn-held `why`).
+fn held_why(why: Option<&str>) -> &'static str {
+    if why == Some("room") {
+        "no room"
+    } else {
+        "heavy load"
+    }
+}
+
+/// How long since `at` (epoch ms), in whole minutes, hours or days.
+fn ago(at: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(at);
+    let m = ((now - at).max(0)) / 60_000;
+    match m {
+        m if m >= 1440 => format!("{}d", m / 1440),
+        m if m >= 60 => format!("{}h", m / 60),
+        m => format!("{m}m"),
+    }
+}
+
+/// `held  <repo>#<n>  <for>  (no room | heavy load)` for one held review request.
+fn held_line(h: &Value) -> String {
+    format!(
+        "held  {}#{}  {}  ({})",
+        h["repo"].as_str().unwrap_or("?"),
+        h["number"].as_i64().unwrap_or(0),
+        h["at"].as_i64().map(ago).unwrap_or_else(|| "?".into()),
+        held_why(h["why"].as_str())
     )
 }
 
@@ -99,6 +140,16 @@ pub fn list(json: bool) -> Result<()> {
     }
     if from.is_empty() && repos.is_empty() {
         println!("review requests start no sessions (github.spawn)");
+    }
+    if let Some(max) = v["spawn"]["max"].as_i64() {
+        let awake = v["awake"]
+            .as_i64()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "?".into());
+        println!("awake {awake}/{max} (github.spawn.max)");
+    }
+    for h in v["held"].as_array().into_iter().flatten() {
+        println!("{}", held_line(h));
     }
     let links = v["links"].as_array().cloned().unwrap_or_default();
     if links.is_empty() {
@@ -177,4 +228,36 @@ pub fn unlink(id: &str, json: bool) -> Result<()> {
         println!("disconnected {}", id.bold());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms_ago(min: i64) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            - min * 60_000
+    }
+
+    #[test]
+    fn held_requests_and_links_say_how_long_and_why() {
+        colored::control::set_override(false);
+        let h = json!({ "repo": "acme/web", "number": 9, "at": ms_ago(4), "why": "room" });
+        assert_eq!(held_line(&h), "held  acme/web#9  4m  (no room)");
+        let h = json!({ "repo": "acme/web", "number": 9, "at": ms_ago(130), "why": "load" });
+        assert_eq!(held_line(&h), "held  acme/web#9  2h  (heavy load)");
+        // An older bridge sends no `why`: heavy load, the only hold it knew.
+        assert_eq!(held_why(None), "heavy load");
+        let l = json!({
+            "id": "gl-0b7e19", "sessionName": "review-web-3", "url": "https://github.com/acme/web/pull/3",
+            "asleep": true, "heldSince": ms_ago(2), "heldWhy": "room", "pending": 1,
+        });
+        assert_eq!(
+            link_line(&l),
+            "gl-0b7e19  review-web-3  https://github.com/acme/web/pull/3  (asleep, held 2m (no room), 1 waiting)"
+        );
+    }
 }

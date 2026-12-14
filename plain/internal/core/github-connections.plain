@@ -70,7 +70,7 @@ requires:
 
 > spec: §ghc.view
 - A :PrConnection: view, a :JsonContract:, has `id`, `host`, `session`, `sessionName`, `repo`, `number`, `url`, `title`, `login`, `task`, `keep`, `sleepsAfter`, `createdAt`, `startedBy` (`{ login, at }` or `null`).
-  - `pending` (events waiting), `waking` (something waits that wakes it), `delivered` (prompts typed), `asleep`, `heldSince`.
+  - `pending` (events waiting), `waking` (something waits that wakes it), `delivered` (prompts typed), `asleep`, `heldSince`, and `heldWhy` while held: `load` (heavy load) or `room` (no room, §ghc.spawn-max), else `null`.
   - `endedAt`, `endReason` (`unlinked`, `merged` or `closed`), `retired`.
 
 > spec: §ghc.intro
@@ -161,7 +161,8 @@ requires:
 
 > spec: §ghc.spawn-held
 - A spawn the :Host: refuses for heavy load, or one with no room (§ghc.spawn-max), is not judged yet: the PR is held (`held` in the :GithubState:) and read again every 30 seconds.
-  - When it is still open and unconnected, §ghc.spawn is tried again; held again, it keeps its first `at`.
+  - A held entry is `{ repo, number, at, why }`, `why` being `load` or `room` as for `heldWhy` (§ghc.view).
+  - When it is still open and unconnected, §ghc.spawn is tried again; held again, it keeps its first `at` and takes the new `why`.
   - One held entry per PR; a restart keeps them.
 
 > spec: §ghc.spawn-max
@@ -208,15 +209,22 @@ requires:
   - The links file and the `github` config are kept.
 
 > spec: §ghc.status
-- `GET /api/github` answers `{ enabled, host, login, since, lastPollAt, lastSweepAt, sweepError, error, spawn, links, ended }`.
-  - With several :Bridge: items, every :Bridge:'s `links` and `ended` are merged (ended newest first), each marked with its `bridge`; `bridges` lists `{ host, enabled, error?, login }`.
+- `GET /api/github` answers `{ enabled, host, login, since, lastPollAt, lastSweepAt, sweepError, error, spawn, awake, held, links, ended }`.
+  - `awake`: how many of its :PrConnection: items had their :Session: listed on the :Bridge:'s own :Host: at the last tick (what §ghc.spawn-max counts), `null` before the first.
+  - `held`: the held review requests (§ghc.spawn-held), oldest first, each `{ repo, number, url, at, why }`.
+  - With several :Bridge: items, every :Bridge:'s `links`, `ended` and `held` are merged (ended newest first), each marked with its `bridge`; `bridges` lists `{ host, enabled, error?, login, awake?, max? }`.
   - No :Bridge:: `{ enabled: false, host, links: [], ended: [] }`.
 
 > spec: §ghc.cli
 - `fleet github [list] [--json]` prints `GitHub bridge on <host> as @<login>: polling` (or `failing (<error>)`), who may start sessions, then the active :PrConnection: items.
   - Who: `review requests start sessions from: <logins>`, `review requests start sessions in: <repos>`, or `review requests start no sessions (github.spawn)`.
+  - With `github.spawn.max`: `awake <awake>/<max> (github.spawn.max)`.
+  - Each held review request: `held  <repo>#<n>  <for>  (no room | heavy load)`, `<for>` in whole minutes, hours or days.
   - Off: `GitHub connections are off: <error | no host runs them — set github.host in the config>`.
-  - A line: `<id>  <session name>  <url>` and, when any, `  (asleep | sleeps after <n>d|h|m, <n> waiting, requested by @<login>)`.
+  - A line: `<id>  <session name>  <url>` and, when any, `  (asleep | sleeps after <n>d|h|m, held <for> (no room | heavy load), <n> waiting, requested by @<login>)`.
+
+  ***acceptance tests***
+  - With `github.spawn.max: 20`, 20 sessions awake and none able to sleep, a review request on `acme/web#9` waits: `fleet github` prints `awake 20/20 (github.spawn.max)` and `held  acme/web#9  4m  (no room)`.
 
 > spec: §ghc.cli-connect
 - `fleet github connect <pr> [--session <target>] [--task <text>] [--keep <duration>] [--json]` (alias `link`) connects as §slack.cli-connect does and prints `connected: <line>` or `renewed: <line>`.
@@ -229,3 +237,4 @@ requires:
   - Edit opens the form with its instructions and Sleep after idle, saved by a second connect.
   - An ended one is offered `Reconnect` only when it was disconnected.
   - The hint names the account a new connection on that :Host: answers as: the :Bridge: of that :Host:, else `github.host`'s.
+  - In the :ConnectionsScreen: settings card, each GitHub :Bridge:'s state adds `<awake>/<max> awake` when `github.spawn.max` is set, and `<n> waiting to start` when review requests are held, each held one listed as `<repo>#<n> · no room | heavy load`.

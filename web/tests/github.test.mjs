@@ -553,7 +553,7 @@ test('a review request held for a busy host is kept (a restart too) and starts o
   s.gh.notify(12, 'review_requested');
   await s.tick();
   assert.equal(s.spawned.length, 0);
-  assert.deepEqual(s.bridge._state().held.map((h) => [h.repo, h.number]), [[REPO, 12]]);
+  assert.deepEqual(s.bridge._state().held.map((h) => [h.repo, h.number, h.why]), [[REPO, 12, 'load']]);
   // Two hours under heavy load: still held (it used to give up after one).
   for (let i = 0; i < 4; i++) {
     s.advance(30 * 60_000);
@@ -843,6 +843,11 @@ test('§ghc.spawn-max: nothing can sleep (busy, held awake) → the request is h
   assert.equal(s.spawned.length, 2, 'no room: not started');
   assert.deepEqual(s.slept, [], 'the held one is refused, the busy one never tried');
   assert.deepEqual(s.bridge._state().held.map((h) => h.number), [3]);
+  // §ghc.status: how many are awake, and what waits to start and why.
+  let st = await s.bridge.status();
+  assert.equal(st.awake, 2);
+  assert.equal(st.spawn.max, 2);
+  assert.deepEqual(st.held.map((h) => [h.repo, h.number, h.why, h.url]), [[h3repo(st), 3, 'room', `https://github.com/${h3repo(st)}/pull/3`]]);
   // Still busy at the next retry: still held.
   await s.tick();
   assert.equal(s.spawned.length, 2);
@@ -857,7 +862,13 @@ test('§ghc.spawn-max: nothing can sleep (busy, held awake) → the request is h
   assert.deepEqual(s.slept, [SID2]);
   assert.equal(s.spawned.length, 3);
   assert.equal(s.bridge._state().held.length, 0);
+  st = await s.bridge.status();
+  assert.deepEqual(st.held, []);
+  await s.tick();
+  assert.equal((await s.bridge.status()).awake, 2, 'review-app-1 and review-app-3; review-app-2 asleep');
 });
+
+const h3repo = (st) => st.links[0].repo;
 
 test('§ghc.spawn-max: a wake on this host at the cap is held (not a counted try) until a session can sleep', async () => {
   const s = setup({ spawnCfg: { ...MAX_CFG, max: 1 } });
@@ -876,6 +887,7 @@ test('§ghc.spawn-max: a wake on this host at the cap is held (not a counted try
   assert.deepEqual(s.restored, []);
   let l1 = (await s.bridge.status()).links.find((l) => l.number === 1);
   assert.ok(l1.heldSince > 0);
+  assert.equal(l1.heldWhy, 'room');
   assert.equal(s.bridge._state().links.find((l) => l.number === 1).wakeTries, 0);
   // review-app-2 idle a while: it sleeps, #1 resumes and gets the mention.
   s.idle();
@@ -886,6 +898,7 @@ test('§ghc.spawn-max: a wake on this host at the cap is held (not a counted try
   assert.deepEqual(s.restored, [[SID]]);
   l1 = (await s.bridge.status()).links.find((l) => l.number === 1);
   assert.equal(l1.heldSince, null);
+  assert.equal(l1.heldWhy, null);
   await s.tick();
   assert.match(s.sent.at(-1).text, /one more thing/);
 });

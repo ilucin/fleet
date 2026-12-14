@@ -23,7 +23,7 @@ import { toast } from 'sonner'
 import { useLocation } from 'wouter'
 
 import { api } from '@/api/client'
-import type { ConnectionsSettings, GithubLink, ProductiveLink, VerandaLink } from '@/api/types'
+import type { ConnectionsSettings, GithubLink, GithubStatus, ProductiveLink, VerandaLink } from '@/api/types'
 import { HostBadge } from '@/components/HostBadge'
 import { ScreenHeader } from '@/components/ScreenHeader'
 import { StatusDot } from '@/components/StatusDot'
@@ -531,7 +531,7 @@ function SettingsCard({
       who: slack?.bot?.team ? `app in ${slack.bot.team}${slack.socket && !slack.socket.connected ? ' · socket down' : ''}` : null,
       error: slack?.error ?? slack?.socket?.error ?? null,
     },
-    { kind: 'github', on: Boolean(github?.enabled), host: github?.host ?? null, who: github?.login ? `@${github.login}` : null, error: github?.error ?? null },
+    { kind: 'github', on: Boolean(github?.enabled), host: github?.host ?? null, who: githubWho(github), error: github?.error ?? null },
     { kind: 'productive', on: Boolean(productive?.enabled), host: productive?.host ?? null, who: productive?.me?.name ?? null, error: productive?.error ?? null },
     ...(veranda?.configured ? [{ kind: 'veranda' as const, on: Boolean(veranda.enabled), host: veranda.host, who: veranda.url ?? null, error: veranda.error ?? null }] : []),
   ]
@@ -607,5 +607,28 @@ function SettingsCard({
         </div>
       ) : null}
     </section>
+  )
+}
+
+/** The GitHub bridge's state (§ghc.ui): its account, `<awake>/<max> awake` under `github.spawn.max`, and what waits to start. */
+function githubWho(github: GithubStatus | null | undefined): ReactNode {
+  if (!github) return null
+  const max = github.spawn?.max
+  const held = github.held ?? []
+  const parts = [
+    github.login ? `@${github.login}` : null,
+    max ? `${github.awake ?? '?'}/${max} awake` : null,
+    held.length ? `${held.length} waiting to start` : null,
+  ].filter(Boolean)
+  if (!parts.length) return null
+  return (
+    <span className="inline-flex flex-col gap-0.5">
+      <span>{parts.join(' · ')}</span>
+      {held.map((h) => (
+        <a key={`${h.bridge ?? ''}${h.repo}#${h.number}`} href={h.url} target="_blank" rel="noreferrer" className="text-dimmer hover:underline">
+          {`${h.repo}#${h.number} · ${h.why === 'room' ? 'no room' : 'heavy load'}`}
+        </a>
+      ))}
+    </span>
   )
 }

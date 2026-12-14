@@ -394,6 +394,8 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
   let sweepError = null;
   const swept = new Map(); // PR key → its updated_at when the sweep last read it
   let noRoomUntil = 0;
+  // How many links' sessions were listed on this host at the last tick (`awake` in the status; null before it).
+  let awake = null;
   const prCache = new Map(); // PR key → the last state read (for prompts)
   let ticking = false;
 
@@ -477,6 +479,7 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
     asleep: Boolean(l.asleep),
     // Asleep and waiting for its host to recover from heavy load before it can be resumed.
     heldSince: l.heldSince ?? null,
+    heldWhy: l.heldSince ? (l.heldWhy ?? 'load') : null,
     endedAt: l.endedAt ?? null,
     endReason: l.endReason ?? null,
     retired: Boolean(l.retired),
@@ -605,6 +608,8 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
       sweepError,
       error: lastError,
       spawn: settings.spawn ? { ...settings.spawn } : null,
+      awake,
+      held: state.held.map((h) => ({ repo: h.repo, number: h.number, url: `https://github.com/${h.repo}/pull/${h.number}`, at: h.at, why: h.why ?? 'load' })),
       links: state.links.map(view),
       ended: state.ended.map(view),
     };
@@ -692,8 +697,11 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
         // The host holds new sessions (lib/load.mjs): not consumed, the tick tries it again.
         state.started = state.started.filter((k) => k !== req.key);
         await save();
-        if (!state.held.some((h) => prKey(h.repo, h.number) === key)) {
-          state.held.push({ repo: pr.repo, number: pr.number, at: now() });
+        const why = err.room ? 'room' : 'load';
+        const had = state.held.find((h) => prKey(h.repo, h.number) === key);
+        if (had) had.why = why;
+        else {
+          state.held.push({ repo: pr.repo, number: pr.number, at: now(), why });
           log(`[github] ${pr.repo}#${pr.number}: held, ${err.message}`);
         }
         await save();
@@ -823,6 +831,7 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
             l.asleep = false;
             l.lastActive = now();
             delete l.heldSince;
+            delete l.heldWhy;
             await save();
             log(`[github] ${l.id}: resumed ${l.sessionName ?? l.session}`);
             return;
@@ -845,6 +854,7 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
       const pr = prCache.get(prKey(l.repo, l.number)) ?? (await readPr(l.repo, l.number));
       await startSession(pr, { takeOver: l });
       delete l.heldSince;
+      delete l.heldWhy;
       await save();
       log(`[github] ${l.id}: taken over by a new session ${l.sessionName}`);
     } catch (err) {
@@ -862,7 +872,7 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
   async function makeRoom(except = null) {
     const max = settings.spawn?.max;
     if (!Number.isSafeInteger(max) || max < 1) return;
-    const full = (why) => Object.assign(new Error(`github.spawn.max is ${max}: ${why}`), { overloaded: true });
+    const full = (why) => Object.assign(new Error(`github.spawn.max is ${max}: ${why}`), { overloaded: true, room: true });
     if (now() < noRoomUntil) throw full('no session could sleep to make room');
     const sessions = await listSessions(self);
     if (!sessions) throw full(`${self} lists no sessions`);
@@ -909,6 +919,7 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
   /** A wake the host refused (heavy load, or no room under `spawn.max`): the try does not count; logged once per wait. */
   async function holdWake(l, err) {
     l.wakeTries = Math.max(0, (l.wakeTries ?? 1) - 1);
+    l.heldWhy = err?.room ? 'room' : 'load';
     if (!l.heldSince) {
       l.heldSince = now();
       log(`[github] ${l.id}: ${l.sessionName ?? l.session} asleep, held: ${err.message}`);
@@ -1037,6 +1048,7 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
         }
       }
       const retiring = state.ended.filter(retires);
+      if (!state.links.length) awake = 0;
       if (!state.links.length && !retiring.length) return;
       // Each link's host, asked once a tick; a host that does not answer is left alone (not woken).
       const lists = new Map();
@@ -1049,6 +1061,9 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
         const sessions = await sessionsOn(l.host);
         if (sessions) await retire(l, findSession(sessions, l.session));
       }
+      // What `spawn.max` counts: the links' sessions listed on this host (kept when it does not answer).
+      const here = state.links.length ? await sessionsOn(self) : null;
+      if (here) awake = state.links.filter((l) => (l.host || self) === self && findSession(here, l.session)).length;
       for (const l of [...state.links]) {
         if (busy.has(l.id)) continue;
         const sessions = await sessionsOn(l.host);

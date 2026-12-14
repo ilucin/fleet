@@ -49,7 +49,7 @@ test('two bridges: github.bridges / productive.bridges send a host\'s sessions t
   };
 
   const ghHub = fakeBridge('gl', 'hub', { login: 'bot-one' }, GithubError);
-  const ghStudio = fakeBridge('gl', 'studio', { login: 'bot-two' }, GithubError);
+  const ghStudio = fakeBridge('gl', 'studio', { login: 'bot-two', spawn: { max: 20 }, awake: 20, held: [{ repo: 'acme/web', number: 9, at: 5, why: 'room' }] }, GithubError);
   const prHub = fakeBridge('pl', 'hub', { me: { id: '1', name: 'Alex' } }, ProductiveError);
   const prStudio = fakeBridge('pl', 'studio', { me: { id: '2', name: 'Sam' } }, ProductiveError);
   const studioUrl = await start({ self: 'studio', github: { host: 'studio' }, productive: { host: 'studio', org: '1' } }, { github: ghStudio, productive: prStudio });
@@ -75,6 +75,11 @@ test('two bridges: github.bridges / productive.bridges send a host\'s sessions t
     assert.deepEqual(st.body.links.map((x) => [x.host, x.session, x.bridge]).sort(), [['laptop', 's2', 'hub'], ['studio', 's1', 'studio']]);
     const names = kind === 'github' ? ['bot-one', 'bot-two'] : ['Alex', 'Sam'];
     assert.deepEqual(st.body.bridges.map((b) => [b.host, b.enabled, account(b)]), [['hub', true, names[0]], ['studio', true, names[1]]]);
+    if (kind === 'github') {
+      // §ghc.status: each bridge's cap and awake count, every bridge's held requests marked with it.
+      assert.deepEqual(st.body.bridges.map((b) => [b.host, b.awake, b.max]), [['hub', undefined, undefined], ['studio', 20, 20]]);
+      assert.deepEqual(st.body.held.map((h) => [h.number, h.why, h.bridge]), [[9, 'room', 'studio']]);
+    } else assert.equal(st.body.held, undefined, 'a kind without held requests gets none');
     // A bridge's own view stays its own.
     assert.equal((await call(`${studioUrl}/api/${kind}`)).body.links.length, 1);
 
