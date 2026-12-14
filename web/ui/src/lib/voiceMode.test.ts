@@ -13,6 +13,9 @@ describe('tagVoice', () => {
   it('the brief is tagged itself', () => {
     expect(VOICE_BRIEF.startsWith(VOICE_TAG)).toBe(true)
   })
+  it('§op.voice-brief: opens with the spoken-input line', () => {
+    expect(VOICE_BRIEF.startsWith(`${VOICE_TAG} I'm talking by voice`)).toBe(true)
+  })
 })
 
 describe('voiceModeKey', () => {

@@ -191,13 +191,12 @@ requires:
   - While it is on, the screen is kept awake.
 
   ***acceptance tests***
-  - Turning voice mode on for `workstation/abc123` stores `fleet.voiceMode.workstation/abc123` and sends one message that starts with `[voice mode] Voice mode is on.`
+  - Turning voice mode on for `workstation/abc123` stores `fleet.voiceMode.workstation/abc123` and sends one message that starts with `[voice mode] I'm talking by voice`
 
 > spec: §op.voice-brief
-- The voice brief starts with `[voice mode] Voice mode is on.` and sets rules for every message tagged `[voice mode]`, until untagged messages come back.
-  - Replies are two to four short plain spoken sentences under 400 characters, the answer first, in the :User:'s language.
-  - The :Session: acts as an orchestrator: real work goes to background subagents or new sessions, and it replies at once with what it started.
-  - It asks before anything hard to undo, one short question at a time.
+- The voice brief starts with `[voice mode] I'm talking by voice` and tells the :Session: that messages are speech-to-text and its final reply is read aloud.
+  - Replies are two or three short plain sentences, without markdown, in the :User:'s language.
+  - The :Session: stays available to talk: real work goes to background subagents, and it replies at once.
   - It ends by asking for one short sentence that it is ready.
 
 > spec: §op.voice-dock
