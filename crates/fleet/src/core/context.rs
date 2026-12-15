@@ -407,6 +407,7 @@ mod tests {
             "claude-sonnet-5-5",
             "claude-opus-6",
             "claude-fable-5-1",
+            "claude-fable-5-2",
             "claude-mythos-5",
         ] {
             assert_eq!(w(m, 10, None, &none), WINDOW_1M, "{m}");

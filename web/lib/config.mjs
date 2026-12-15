@@ -140,12 +140,14 @@ function harnessCommand(raw, id, home) {
 
 export const MODEL_ID_RE = /^[A-Za-z0-9._[\]\/:-]{1,100}$/;
 
-/** The New session form's model picker when `web.models` is unset ('' = no flag, Claude's default). */
+/** The New session form's model picker when `web.models` is unset ('' = no flag, Claude's default). Mirrors `claude_models()` in `core/harness.rs` and `web/ui/src/lib/models.ts`. */
 export const DEFAULT_MODELS = [
   { id: '', label: 'Default' },
+  { id: 'claude-fable-5-2', label: 'Fable 5.2' },
   { id: 'claude-fable-5-1', label: 'Fable 5.1' },
   { id: 'claude-opus-5-5', label: 'Opus 5.5' },
-  { id: 'claude-sonnet-5', label: 'Sonnet 5' },
+  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
+  { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
 ];
 
 const BIN_FALLBACK_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
