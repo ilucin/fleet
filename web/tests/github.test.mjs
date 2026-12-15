@@ -33,7 +33,7 @@ const user = (login) => ({ __typename: 'User', login });
 const bot = (login) => ({ __typename: 'Bot', login });
 
 /** A PR as the fake GitHub holds it; `gql()` is its GraphQL answer. */
-function fakePr(number, { state = 'OPEN', requested = false } = {}) {
+function fakePr(number, { state = 'OPEN', requested = false, author = 'alex' } = {}) {
   const pr = {
     number,
     state,
@@ -43,7 +43,7 @@ function fakePr(number, { state = 'OPEN', requested = false } = {}) {
     updatedAt: '2026-01-01T00:00:00Z', // what search shows; bump it on a change
     requests: [], // { id, at, actor }
     comments: [], // { id, body, at, author }
-    reviews: [], // { id, body, at, author, state }
+    reviews: [], // { id, body, at, author, state, commit }
     threads: [], // { path, line, comments: [{ id, body, at, author }] }
   };
   pr.gql = () => ({
@@ -57,11 +57,11 @@ function fakePr(number, { state = 'OPEN', requested = false } = {}) {
           isDraft: false,
           headRefOid: pr.head,
           baseRefName: 'main',
-          author: user('alex'),
+          author: user(author),
           reviewRequests: { nodes: pr.requested ? [{ requestedReviewer: user(LOGIN) }] : [] },
           requests: { nodes: pr.requests.map((r) => ({ id: r.id, createdAt: r.at, actor: user(r.actor), requestedReviewer: user(LOGIN) })) },
           comments: { nodes: pr.comments.map((c) => ({ id: `IC_${c.id}`, databaseId: c.id, body: c.body, createdAt: c.at, url: `u/${c.id}`, author: c.author })) },
-          reviews: { nodes: pr.reviews.map((r) => ({ id: `RV_${r.id}`, databaseId: r.id, state: r.state ?? 'COMMENTED', body: r.body, submittedAt: r.at, url: `u/${r.id}`, author: r.author })) },
+          reviews: { nodes: pr.reviews.map((r) => ({ id: `RV_${r.id}`, databaseId: r.id, state: r.state ?? 'COMMENTED', body: r.body, submittedAt: r.at, url: `u/${r.id}`, commit: r.commit ? { oid: r.commit } : null, author: r.author })) },
           reviewThreads: {
             nodes: pr.threads.map((t) => ({
               isResolved: false,
@@ -286,6 +286,57 @@ test('newEvents: requests, replies in its threads and mentions wake; other comme
   assert.match(text, /pulls\/1\/comments\/10\/replies/);
   assert.match(text, /The head moved: bbbbbbb .* → aaaaaaa/);
   assert.match(text, /context, not addressed to you[\s\S]*mine, not mak/);
+});
+
+test('newEvents: on a PR the account opened, others\' reviews wake (a bodiless approval too); elsewhere a bodiless verdict is nothing', () => {
+  const mine = fakePr(2, { author: LOGIN });
+  mine.reviews.push({ id: 1, body: '', at: '1', author: user('ana'), state: 'APPROVED', commit: 'f'.repeat(40) });
+  mine.reviews.push({ id: 2, body: 'rename this, @mak', at: '2', author: user('ana'), state: 'CHANGES_REQUESTED', commit: 'f'.repeat(40) });
+  mine.reviews.push({ id: 3, body: 'one question', at: '3', author: user('bo'), state: 'COMMENTED' });
+  mine.reviews.push({ id: 4, body: '', at: '4', author: user('bo'), state: 'COMMENTED' }); // only line comments, or a thread reply
+  mine.reviews.push({ id: 5, body: '', at: '5', author: user(LOGIN), state: 'COMMENTED' }); // its own
+  mine.reviews.push({ id: 6, body: 'LGTM', at: '6', author: bot('ci-bot'), state: 'APPROVED' });
+  const parsed = prFromGraphql(mine.gql(), { repo: REPO, login: LOGIN });
+  const { events, keys } = newEvents(parsed, new Set(), LOGIN);
+  assert.deepEqual(Object.fromEntries(events.map((e) => [e.key, e.type])), { 'rv:1': 'review', 'rv:2': 'review', 'rv:3': 'review' });
+  assert.ok(keys.includes('rv:6') && !keys.includes('rv:4'));
+  assert.equal(events.filter(wakes).length, 3);
+  const text = eventsPrompt({ id: 'gl-abcdef', repo: REPO, number: 2, url: 'u' }, events, parsed);
+  assert.match(text, /^\[github gl-abcdef\] acme\/app#2 \(u\): new for you\.\nHead aaaaaaa\./);
+  assert.match(text, /- @ana approved your PR at fffffff \(u\/1\)\.\n/);
+  assert.match(text, /- @ana requested changes on your PR at fffffff \(u\/2\):\n {4}rename this, @mak/);
+  assert.match(text, /- @bo reviewed your PR \(u\/3\):\n {4}one question/);
+
+  // Someone else's PR: a bodiless approval is seen, not delivered; one with a body is context.
+  const theirs = fakePr(3);
+  theirs.reviews.push({ id: 7, body: '', at: '1', author: user('ana'), state: 'APPROVED' });
+  theirs.reviews.push({ id: 8, body: 'ship it', at: '2', author: user('ana'), state: 'APPROVED' });
+  const other = newEvents(prFromGraphql(theirs.gql(), { repo: REPO, login: LOGIN }), new Set(), LOGIN);
+  assert.deepEqual(Object.fromEntries(other.events.map((e) => [e.key, e.type])), { 'rv:8': 'context' });
+  assert.ok(other.keys.includes('rv:7'));
+});
+
+test('on a linked PR the account opened, an approval with no body wakes the session; its own reviews do not', async () => {
+  const s = setup({ spawnCfg: null });
+  s.sessions.push({ session_id: SID, handle: '%1', name: 'author', status: 'idle' });
+  const pr = s.gh.pr(9, { author: LOGIN });
+  await s.bridge.link({ url: `${REPO}#9`, pane: '%1' });
+  await s.tick(); // intro
+  assert.equal(s.sent.length, 1);
+  assert.match(s.sent[0].text, /on a PR you opened, someone's review/);
+  s.idle();
+  // Its own reply in a thread (GitHub files it as a bodiless comment review): nothing.
+  pr.reviews.push({ id: 50, body: '', at: s.at(), author: user(LOGIN), state: 'COMMENTED' });
+  s.gh.notify(9, 'author');
+  await s.tick();
+  assert.equal(s.sent.length, 1);
+  // An owner approves, no body: GitHub notifies the author; the session is woken.
+  pr.reviews.push({ id: 51, body: '', at: s.at(), author: user('ana'), state: 'APPROVED', commit: pr.head });
+  s.gh.notify(9, 'author');
+  await s.tick();
+  assert.equal(s.sent.length, 2);
+  assert.match(s.sent[1].text, /@ana approved your PR at aaaaaaa/);
+  assert.deepEqual(s.gh.reactions, []); // a review takes no reaction
 });
 
 test('a review request from an allowed login starts one linked session, its intro carries the request', async () => {

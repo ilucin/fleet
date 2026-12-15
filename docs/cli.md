@@ -283,8 +283,9 @@ notifications (`participating=true`, with `If-Modified-Since`, so an unchanged l
 limit; at most every `X-Poll-Interval`, 60 s). A notification only names a PR. For a connected PR,
 or a review request on an unconnected one, the bridge reads the PR (one GraphQL query) and compares it
 with what the connection has seen. Only these wake the session: a review requested (or re-requested) from
-the account, a reply in a review thread the account commented in, and a comment or review that
-mentions `@account`. Other people's comments go along as context with the next wake. Pushes, CI,
+the account, a reply in a review thread the account commented in, a comment or review that
+mentions `@account`, and, on a PR the account opened, someone's review: an approval or changes
+requested (body or not, with the commit it reviewed) or a review comment with a body. Other people's comments go along as context with the next wake. Pushes, CI,
 labels, bots and the account's own comments never do, and notifications about other PRs are left
 alone. What wakes it gets an 👀 reaction once typed in. A re-request says how far the head moved
 since the session last reviewed.

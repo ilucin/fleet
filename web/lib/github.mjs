@@ -12,7 +12,10 @@
 // anything twice, and only these wake a session:
 //   - a review requested (or re-requested) from the account,
 //   - a reply in a review thread the account commented in,
-//   - a comment or review that mentions @account.
+//   - a comment or review that mentions @account,
+//   - on a PR the account opened, someone's review: an approval or changes requested (with or
+//     without a body), or a comment review with a body (a bodiless one is only its line comments,
+//     or a reply in a thread, and those come as thread comments).
 // Other people's comments go along as context with the next wake. Pushes, CI, labels, edits,
 // bots and the account's own comments never do. Notifications for other PRs, and of other
 // kinds, are read and left alone.
@@ -140,7 +143,7 @@ export const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
         nodes { ... on ReviewRequestedEvent { id createdAt actor { __typename login } requestedReviewer { __typename ... on User { login } } } }
       }
       comments(last: 50) { nodes { id databaseId body createdAt url author { __typename login } } }
-      reviews(last: 30) { nodes { id databaseId state body submittedAt url author { __typename login } } }
+      reviews(last: 30) { nodes { id databaseId state body submittedAt url commit { oid } author { __typename login } } }
       reviewThreads(last: 60) {
         nodes { isResolved path line comments(first: 50) { nodes { id databaseId body createdAt url author { __typename login } } } }
       }
@@ -148,13 +151,17 @@ export const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   }
 }`;
 
+/** Review states that are a verdict on the PR, worth an event with no body. */
+const VERDICTS = new Set(['APPROVED', 'CHANGES_REQUESTED']);
+
 const isBot = (author) => !author || author.__typename === 'Bot' || /\[bot\]$/i.test(author.login ?? '');
 
 /**
  * The GraphQL answer → `{ repo, number, url, title, state, draft, author, head, base, requested,
  * requests: [{ key, at, actor }], items: [{ key, kind, id, nodeId, author, bot, body, at, url,
  * path, line, thread, mine }] }`. `requested`: `login` is a reviewer asked now; `requests`: the
- * times someone asked `login`; `items`: comments (`ic`), reviews with a body (`rv`) and review
+ * times someone asked `login`; `items`: comments (`ic`), reviews with a body or a verdict
+ * (approved, changes requested: `rv`, `commit` = the head it reviewed) and review
  * thread comments (`rc`, `thread` = the thread's first comment id, `mine` = `login` is in it).
  */
 export function prFromGraphql(data, { repo, login }) {
@@ -171,8 +178,9 @@ export function prFromGraphql(data, { repo, login }) {
     items.push({ key: `ic:${c.databaseId}`, kind: 'comment', id: c.databaseId, nodeId: c.id, author: c.author?.login ?? null, bot: isBot(c.author), body: c.body ?? '', at: c.createdAt ?? null, url: c.url ?? null });
   }
   for (const r of nodes(pr.reviews)) {
-    if (r.databaseId == null || !String(r.body ?? '').trim()) continue; // a review's line comments come as thread comments
-    items.push({ key: `rv:${r.databaseId}`, kind: 'review', id: r.databaseId, nodeId: r.id, state: r.state ?? null, author: r.author?.login ?? null, bot: isBot(r.author), body: r.body ?? '', at: r.submittedAt ?? null, url: r.url ?? null });
+    // A bodiless comment review is only its line comments (or a thread reply): they come as thread comments.
+    if (r.databaseId == null || (!String(r.body ?? '').trim() && !VERDICTS.has(r.state))) continue;
+    items.push({ key: `rv:${r.databaseId}`, kind: 'review', id: r.databaseId, nodeId: r.id, state: r.state ?? null, commit: r.commit?.oid ?? null, author: r.author?.login ?? null, bot: isBot(r.author), body: r.body ?? '', at: r.submittedAt ?? null, url: r.url ?? null });
   }
   for (const t of nodes(pr.reviewThreads)) {
     const cs = nodes(t.comments).filter((c) => c.databaseId != null);
@@ -223,8 +231,9 @@ export function mentions(body, login) {
 
 /**
  * What is new on `pr` for a link that has seen `seen` (a Set of keys): `{ events, keys }`, each
- * event `{ key, type: 'request' | 'reply' | 'mention' | 'context', … }`. Only `request`, `reply`
- * and `mention` wake the session. `keys`: every key now known (to remember as seen).
+ * event `{ key, type: 'request' | 'review' | 'reply' | 'mention' | 'context', … }`. All but
+ * `context` wake the session. `review`: someone's review on a PR `login` opened. A bodiless
+ * verdict elsewhere is seen, not delivered. `keys`: every key now known (to remember as seen).
  */
 export function newEvents(pr, seen, login) {
   const events = [];
@@ -236,13 +245,21 @@ export function newEvents(pr, seen, login) {
   for (const it of pr.items) {
     keys.push(it.key);
     if (seen.has(it.key) || it.bot || !it.author || same(it.author, login)) continue;
+    const bodied = Boolean(String(it.body ?? '').trim());
+    if (it.kind === 'review' && same(pr.author, login)) {
+      events.push({ ...it, type: 'review' });
+      continue;
+    }
+    if (!bodied) continue;
     const type = mentions(it.body, login) ? 'mention' : it.kind === 'thread' && it.mine ? 'reply' : 'context';
     events.push({ ...it, type });
   }
   return { events, keys };
 }
 
-export const wakes = (e) => e.type === 'request' || e.type === 'reply' || e.type === 'mention';
+export const wakes = (e) => e.type === 'request' || e.type === 'review' || e.type === 'reply' || e.type === 'mention';
+
+const VERDICT_WORDS = { APPROVED: 'approved your PR', CHANGES_REQUESTED: 'requested changes on your PR' };
 
 function clip(text, max) {
   const s = String(text ?? '').trim();
@@ -257,6 +274,10 @@ const ref = (l) => `${l.repo}#${l.number}`;
 function eventLine(l, e) {
   const who = `@${sanitizeName(e.actor ?? e.author ?? '') || 'someone'}`;
   if (e.type === 'request') return `- ${who} requested your review${e.at ? ` (${e.at})` : ''}.`;
+  if (e.type === 'review') {
+    const head = `- ${who} ${VERDICT_WORDS[e.state] ?? 'reviewed your PR'}${e.commit ? ` at ${sha7(e.commit)}` : ''} (${e.url ?? e.id})`;
+    return String(e.body ?? '').trim() ? `${head}:\n    ${quote(e.body)}` : `${head}.`;
+  }
   const where = e.kind === 'thread' ? `in the review thread on \`${e.path ?? '?'}${e.line ? `:${e.line}` : ''}\`${e.resolved ? ' (resolved)' : ''} — answer with \`${postCli(l)} api repos/${l.repo}/pulls/${l.number}/comments/${e.thread}/replies -f body='…'\`` : e.kind === 'review' ? `in a review (${String(e.state ?? '').toLowerCase()})` : 'in a PR comment';
   const what = e.type === 'reply' ? 'replied' : e.type === 'mention' ? 'mentioned you' : 'wrote';
   return `- ${who} ${what} ${where} (${e.url ?? e.id}):\n    ${quote(e.body)}`;
@@ -284,7 +305,7 @@ const postCli = (l) => (typeof l.cli === 'string' && /^[A-Za-z0-9_.-]+$/.test(l.
 export function linkPrompt(l, pr, { first = '', resumed = false } = {}) {
   const lines = [
     `[github ${l.id}] This session is connected to the GitHub pull request ${l.url} — "${clip(sanitizeText(pr?.title ?? l.title ?? '', 200).replace(/\s+/g, ' '), 200)}"${pr?.author ? ` by @${sanitizeName(pr.author)}` : ''}${pr?.draft ? ' (draft)' : ''}. You act on it as @${l.login} (${postCli(l) === 'gh' ? "this host's `gh`" : `post with \`${postCli(l)}\` — your own \`gh\` is someone else; read with either`}).`,
-    `Until the connection ends (the PR is merged or closed, or \`fleet github disconnect ${l.id}\`), Fleet types in here what happens on it that is for you: a review requested (or re-requested) from @${l.login}, a reply in a review thread you commented in, a comment or review that mentions @${l.login}. Other people's comments come along as context. Pushes, CI and the rest are not sent: read them with gh when you need them.`,
+    `Until the connection ends (the PR is merged or closed, or \`fleet github disconnect ${l.id}\`), Fleet types in here what happens on it that is for you: a review requested (or re-requested) from @${l.login}, a reply in a review thread you commented in, a comment or review that mentions @${l.login}, and on a PR you opened, someone's review (an approval, changes requested, or a review comment). Other people's comments come along as context. Pushes, CI and the rest are not sent: read them with gh when you need them.`,
     'Answer on GitHub, not here: the people are there, nobody reads this terminal.',
     `- a review: \`${postCli(l)} pr review ${l.number} -R ${l.repo} --comment|--request-changes|--approve --body '…'\`; line comments: \`${postCli(l)} api repos/${l.repo}/pulls/${l.number}/reviews --input <json>\` (event, body, comments[path, line, body])`,
     `- a reply in a review thread: \`${postCli(l)} api repos/${l.repo}/pulls/${l.number}/comments/<thread id>/replies -f body='…'\``,
@@ -306,7 +327,7 @@ export function eventsPrompt(l, events, pr) {
   const head = [`[github ${l.id}] ${ref(l)} (${l.url})${pr?.draft ? ', draft' : ''}: new for you.`];
   if (wake.some((e) => e.type === 'request') && pr?.head) {
     head.push(l.head && l.head !== pr.head ? `The head moved: ${sha7(l.head)} (what you last saw) → ${sha7(pr.head)}. Review what changed since, and whether your earlier comments were addressed.` : `Head ${sha7(pr.head)}.`);
-  }
+  } else if (wake.some((e) => e.type === 'review') && pr?.head) head.push(`Head ${sha7(pr.head)}.`); // a review's sha against it says whether it covers the last push
   const budget = MAX_PROMPT - head.join('\n').length - 200;
   const ctxLines = ctx.map((e) => eventLine(l, e));
   const wakeLines = fitNewest(wake.map((e) => eventLine(l, e)), Math.floor(budget * (ctxLines.length ? 0.7 : 1)));
