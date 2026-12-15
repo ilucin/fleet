@@ -53,8 +53,8 @@ exported_concepts:
   - `mode`: a :ConnectionMode:; `until` (ms since the epoch, `null` = no end), `minutes` (`null` = no end).
   - `postedIn`: the threads its :Session: posted in (the last 50); `posts`: the `ts` of its own posts (the last 200); `seen`: message `ts` already taken (the last 300).
   - `owner`, `owners`: the Slack owners when it last delivered; `blocked`; `wake`.
-  - `bot`: the resident bot whose connection it is (§slack.resident), else absent.
-  - `notice`: a short prompt that waits to be typed in before any message (§slack.keep-forever).
+  - `bot`: the resident bot whose connection it is (§slack.resident), else absent; `recipeSession`: the session that bot last started for it (§slack.recipe).
+  - `notice`: a short prompt that waits to be typed in before any message (§slack.wake).
 
 - :SlackIntro: is the first prompt a :SlackConnection: types into its :Session:: the connection, its rules, the instructions and the conversation so far.
 
@@ -117,6 +117,12 @@ exported_concepts:
   - When the restore launches the :Session: under another session id, the :Connection: follows the new one.
   - A restore the :Host: refuses because it is under heavy load does not count as a failure: the :Connection: waits and tries again until the :Host: recovers.
   - What waits is typed in once the woken :Session: is listed `idle`.
+  - A :SlackConnection: with a `bot` is never restored, so its :Session: never resumes with the old session's flags: its bot takes it over from its recipe at once (§slack.takeover), whatever ended the old :Session:, closed by its owner included.
+  - A restored :Session: of a :SlackConnection: gets a `notice`, once, whatever its `keep` and whatever woke it: `[slack <id>] Your session stopped and was brought back (resumed); you are still connected. Whatever you had scheduled in it (CronCreate jobs, ScheduleWakeup, background agents or shells) ended with it: set up again what your instructions ask for. New Slack messages, if any, follow.`
+  - The `notice` goes in on its own, or, when messages that wake the :Session: wait, ahead of them in the same prompt.
+
+  ***acceptance tests***
+  - The :Session: of `sl-2b7e10` (default `keep`) was put to sleep and had a `CronCreate` job. A mention arrives: the bridge restores it, and once it is idle types one prompt: the notice that it was brought back, then the mention.
 
 > spec: §slack.bridge-route
 - A route of one kind goes to the :Bridge: of the :Session:'s :Host:: `<kind>.bridges[<host>]`, else `<kind>.host`.
@@ -441,21 +447,22 @@ exported_concepts:
   - A wake is tried at most once a minute per :SlackConnection:.
   - Under heavy load the place is told once per wake, after the emoji `zzz`: `_<name> is asleep while its host is under heavy load. It will pick this up as soon as the host recovers._`; waiting messages that wake it get `hourglass_flowing_sand`, removed when the :Session: is listed again.
   - That notice goes in the :SlackConnection:'s thread, else in the thread of the newest message for it.
-  - After 2 counted failures, a new :Session: takes the :SlackConnection: over (§slack.takeover).
+  - After 2 counted failures, a new :Session: takes the :SlackConnection: over (§slack.takeover); one with a `bot` is taken over at the first try, with no restore.
 
 > spec: §slack.keep-forever
 - A :SlackConnection: with its own `keep` of forever (`0`) whose :Host: lists no :Session: for it is woken at once, by §slack.wake, at the check of §slack.sleep-timing, without waiting for a message.
   - With nothing waiting for it, a restore the :Host: refuses for heavy load is said nowhere; it is tried again.
-  - Once restored, its :Session: gets a `notice`, once: `[slack <id>] Your session stopped and was brought back (resumed); you are still connected. Whatever you had scheduled in it (CronCreate jobs, ScheduleWakeup, background agents or shells) ended with it: set up again what your instructions ask for. New Slack messages, if any, follow.`
+  - Once restored, its :Session: gets the `notice` of §slack.wake.
   - A :SlackConnection: that follows the default `keep` (`connections.keep` of `0` included) is woken only by a message, as before.
 
   ***acceptance tests***
-  - The :Session: of resident `sl-5c18f2` (`keep: forever`) is gone after a reboot. Within a minute the bridge restores it, posts nothing in Slack, and once it is idle types the notice that it was brought back.
+  - The :Session: of `sl-5c18f2` (`keep: forever`, no `bot`) is gone after a reboot. Within a minute the bridge restores it, posts nothing in Slack, and once it is idle types the notice that it was brought back.
+  - The :Session: of resident `sl-6a03d9` (`keep: forever`, `bot: desk`) is gone after a reboot. Within a minute the bridge starts `desk` again from its recipe for it (§slack.takeover), restoring nothing.
 
 > spec: §slack.takeover
 - A takeover starts a new :Session: on the same :Host: and moves the :SlackConnection: to it, keeping its id, place, mode and task.
   - It starts in the old :Session:'s directory, else `slack.spawn.dir`, with `slack.spawn`'s model, harness and GitHub identity, and no prompt.
-  - A :SlackConnection: with a `bot` is taken over by that resident bot instead: the :Bridge: asks its :Host: `POST /api/hosts/:host/jobs/:bot/run` with `{ takeover: <id> }` (§bots.takeover), which starts the bot from its recipe (launcher, dir, model, GitHub identity, run tag) and connects nothing; the :SlackIntro: then ends with `Your standing instructions for this connection (follow them once you have caught up):` and the bot's prompt.
+  - A :SlackConnection: with a `bot` is taken over by that resident bot instead, as soon as its :Session: is gone (§slack.wake): the :Bridge: asks its :Host: `POST /api/hosts/:host/jobs/:bot/run` with `{ takeover: <id> }` (§bots.takeover), which starts the bot from its recipe (launcher, dir, model, GitHub identity, run tag) and connects nothing; the :SlackIntro: then ends with `Your standing instructions for this connection (follow them once you have caught up):` and the bot's prompt.
   - When that bot cannot start (paused, removed, a failed start), the :SlackConnection: ends with `gone` and nothing is posted: the bot's tick starts it afresh with a new one. A :Host: under heavy load holds it as §slack.wake-timing says.
   - It waits up to 90 seconds for the new :Session: to show a session id.
   - Its :SlackIntro: adds that it takes over from a gone session and must first catch up with `fleet slack history <id>`; the waiting messages follow.
@@ -463,6 +470,16 @@ exported_concepts:
 
   ***acceptance tests***
   - The :Session: of `sl-3fa21c` was closed and is in no restore list. A mention arrives: two restore tries fail, then a new :Session: starts in the old directory, gets the intro saying to read the history first, then the mention.
+
+> spec: §slack.recipe
+- A :SlackConnection: with a `bot` keeps a :Session: its bot's recipe started: one whose `origin.job` is that bot, or its `recipeSession`.
+  - Another live :Session: behind it (a :SlackConnection: claimed from an older session, §slack.resident; a :Session: restored by hand) is replaced once it is listed `idle`: the bot starts again from its recipe, by §slack.takeover, and the :SlackConnection: moves to the new :Session:.
+  - The old :Session: is then put to sleep (`fleet sleep --if-idle`, note `Slack: bot <bot> took over its connection`); one that will not sleep stays up, no longer connected.
+  - When the bot cannot start, the old :Session: stays connected and nothing is posted; it is tried again after 10 minutes.
+  - Messages that wait while it is replaced go to the new :Session:, after its :SlackIntro:.
+
+  ***acceptance tests***
+  - `watchdog`'s tick claimed `sl-a1e619`, whose :Session: runs as `claude --model claude-sonnet-5-5` with no run tag. Once it is idle the bridge starts `watchdog` from its recipe, moves `sl-a1e619` to that :Session:, puts the old one to sleep, and the new one reads the history first.
 
 > spec: §slack.spawn-config
 - :Config: `slack.spawn` is `{ host, dir, model, harness, ghIdentity, minutes, mode, task, from }`, read by the Slack :Bridge:; `null` or `false` is off.
@@ -562,7 +579,7 @@ exported_concepts:
 
 > spec: §slack.resident
 - A resident bot's Slack side (bots module, §bots.resident) is a whole-channel :SlackConnection: with no end (`forever`) and `bot: <bot name>`, made as `fleet spawn --slack` does.
-  - The :SlackConnection: is the resident: the :Bridge: keeps a :Session: behind it (§slack.keep-forever, §slack.wake, §slack.takeover), the tick only that it exists.
+  - The :SlackConnection: is the resident: the :Bridge: keeps a :Session: of the bot's recipe behind it (§slack.keep-forever, §slack.wake, §slack.takeover, §slack.recipe), the tick only that it exists.
   - The tick reads the active links from `GET /api/slack`; claiming a :SlackConnection: from before `bot` posts `/api/slack/link` with its session id and `bot`, a renewal (§slack.renew).
   - Both the start and the claim send `keep: 0` (forever), so the :ConnectionKeep: never puts the resident's :Session: to sleep.
 

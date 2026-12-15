@@ -262,7 +262,7 @@ Every connection (Slack, GitHub, Productive, Veranda) puts its session to sleep 
 it has idled `--keep` long (default `connections.keep`, 60 min: `fleet config set connections.keep 30`;
 `0` or `forever` = never asleep; `never` is its older spelling), but only when nothing waits on it (`fleet sleep --if-idle`: background agents or shells, or a
 `CronCreate` / `ScheduleWakeup` of its own — a session that reports on a schedule stays awake, and is
-tried again after another `keep`); the next event on the connection wakes it. A Slack connection whose own `keep` is `forever` is woken as soon as its session is gone, not at the next message, and then told it was brought back (what it had scheduled ended with it). Close connected sessions freely — only
+tried again after another `keep`); the next event on the connection wakes it. A Slack connection whose own `keep` is `forever` is woken as soon as its session is gone, not at the next message. Every Slack session a restore brings back is told so (what it had scheduled ended with it), ahead of the messages that woke it. Close connected sessions freely — only
 `disconnect` ends a connection. The web UI's Connections screen (`#/connections`) shows and edits all of it.
 
 ### GitHub connections
@@ -1011,17 +1011,20 @@ Each tick (`fleet bots tick`, every minute) looks only at the channel's connecti
   (`linked <id>`, `linked <id>, asleep`, `linked <id>, waking`);
 - another session's → nothing; `fleet hosts` reports `channel held by <id>`, and a person decides.
 
-The bridge keeps the session: gone (a crash, a reboot), it is restored at once (`keep: forever`)
-and told so; when it cannot be restored, the bot itself starts again for that connection
-(`fleet bots run <bot> --takeover <link>`, `trigger: takeover`: its own launcher, dir, model and
-prompt), and the connection moves to it. Closed by its owner, the connection ends, and the next tick
-starts a new one. After a start the next one waits 5 minutes. No bridge to ask, or Slack off on
+The bridge keeps the session, always one the bot's recipe started: gone (a crash, a reboot, closed
+by its owner), it is never resumed with its old flags. The bot itself starts again for that
+connection at once (`fleet bots run <bot> --takeover <link>`, `trigger: takeover`: its own launcher,
+dir, model, settings and prompt), the connection moves to it, and the new session catches up from
+the connection's history. A live session the bot did not start (a claimed connection, a session
+restored by hand) is replaced the same way once it is idle, and then put to sleep. When the bot
+cannot start (paused, a failed start), a gone session's connection ends and the next tick starts a
+new one; a live one stays connected and is tried again after 10 minutes. After a start the next one waits 5 minutes. No bridge to ask, or Slack off on
 this machine's web server (`GET /api/slack` says `enabled: false`, as with `web.features.slack`
 false) → nothing is decided. `fleet bots run` starts it now when its channel has no connection, and
 refuses when it has. To stop it, pause the bot (`fleet bots disable`) and close its session.
 
 A connection made before connections named their bot is claimed by the next tick when its task is
-the bot's.
+the bot's; the bridge then replaces its session from the recipe, as above.
 
 
 ## Always-on bots

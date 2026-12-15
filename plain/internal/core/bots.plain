@@ -211,7 +211,7 @@ requires:
   - The channel has no active whole-channel connection: it starts a session (`trigger: resident`) with no first prompt, and connects it as `fleet spawn --slack` does, the prompt going in with the connection's intro.
   - The channel's connection is this :Bot:'s, its session live, asleep or waking: nothing.
   - Another session holds the channel (§slack.one-per-place): nothing; `fleet hosts` reports it, and a person decides.
-  - A connection with no `bot` (from before connections named their :Bot:) whose task is this :Bot:'s connection task is claimed: connected again with `bot` (§slack.renew), no run recorded. Another without `bot` is someone else's: nothing.
+  - A connection with no `bot` (from before connections named their :Bot:) whose task is this :Bot:'s connection task is claimed: connected again with `bot` (§slack.renew), no run recorded; the bridge then replaces its session from the recipe (§slack.recipe). Another without `bot` is someone else's: nothing.
   - No Slack bridge to ask (`GET /api/slack` failing or answering `enabled: false`, as with the `slack` feature switched off): nothing.
   - A session the :Bot:'s session spawned carries its :RunTag: too, but it is never the resident: it is neither counted, nor connected to the channel in its place.
   - After a start, the next one waits 5 minutes (a `takeover` run does not count).
@@ -219,11 +219,11 @@ requires:
   - The session name is `sessionName`, else the :Bot:'s name; the Slack side belongs to the slack-connections module.
 
   ***acceptance tests***
-  - Resident `desk` holds `#ai-desk` through `sl-4d21a0`; its session spawned `digest`, which follows a thread of the channel through `sl-7e03b9`. The session of `sl-4d21a0` is gone: the tick does nothing, `fleet bots` reads `linked sl-4d21a0, asleep`, and the bridge brings that session back; `digest` is never connected to the whole channel.
-  - The owner closes `desk`'s session: the bridge ends `sl-4d21a0` (`closed-by-owner`), and the next tick starts a new session, connected as the channel's one connection, while `digest` stays live in its thread.
+  - Resident `desk` holds `#ai-desk` through `sl-4d21a0`; its session spawned `digest`, which follows a thread of the channel through `sl-7e03b9`. The session of `sl-4d21a0` is gone: the tick does nothing, `fleet bots` reads `linked sl-4d21a0, waking`, and the bridge starts `desk` again from its recipe for `sl-4d21a0` (`trigger: takeover`); `digest` is never connected to the whole channel.
+  - The owner closes `desk`'s session: the bridge starts `desk` again from its recipe for `sl-4d21a0` the same way, while `digest` stays live in its thread. Paused, `desk` does not start: `sl-4d21a0` ends (`gone`).
 
 > spec: §bots.takeover
-- `fleet bots run <name> --takeover <link> [--json]` starts an `on.slack` :Resident: again for its Slack connection `<link>`, whose session is gone for good: what its Slack bridge asks for (§slack.takeover).
+- `fleet bots run <name> --takeover <link> [--json]` starts an `on.slack` :Resident: again for its Slack connection `<link>`, whose session is gone or did not run from the recipe: what its Slack bridge asks for (§slack.takeover, §slack.recipe).
   - It refuses a :Bot: without `on.slack` (`<bot>: --takeover is for a resident bot in Slack (on.slack)`), a paused one (`<bot>: paused — nothing started`), and a `<link>` that is not the :Bot:'s active connection to its channel when the bridge can be asked (`<bot>: <link> is not this bot's active connection to <channel> — nothing started`).
   - The run has `trigger: takeover`; the session starts from the recipe with no first prompt, and nothing is connected: the bridge moves `<link>` to it.
   - `--json` prints `{ name, run, tmuxSession, prompt }`, `prompt` the :Bot:'s prompt for the bridge's intro.

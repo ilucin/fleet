@@ -39,6 +39,12 @@
 // told once, the messages get ⏳ and wait, and the restore is tried again until the host recovers.
 // When it cannot be restored (WAKE_TRIES real failures), a new session takes the link over and
 // reads the conversation first. Never left pending for a session that will not come back.
+// A restored session is told once that what it had scheduled ended with it (`restoredNotice`).
+//
+// Residents (a link with `bot`): their session always runs from the bot's recipe. A gone one is
+// not restored with its old flags: the bot starts again from its recipe and takes the link over.
+// A live one the bot did not start (a link claimed from an older session, a session restored by
+// hand) is replaced the same way once it is idle, and then put to sleep.
 //
 // One place, one session: a thread, a channel or a DM has at most one active link on a bridge
 // (one Slack app); linking another session there is refused (409, HELD_MARK) until that link
@@ -116,6 +122,7 @@ const USER_RE = /^[UW][A-Z0-9]+$/;
 const MAX_STARTED = 200;
 const REST_MS = 60_000; // how often idle sessions are checked against their link's keep
 const WAKE_RETRY_MS = 60_000; // a restore is tried at most this often per link
+const RECIPE_RETRY_MS = 10 * 60_000; // a resident's session not from its recipe: replaced at most this often
 const WAKE_TRIES = 2; // real failures (not "under heavy load") before a new session takes over
 const SPAWN_WAIT_MS = 90_000; // a new session has this long to show its session id
 export const HELD_RETRY_MS = 30_000; // held mentions are tried again this often
@@ -344,8 +351,8 @@ export function linkPrompt(link, { history = [], names = {}, first = '', resumed
   return [...lines, ...tail].join('\n');
 }
 
-/** The prompt that delivers new messages (the newest that fit). */
-export function messagesPrompt(link, messages, { names = {} } = {}) {
+/** The prompt that delivers new messages (the newest that fit), after `lead` (a notice) when given. */
+export function messagesPrompt(link, messages, { names = {}, lead = null } = {}) {
   const addressed = messages.some((m) => (m.mention || m.direct) && !m.heldBy);
   const why = addressed
     ? 'something for you'
@@ -355,11 +362,12 @@ export function messagesPrompt(link, messages, { names = {} } = {}) {
         ? 'in a thread you posted in — answer only if it is for you'
         : 'context';
   const head = `[slack ${link.id}] New in ${link.threadTs ? 'the thread' : link.dm ? `the DM with ${sanitizeName(link.dm.name)}` : 'the conversation'} — ${why} (until ${ends(link)}; post with \`fleet slack reply ${link.id} "…"${link.threadTs || oneOnOne(link) ? '' : ' --thread <ts>'}\`${link.threadTs || oneOnOne(link) ? '' : " in the message's thread"}, react with \`fleet slack react ${link.id} <ts> <emoji>\`, or post nothing):`;
-  const { shown, left } = fitNewest(messages.map((m) => messageLine(m, link, names)), MAX_PROMPT - head.length - 60);
-  return [head, ...(left ? [`(${left} earlier messages left out)`] : []), ...shown].join('\n');
+  const pre = lead ? `${lead}\n\n` : '';
+  const { shown, left } = fitNewest(messages.map((m) => messageLine(m, link, names)), MAX_PROMPT - pre.length - head.length - 60);
+  return pre + [head, ...(left ? [`(${left} earlier messages left out)`] : []), ...shown].join('\n');
 }
 
-/** What a session kept awake for good (`keep: forever`) is told once it was brought back. */
+/** What a connected session is told once a restore brought it back (a wake, or `keep: forever`). */
 export function restoredNotice(link) {
   return `[slack ${link.id}] Your session stopped and was brought back (resumed); you are still connected. Whatever you had scheduled in it (CronCreate jobs, ScheduleWakeup, background agents or shells) ended with it: set up again what your instructions ask for. New Slack messages, if any, follow.`;
 }
@@ -1650,7 +1658,8 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       const s = findSession(sessions, l.session);
       if (s) {
         seenAlive(l, s);
-        await rest(l, s);
+        if (notFromRecipe(l, s)) await replaceWithRecipe(l, s);
+        else await rest(l, s);
         continue;
       }
       if (!l.asleep) {
@@ -1676,6 +1685,11 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       if (s) seenAlive(l, s);
       if (s && s.status !== 'idle') l.lastActive = now();
       if (s && s.status !== 'idle') continue;
+      // A resident's session not from its recipe: replaced first; what waits goes to the new one.
+      if (notFromRecipe(l, s)) {
+        await replaceWithRecipe(l, s);
+        if (l.session !== s.session_id) continue;
+      }
       // Ticks overlap (a scheduled one while this one waited on a host): what waits may be gone.
       if (busy.has(l.id) || !wakes(l)) continue;
       busy.add(l.id);
@@ -1756,7 +1770,10 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     const w = (l.wake = { since: now(), tries: 0, ...(l.wake ?? {}), at: now() });
     const host = l.host || self;
     let overloaded = null;
-    if (restore && w.tries < WAKE_TRIES) {
+    // A resident (`bot`) is never resumed with its old session's flags: its bot starts again from
+    // its recipe (takeOver → takeOverByBot).
+    const restores = restore && !(l.bot && runBot);
+    if (restores && w.tries < WAKE_TRIES) {
       for (const args of [[l.session], ['--closed', l.session]]) {
         try {
           const r = await restore(args, host);
@@ -1764,8 +1781,8 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
           const id = r.restored.flatMap((x) => x.launched ?? []).find((x) => x?.sessionId)?.sessionId;
           if (id && id !== l.session) l.session = id;
           w.restoredAt = now();
-          // A session kept awake for good is told it was brought back: what it scheduled ended with it.
-          if (l.keep === 0) l.notice = restoredNotice(l);
+          // Told it was brought back: what it scheduled (crons, wake-ups, background work) ended with it.
+          l.notice = restoredNotice(l);
           await save();
           log(`[slack] ${l.id}: woke ${l.sessionName ?? l.session} on ${host ?? 'this host'} (restored)`);
           return; // delivered once it is listed idle
@@ -1792,7 +1809,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       await heldNotice(l, overloaded.message);
       return;
     }
-    if (restore && w.tries < WAKE_TRIES) {
+    if (restores && w.tries < WAKE_TRIES) {
       await save();
       return;
     }
@@ -1885,25 +1902,37 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     }
   }
 
-  async function takeOverByBot(l) {
+  /**
+   * The link's resident bot started again on its host from its recipe (`runBot`), and the link moved
+   * to that session, its prompt going in with the intro. → the name of the session it moved from.
+   */
+  async function startBot(l) {
     const w = l.wake;
     const host = l.host || self;
+    if (!runBot) throw new Error('this bridge cannot start a bot');
+    const r = await runBot(host, l.bot, l.id);
+    const s = await registered(host, r?.tmuxSession, r?.name);
+    const from = l.sessionName ?? l.session;
+    l.session = s.session_id;
+    l.sessionName = sessionTitle(s) || r?.tmuxSession || null;
+    if (s.cwd) l.cwd = s.cwd;
+    // The session the bot's recipe started, even if a list ever showed it without its run tag.
+    l.recipeSession = s.session_id;
+    delete l.recipeTry;
+    delete l.wake;
+    delete l.blocked;
+    delete l.notice;
+    l.intro = linkPrompt(l, { names, resumed: true, first: typeof r?.prompt === 'string' ? r.prompt : '' });
+    if (w?.told) unheld(l);
+    await save();
+    schedule(0);
+    return from;
+  }
+
+  async function takeOverByBot(l) {
     try {
-      if (!runBot) throw new Error('this bridge cannot start a bot');
-      const r = await runBot(host, l.bot, l.id);
-      const s = await registered(host, r?.tmuxSession, r?.name);
-      const from = l.sessionName ?? l.session;
-      l.session = s.session_id;
-      l.sessionName = sessionTitle(s) || r?.tmuxSession || null;
-      if (s.cwd) l.cwd = s.cwd;
-      delete l.wake;
-      delete l.blocked;
-      delete l.notice;
-      l.intro = linkPrompt(l, { names, resumed: true, first: typeof r?.prompt === 'string' ? r.prompt : '' });
-      if (w.told) unheld(l);
-      await save();
-      log(`[slack] ${l.id}: ${from} could not be restored; bot ${l.bot} started again as ${l.sessionName ?? l.session}`);
-      schedule(0);
+      const from = await startBot(l);
+      log(`[slack] ${l.id}: ${from} is gone; bot ${l.bot} started again from its recipe as ${l.sessionName ?? l.session}`);
     } catch (err) {
       if (err?.overloaded) {
         if (l.pending.some((m) => forIt(l, m))) await heldNotice(l, err.message);
@@ -1911,6 +1940,43 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       }
       log(`[slack] ${l.id}: bot ${l.bot} could not take it over: ${err?.message ?? err} — the connection ends, the bot's tick starts it again`);
       await end(l, 'gone');
+    }
+  }
+
+  /** A resident's link (`bot`) whose live session its bot's recipe did not start (no run tag of that bot). */
+  function notFromRecipe(l, s) {
+    if (!l.bot || !runBot || !s) return false;
+    return s.origin?.job !== l.bot && s.session_id !== l.recipeSession;
+  }
+
+  /**
+   * A resident's live session that its bot's recipe did not start (a link claimed from an older
+   * session, a session restored with its old flags): once it is idle, the bot starts again from its
+   * recipe, the link moves to that session, and the old one is put to sleep. One that cannot start
+   * keeps the old session, tried again after RECIPE_RETRY_MS.
+   */
+  async function replaceWithRecipe(l, s) {
+    if (s.status !== 'idle' || busy.has(l.id)) return;
+    if (l.recipeTry && now() - l.recipeTry < RECIPE_RETRY_MS) return;
+    l.recipeTry = now();
+    busy.add(l.id);
+    const host = l.host || self;
+    const old = l.session;
+    try {
+      const from = await startBot(l);
+      log(`[slack] ${l.id}: ${from} did not run from bot ${l.bot}'s recipe; the bot started again as ${l.sessionName ?? l.session}`);
+      if (sleepSession) {
+        try {
+          await sleepSession(old, host, { reason: 'asleep', note: `Slack: bot ${l.bot} took over its connection` });
+        } catch (err) {
+          log(`[slack] ${l.id}: ${from} stays up, no longer connected: ${err?.held ?? err?.message ?? err}`);
+        }
+      }
+    } catch (err) {
+      await save();
+      log(`[slack] ${l.id}: bot ${l.bot} could not start from its recipe: ${err?.message ?? err} — ${l.sessionName ?? old} stays connected`);
+    } finally {
+      busy.delete(l.id);
     }
   }
 
@@ -1973,7 +2039,9 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     // `slack.owner(s)` as they are now (they change without a restart)
     l.owner = settings.owner ?? null;
     l.owners = ownerIds();
-    const text = l.intro ?? l.notice ?? messagesPrompt(l, msgs, { names });
+    // A notice goes in on its own, or ahead of the messages that woke the session, in one prompt.
+    const withNotice = !l.intro && l.notice && msgs.some((m) => forIt(l, m));
+    const text = l.intro ?? (withNotice ? messagesPrompt(l, msgs, { names, lead: l.notice }) : (l.notice ?? messagesPrompt(l, msgs, { names })));
     await send(s, text, l.host || self);
     lastDelivery.set(l.id, now());
     l.lastActive = now();
@@ -1981,9 +2049,10 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       l.intro = null;
       delete l.notice; // the intro says it all
       l.delivered = (l.delivered ?? 0) + 1;
-    } else if (l.notice) {
+    } else if (l.notice && !withNotice) {
       delete l.notice;
     } else {
+      delete l.notice;
       const sent = new Set(msgs.map((m) => m.ts));
       l.pending = l.pending.filter((m) => !sent.has(m.ts));
       l.delivered = (l.delivered ?? 0) + msgs.length;

@@ -1756,33 +1756,36 @@ test('§slack.keep-forever: a session kept awake for good is brought back as soo
   assert.equal(fx.sent.length, n, 'told once');
 });
 
-test('§slack.takeover: a resident bot\'s link that cannot be restored is taken over by that bot, started again from its recipe; when it cannot, the link ends', async (t) => {
+test('§slack.takeover: a resident bot\'s link whose session is gone is taken over by that bot from its recipe at once, never restored; when it cannot, the link ends', async (t) => {
   const runs = [];
+  const restores = [];
   let fail = null;
   let fx = null;
   fx = fixture(t, {
-    restore: async () => {
+    restore: async (args) => {
+      restores.push(args);
       throw notDormant();
     },
     spawn: async () => assert.fail('never the generic spawn for a bot\'s link'),
     runBot: async (host, name, link) => {
       runs.push({ host, name, link });
       if (fail) throw new Error(fail);
-      fx.sessions.push({ session_id: 'dddddddd-0000-0000-0000-000000000004', name: 'desk', tmux_session: 'desk', status: 'idle', handle: '%9', backend: 'tmux' });
+      fx.sessions.push({ session_id: 'dddddddd-0000-0000-0000-000000000004', name: 'desk', tmux_session: 'desk', status: 'idle', handle: '%9', backend: 'tmux', origin: { job: 'desk', run: 'r2' } });
       return { name, tmuxSession: 'desk', run: { id: 'r2' }, prompt: 'Run bots/desk/channel.md.' };
     },
   });
   fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  fx.sessions[0].origin = { job: 'desk', run: 'r1' }; // started by the bot's recipe
   const link = await fx.bridge.link({ session: SID, url: CHANNEL_URL, minutes: 'forever', keep: 'forever', bot: 'desk', host: 'h' });
   assert.equal(link.bot, 'desk');
   await fx.bridge.tick();
+  assert.equal(runs.length, 0, 'a session from its recipe is left alone');
   fx.sessions.shift();
-  for (let i = 0; i < 3; i++) {
-    fx.advance(61_000);
-    await fx.bridge.tick();
-  }
+  fx.advance(61_000);
+  await fx.bridge.tick();
   await settle();
-  assert.deepEqual(runs, [{ host: 'h', name: 'desk', link: link.id }]);
+  assert.deepEqual(runs, [{ host: 'h', name: 'desk', link: link.id }], 'at the first check, with no failed restores first');
+  assert.deepEqual(restores, [], 'never resumed with its old flags');
   const v = (await fx.bridge.list()).links[0];
   assert.equal(v.id, link.id);
   assert.equal(v.session, 'dddddddd-0000-0000-0000-000000000004');
@@ -1803,6 +1806,81 @@ test('§slack.takeover: a resident bot\'s link that cannot be restored is taken 
   assert.equal(after.links.length, 0);
   assert.equal(after.ended[0].endReason, 'gone');
   assert.equal(after.ended[0].bot, 'desk');
+});
+
+test('§slack.wake: a session woken by a message is told it was brought back, in the same prompt as the message, whatever its keep', async (t) => {
+  let fx = null;
+  fx = fixture(t, {
+    restore: async () => {
+      fx.sessions.unshift({ session_id: SID, name: 'artifacts-demo', status: 'idle', handle: '%5', backend: 'tmux' });
+      return { restored: [{ session: 'artifacts-demo', launched: [{ sessionId: SID }] }], failed: [] };
+    },
+  });
+  const link = await fx.bridge.link({ session: SID, url: URL_, minutes: '1d', host: 'h' });
+  assert.equal(link.keep, null, 'the default keep');
+  await fx.bridge.tick(); // the intro
+  fx.sessions.shift(); // put to sleep after its keep, or a reboot
+  fx.advance(10_000);
+  await fx.bridge.handleEvent(msg(1, '<@UBOT> still on it?'));
+  await settle();
+  for (let i = 0; i < 3; i++) {
+    fx.advance(10_000);
+    await fx.bridge.tick();
+  }
+  const after = fx.sent.slice(1).map((x) => x.text);
+  assert.equal(after.length, 1, 'one prompt');
+  assert.match(after[0], new RegExp(`^\\[slack ${link.id}\\] Your session stopped and was brought back[^]*CronCreate[^]*\\n\\n\\[slack ${link.id}\\] New in the thread[^]*still on it\\?`));
+});
+
+test('§slack.recipe: a resident\'s live session its bot did not start (a claimed link) is replaced from the recipe once idle, then put to sleep; one that cannot start keeps it', async (t) => {
+  const runs = [];
+  const slept = [];
+  let fail = 'desk: busy host';
+  let fx = null;
+  fx = fixture(t, {
+    status: 'busy',
+    restore: async () => assert.fail('a resident is never restored'),
+    sleepSession: async (id, host, opts) => void slept.push({ id, host, note: opts?.note }),
+    runBot: async (host, name, link) => {
+      runs.push({ host, name, link });
+      if (fail) throw new Error(fail);
+      fx.sessions.push({ session_id: 'dddddddd-0000-0000-0000-000000000004', name: 'desk', tmux_session: 'desk', status: 'idle', handle: '%9', backend: 'tmux', origin: { job: 'desk', run: 'r2' } });
+      return { name, tmuxSession: 'desk', run: { id: 'r2' }, prompt: 'Run bots/desk/channel.md.' };
+    },
+  });
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  // An older session (no run tag of the bot), claimed by the bot's tick.
+  const link = await fx.bridge.link({ session: SID, url: CHANNEL_URL, minutes: 'forever', keep: 'forever', bot: 'desk', host: 'h' });
+  await fx.bridge.tick();
+  assert.equal(runs.length, 0, 'not while it works');
+  fx.sessions[0].status = 'idle';
+  fx.advance(61_000);
+  await fx.bridge.tick();
+  assert.equal(runs.length, 1);
+  let v = (await fx.bridge.list()).links[0];
+  assert.equal(v.session, SID, 'a bot that cannot start leaves the old session connected');
+  assert.equal(slept.length, 0);
+  fx.advance(61_000);
+  await fx.bridge.tick();
+  assert.equal(runs.length, 1, 'tried again only after 10 minutes');
+  fail = null;
+  fx.advance(10 * 60_000);
+  await fx.bridge.tick();
+  await settle();
+  assert.deepEqual(runs.at(-1), { host: 'h', name: 'desk', link: link.id });
+  v = (await fx.bridge.list()).links[0];
+  assert.equal(v.id, link.id, 'the same link');
+  assert.equal(v.session, 'dddddddd-0000-0000-0000-000000000004');
+  assert.deepEqual(slept, [{ id: SID, host: 'h', note: 'Slack: bot desk took over its connection' }]);
+  fx.advance(10_000);
+  await fx.bridge.tick();
+  const intro = fx.sent.at(-1);
+  assert.equal(intro.id, 'dddddddd-0000-0000-0000-000000000004');
+  assert.match(intro.text, /new session taking over the connection[^]*Your standing instructions for this connection[^]*\nRun bots\/desk\/channel\.md\.$/);
+  // The recipe's session is left alone from then on.
+  fx.advance(20 * 60_000);
+  await fx.bridge.tick();
+  assert.equal(runs.length, 2);
 });
 
 test('link: bot must be a bot name', async (t) => {
