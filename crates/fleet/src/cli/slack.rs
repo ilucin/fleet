@@ -310,6 +310,31 @@ pub fn reply(id: &str, text: &str, thread: Option<&str>, json: bool) -> Result<(
     Ok(())
 }
 
+/// `fleet slack invite <link> <person>...`: add people to the connected conversation's channel.
+pub fn invite(id: &str, people: &[String], json: bool) -> Result<()> {
+    let mut body = json!({ "link": id, "people": people });
+    if let Some(pane) = crate::core::done::own_pane_from_env(None) {
+        body["pane"] = json!(pane);
+    }
+    let (status, v) = request("POST", "/api/slack/invite", Some(&body))?;
+    ok_or_err(&status, &v)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&v)?);
+    } else {
+        for p in v["people"].as_array().into_iter().flatten() {
+            let name = p["name"].as_str().unwrap_or("?");
+            let user = p["user"].as_str().unwrap_or("?");
+            let what = if p["invited"].as_bool() == Some(true) {
+                "invited"
+            } else {
+                "already in the channel"
+            };
+            println!("{what}: {name} ({user}) ({id})");
+        }
+    }
+    Ok(())
+}
+
 /// `fleet slack react <link> <ts> <emoji> [--remove]`: an emoji reaction on a message there.
 pub fn react(id: &str, ts: &str, emoji: &str, remove: bool, json: bool) -> Result<()> {
     let mut body = json!({ "link": id, "ts": ts, "emoji": emoji, "remove": remove });

@@ -470,6 +470,58 @@ test('react: an emoji on a message of the conversation, only for the linked sess
   await assert.rejects(fx.bridge.react({ link: link.id, ts: '1792778000.000004', emoji: 'ok' }), { status: 410 });
 });
 
+test('invite: people into the channel of the conversation, only for the linked session', async (t) => {
+  const fx = fixture(t);
+  const link = await fx.bridge.link({ session: SID, url: URL_, minutes: 5, host: 'h' });
+  fx.slack.handlers['users.list'] = () => ({ members: MEMBERS });
+  fx.slack.handlers['users.info'] = ({ user }) => ({ user: [...MEMBERS, { id: 'UBOT0001', name: 'abot', is_bot: true, profile: {} }].find((m) => m.id === user) });
+  fx.slack.handlers['conversations.invite'] = ({ users }) => {
+    if (users === 'U1') throw Object.assign(new SlackError('Slack conversations.invite: already_in_channel', 502), { slack: 'already_in_channel' });
+    return { channel: { id: 'C0123ABCDEF' } };
+  };
+  const r = await fx.bridge.invite({ link: link.id, people: ['<@U0SAM0001>', '@alex', 'Sam Lee'], pane: '%5' });
+  assert.deepEqual(r, {
+    ok: true,
+    link: link.id,
+    channel: 'C0123ABCDEF',
+    people: [
+      { user: 'U0SAM0001', name: 'Sam', invited: true },
+      { user: 'U1', name: 'Alex', invited: false },
+    ],
+  });
+  // One call per person (one already there fails no one else), the same person once; nothing posted.
+  assert.deepEqual(fx.slack.calls.filter((c) => c.method === 'conversations.invite').map((c) => c.params), [
+    { channel: 'C0123ABCDEF', users: 'U0SAM0001' },
+    { channel: 'C0123ABCDEF', users: 'U1' },
+  ]);
+  assert.equal(fx.slack.calls.filter((c) => c.method === 'chat.postMessage').length, 0);
+
+  // Never a guess, never a bot: nothing is invited when one name is unclear.
+  const before = fx.slack.calls.length;
+  await assert.rejects(fx.bridge.invite({ link: link.id, people: ['Sam', '@al'] }), /matches 2 people/);
+  await assert.rejects(fx.bridge.invite({ link: link.id, people: ['UBOT0001'] }), /not a person the app can invite/);
+  assert.equal(fx.slack.calls.slice(before).filter((c) => c.method === 'conversations.invite').length, 0);
+  await assert.rejects(fx.bridge.invite({ link: link.id, people: ['U0SAM0001'], pane: '%6' }), { status: 403 });
+  await assert.rejects(fx.bridge.invite({ link: link.id, people: [] }), /name who to invite/);
+  fx.slack.handlers['conversations.invite'] = () => {
+    throw Object.assign(new SlackError('Slack conversations.invite: missing_scope', 502), { slack: 'missing_scope' });
+  };
+  await assert.rejects(fx.bridge.invite({ link: link.id, people: ['U0SAM0001'] }), /channels:write\.invites/);
+  fx.advance(6 * 60 * 1000);
+  await assert.rejects(fx.bridge.invite({ link: link.id, people: ['U0SAM0001'] }), { status: 410, message: /no one invited/ });
+});
+
+test('invite: a DM connection has no one to invite', async (t) => {
+  const fx = fixture(t);
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  const link = await fx.bridge.link({ session: SID, url: 'https://team.slack.com/archives/D0123ABCDEF', minutes: 5, host: 'h' });
+  await assert.rejects(fx.bridge.invite({ link: link.id, people: ['UOWNER'], pane: '%5' }), /a DM has no one to invite/);
+  assert.equal(fx.slack.calls.filter((c) => c.method === 'conversations.invite').length, 0);
+  // Its intro has no invite rule; a channel's has.
+  assert.doesNotMatch(linkPrompt(link), /fleet slack invite/);
+  assert.match(linkPrompt({ ...link, channel: 'C0123ABCDEF' }), new RegExp(`fleet slack invite ${link.id} <@name \\| user id>…`));
+});
+
 test('blockedWhat: a short label without Slack markup', () => {
   assert.equal(blockedWhat(null), 'input needed');
   assert.equal(blockedWhat('exec `approval`  <now>'), 'exec approval now');

@@ -89,6 +89,7 @@ export function oneOnOne(link) {
 }
 const MAX_MESSAGE = 3000; // one Slack message as typed into the session
 const MAX_PROMPT = 7500; // the send cap is 8000
+const MAX_INVITES = 10; // people in one `fleet slack invite`
 const HISTORY_LIMIT = 30; // thread messages shown to the session when it is linked
 const MAX_ENDED = 20;
 const MAX_SEEN = 300;
@@ -308,6 +309,7 @@ export function linkPrompt(link, { history = [], names = {}, first = '', resumed
     `- Say as little as you can: people are overwhelmed by how much there is to read in Slack. When a reaction is enough, react instead of posting: \`${react}\` (e.g. white_check_mark: done, thumbsup: ok / agreed, the message's ts from its line). Posts are short by default — a sentence or a few lines, the answer first; details only when someone asks for them. No filler: no hello or intro when you connect, no "on it" / "let me check", no thanks-only or agree-only posts, no recap of what was said.`,
     `- To catch up on or look something up in ${link.threadTs ? 'the thread' : 'the conversation'} (read-only): \`fleet slack history ${link.id}\` (a page at a time, \`--cursor\` for the next)${link.threadTs ? '' : `, \`fleet slack thread ${link.id} <ts>\` for a thread`}, \`fleet slack file ${link.id} <file-id>\` for a file it lists. Read only when it helps you answer, not every message.`,
     `- Another conversation the app is in, when someone points you to it: \`fleet slack read ${link.id} <slack link | #channel | channel id>\`. A private channel's messages are for its members: the read says who they are and who here is not one, and what it holds goes here only when everyone here may see it — otherwise say only that it exists and where, or ask the person who asked.`,
+    ...(oneOnOne(link) ? [] : [`- When someone here asks you to add a person to this channel, or names one who should be in it, invite them: \`fleet slack invite ${link.id} <@name | user id>…\` (only this channel). Anyone else you think should join: ask the owner here first.`]),
     '- When nothing calls for a post, post nothing: end your turn here with one short line (e.g. "observed — nothing for me"), no summary of the conversation.',
     '- Help only within the instructions above: questions, investigating, debugging, small changes within them. Decline anything else in the thread, and say here what was asked.',
     '- Stay free to talk: messages reach you only while your main thread is free. Anything that takes more than a couple of minutes (an investigation, test runs, a deploy, an analysis) goes to a background subagent or a background shell — mark it under way with a reaction (only a short post when it will take long), and post the result when it lands.',
@@ -1282,6 +1284,52 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     return { ok: true, link: id, channel: l.channel, ts: String(ts), emoji: name, removed: Boolean(remove) };
   }
 
+  /**
+   * POST invite: the linked session adds people to the channel of its conversation
+   * (`conversations.invite`) — only that channel, never a DM or group DM. Each person is resolved
+   * like a DM's (by id or by an unambiguous name) and invited on their own, so one already there
+   * does not fail the others.
+   */
+  async function invite({ link: id, people, pane, session: sessionId, host }) {
+    const l = await ownLink({ link: id, pane, session: sessionId, host }, 'no one invited');
+    const asked = (Array.isArray(people) ? people : [people]).map((p) => String(p ?? '').trim()).filter(Boolean);
+    if (!asked.length) throw new SlackError('name who to invite: @name, a name or their Slack user id');
+    if (asked.length > MAX_INVITES) throw new SlackError(`invite at most ${MAX_INVITES} people at a time`);
+    if (oneOnOne(l)) throw new SlackError('a DM has no one to invite — invites are for a channel connection', 400);
+    const found = [];
+    for (const p of asked) {
+      try {
+        found.push(await findPerson(p));
+      } catch (err) {
+        if (err instanceof SlackError && /not a person the app can DM/.test(err.message)) throw new SlackError(`${p} is not a person the app can invite`, 400);
+        throw err;
+      }
+    }
+    const result = [];
+    for (const p of [...new Map(found.map((x) => [x.user, x])).values()]) {
+      try {
+        await call('conversations.invite', { channel: l.channel, users: p.user });
+        result.push({ ...p, invited: true });
+      } catch (err) {
+        if (err?.slack === 'already_in_channel') {
+          result.push({ ...p, invited: false });
+          continue;
+        }
+        if (err?.slack === 'missing_scope') throw new SlackError('the Slack app needs the channels:write.invites scope (groups:write.invites for a private channel) — add it and reinstall the app', 400);
+        if (err?.slack === 'method_not_supported_for_channel_type') throw new SlackError('Slack does not take invites to this conversation (a group DM?) — only a channel', 400);
+        if (err?.slack === 'is_archived') throw new SlackError('the channel is archived — no one invited', 400);
+        if (err?.slack === 'not_in_channel' || err?.slack === 'channel_not_found') throw new SlackError('the Slack app cannot see this conversation any more — invite it back', 400);
+        if (['user_is_restricted', 'user_is_ultra_restricted', 'ura_max_channels', 'cant_invite', 'user_not_found'].includes(err?.slack)) {
+          throw new SlackError(`Slack refused to invite ${sanitizeName(p.name)} (${err.slack})${result.length ? ` — already invited: ${result.map((x) => sanitizeName(x.name)).join(', ')}` : ''}`, 400);
+        }
+        throw err;
+      }
+    }
+    l.lastActive = now();
+    await save();
+    return { ok: true, link: id, channel: l.channel, people: result };
+  }
+
   /** App messages that came before their post returned: those now matched to a session go in. */
   async function rematch() {
     unmatched = unmatched.filter((u) => now() - u.at < UNMATCHED_MS);
@@ -2015,6 +2063,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     setKeep,
     reply,
     react,
+    invite,
     history,
     thread,
     read,

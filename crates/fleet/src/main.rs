@@ -975,6 +975,17 @@ enum SlackCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Invite people to the connected conversation's channel — only that channel, never a DM
+    Invite {
+        /// The connection id (sl-xxxxxx)
+        #[arg(value_name = "CONNECTION")]
+        link: String,
+        /// Who: @name, a name or their Slack user id (U…); several at once
+        #[arg(value_name = "PERSON", required = true, num_args = 1..)]
+        people: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Read the connected conversation, a page at a time (a thread connection: its thread) — what a
     /// connected session runs to catch up; lists each message's ts, replies and files
     History {
@@ -2081,6 +2092,7 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 remove,
                 json,
             } => slack_cmd::react(&link, &ts, &emoji, remove, json)?,
+            SlackCmd::Invite { link, people, json } => slack_cmd::invite(&link, &people, json)?,
             SlackCmd::History {
                 link,
                 limit,

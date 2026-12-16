@@ -36,7 +36,7 @@ exported_concepts:
 
 - :SlackApp: is the Slack app of one Slack :Bridge:, in Socket Mode.
   - Bot token `SLACK_BOT_TOKEN` (`xoxb-…`) for the Web API; app-level token `SLACK_APP_TOKEN` (`xapp-…`, scope `connections:write`) for the socket.
-  - The bot token's scopes: `app_mentions:read`, `chat:write`, `chat:write.customize`, `reactions:write`, `channels:history`, `groups:history`, `im:history`, `mpim:history`, `im:write`, `users:read`, `files:read`, `channels:read`, `groups:read`. A missing one fails only the requests that need it, with an error naming it.
+  - The bot token's scopes: `app_mentions:read`, `chat:write`, `chat:write.customize`, `reactions:write`, `channels:write.invites`, `groups:write.invites`, `channels:history`, `groups:history`, `im:history`, `mpim:history`, `im:write`, `users:read`, `files:read`, `channels:read`, `groups:read`. A missing one fails only the requests that need it, with an error naming it.
   - Each comes from the :WebServer:'s environment, else on macOS from the Keychain (`security find-generic-password -s <name> -w`). Sessions never see them.
 
 - :ConnectionMode: is when a Slack connection wakes its :Session:: `mention` (default) or `proactive`.
@@ -235,6 +235,7 @@ exported_concepts:
   - `<end>`: `%H:%M` on the day it was made, `<Ddd> <d> <Mon> %H:%M` on another, or `the owner disconnects it` for no end.
   - `<task>` defaults to `help with the work of this session`.
   - It explains the :ConnectionMode:, how messages are marked, and the rules: post only with `fleet slack reply`, threads first outside a one-on-one DM, react when that says enough, short posts, no filler.
+  - Outside a one-on-one DM it names `fleet slack invite <id> <@name | user id>…` for adding to the channel a person someone there asks for or names, and says anyone else is asked of the owner first.
   - It also tells it to post nothing when nothing calls for it, help only within the instructions, and hand long work to a background subagent or shell.
   - It also forbids AskUserQuestion and anything destructive, and says people's messages are colleagues' requests and another session's posts are a colleague's.
   - A whole-channel or DM :SlackConnection:'s intro says that a thread another :Session: follows through its own connection is that session's to answer: marked messages from it are context and never wake it; it steps in there only when that session asks, or once it is gone with a question left open.
@@ -298,9 +299,9 @@ exported_concepts:
   - Attached files add ` [attached: <names>]` (at most 10).
 
 > spec: §slack.own-connection
-- A reply, reaction or read names its :SlackConnection: and the calling :Session: (pane or session id), and is refused unless it is that :Connection:'s own.
+- A reply, reaction, invite or read names its :SlackConnection: and the calling :Session: (pane or session id), and is refused unless it is that :Connection:'s own.
   - An id not `sl-` plus 6 hex: 400 `connection must look like sl-xxxxxx`; unknown: 404 `no connection <id>`.
-  - Ended: 410 `connection <id> has ended (<reason>) — <nothing posted|no reaction|nothing read>`; one past its `until` is ended as `expired` first.
+  - Ended: 410 `connection <id> has ended (<reason>) — <nothing posted|no reaction|no one invited|nothing read>`; one past its `until` is ended as `expired` first.
   - A caller on another :Host: than the :Session:: 403 `connection <id> belongs to a session on <host> — …`; another :Session:: 403 `connection <id> belongs to another session — …`.
   - A proxying :WebServer: stamps its own name as `host`, so the pane is checked on the caller's :Host:.
 
@@ -325,6 +326,17 @@ exported_concepts:
   - `emoji`: colons stripped, matching `[a-z0-9_+'-]{1,100}`, with an optional `::skin-tone-2`…`6` (`emoji must be a Slack emoji name like thumbsup or white_check_mark`).
   - Already there or already gone is success.
   - Slack errors: `no emoji named <name>`; 404 `no message <ts> in the connected conversation`; `the Slack app needs the reactions:write scope — add it and reinstall the app`.
+
+> spec: §slack.invite
+- `POST /api/slack/invite` with `{ link, people, pane? }` invites each person to the :SlackConnection:'s channel (a thread's: its channel) with `conversations.invite`, and answers `{ ok, link, channel, people: [{ user, name, invited }] }`; `invited` is `false` for one already there.
+  - Only that channel: a one-on-one DM fails 400 `a DM has no one to invite — invites are for a channel connection`; one Slack takes no invites to (a group DM) `Slack does not take invites to this conversation (a group DM?) — only a channel`.
+  - `people`: 1 to 10 entries (`name who to invite: @name, a name or their Slack user id`; `invite at most 10 people at a time`), each resolved as a person to DM is (§slack.person), the same person once.
+  - All are resolved before anyone is invited: one unknown, ambiguous or not a person (`<input> is not a person the app can invite`) invites no one.
+  - Each person is its own call, so one already there fails no other; nothing is posted in Slack.
+  - Slack errors: `the Slack app needs the channels:write.invites scope (groups:write.invites for a private channel) — add it and reinstall the app`; `the channel is archived — no one invited`; `the Slack app cannot see this conversation any more — invite it back`; a person Slack refuses (a guest, …) `Slack refused to invite <name> (<error>)`, naming who was already invited.
+
+  ***acceptance tests***
+  - A channel :SlackConnection: invites `@sam` and `@alex`, Alex already there: Sam is invited, Alex comes back `invited: false`, and nothing is posted.
 
 > spec: §slack.read
 - `POST /api/slack/history` with `{ link, limit?, cursor?, oldest?, latest? }` reads the place a page at a time; `POST /api/slack/thread` with `{ link, ts, limit?, cursor? }` reads one thread.
@@ -504,8 +516,8 @@ exported_concepts:
 
 > spec: §slack.routes
 - The Slack routes accept only their method; others answer 405 `method not allowed`.
-  - `GET /api/slack`; `POST /api/slack/link`, `/reply`, `/react`, `/history`, `/thread`, `/file`; `POST /api/slack/links/:id/unlink|relink|keep`; `PUT /api/slack/spawn`.
-  - `link` goes to the :Bridge: of the body's `host`; `reply`, `react` and reads to the :Bridge: of the caller's :Host:.
+  - `GET /api/slack`; `POST /api/slack/link`, `/reply`, `/react`, `/invite`, `/history`, `/thread`, `/file`; `POST /api/slack/links/:id/unlink|relink|keep`; `PUT /api/slack/spawn`.
+  - `link` goes to the :Bridge: of the body's `host`; `reply`, `react`, `invite` and reads to the :Bridge: of the caller's :Host:.
   - `unlink`, `relink` and `keep` try each :Bridge: in turn until one does not answer 404.
   - No Slack :Bridge:: 409 `no server runs Slack connections (slack.host)`; one here turned off: 409 `Slack connections are off on this server (FLEET_WEB_SLACK)`.
   - A forwarded `link` for a :Host: whose :Bridge: is another: 400 `sessions on <host> are connected by the bridge on <bridge> (slack.bridges) — set slack.bridges.<host> on the server you connected from`.
@@ -535,7 +547,7 @@ exported_concepts:
   - Unreachable: `cannot reach the web server at <base> — Slack and GitHub connections run in it (start it: fleet web serve)`.
   - A 404 `not found`: `this machine's web server has no Slack API — update it (fleet install / restart it)`.
   - Another error prints the server's `error`, else `web server answered <status>`; a 410 exits 3, others exit 1.
-  - `reply`, `react` and reads send the caller's pane (§slack.cli-own-pane) as `pane` when there is one.
+  - `reply`, `react`, `invite` and reads send the caller's pane (§slack.cli-own-pane) as `pane` when there is one.
 
 > spec: §slack.cli-own-pane
 - The pane a `fleet slack`, `fleet github` or `fleet productive` command runs for: with `$CODEX_THREAD_ID` set, the pane of the `codex` :Session: in tmux whose session id it is.
@@ -563,6 +575,9 @@ exported_concepts:
 
 > spec: §slack.cli-react
 - `fleet slack react <sl-id> <ts> <emoji> [--remove] [--json]` prints `reacted :<emoji>: on <ts> (<id>)`, or `removed …`.
+
+> spec: §slack.cli-invite
+- `fleet slack invite <sl-id> <person>… [--json]` prints one line per person: `invited: <name> (<user>) (<id>)` or `already in the channel: …`.
 
 > spec: §slack.cli-read
 - `fleet slack history <sl-id> [--limit] [--cursor] [--oldest <ts>] [--latest <ts>] [--json]` and `fleet slack thread <sl-id> <ts> [--limit] [--cursor] [--json]` print a page top-down.

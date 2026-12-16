@@ -87,7 +87,7 @@ with `fleet send`; such a message is the report of the session this one dispatch
   outlives the session (it sleeps and wakes it), so closing a connected session is safe. A
   connected session reads another conversation the app is in with `fleet slack read` (a link or a channel); a private
   channel's content is for its members, so it goes only where everyone reading is one (the read
-  lists them). `fleet github connect <pr-url>` and `fleet productive connect <task-url>` make a PR's or a
+  lists them), and adds people to its channel with `fleet slack invite` when someone there asks for them. `fleet github connect <pr-url>` and `fleet productive connect <task-url>` make a PR's or a
   task's follow-ups reach this session.
 - `fleet veranda connect` prints the room's passphrase once: it is for the user and is never
   posted anywhere.
