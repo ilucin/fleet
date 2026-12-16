@@ -309,7 +309,7 @@ export function linkPrompt(link, { history = [], names = {}, first = '', resumed
     `- Say as little as you can: people are overwhelmed by how much there is to read in Slack. When a reaction is enough, react instead of posting: \`${react}\` (e.g. white_check_mark: done, thumbsup: ok / agreed, the message's ts from its line). Posts are short by default — a sentence or a few lines, the answer first; details only when someone asks for them. No filler: no hello or intro when you connect, no "on it" / "let me check", no thanks-only or agree-only posts, no recap of what was said.`,
     `- To catch up on or look something up in ${link.threadTs ? 'the thread' : 'the conversation'} (read-only): \`fleet slack history ${link.id}\` (a page at a time, \`--cursor\` for the next)${link.threadTs ? '' : `, \`fleet slack thread ${link.id} <ts>\` for a thread`}, \`fleet slack file ${link.id} <file-id>\` for a file it lists. Read only when it helps you answer, not every message.`,
     `- Another conversation the app is in, when someone points you to it: \`fleet slack read ${link.id} <slack link | #channel | channel id>\`. A private channel's messages are for its members: the read says who they are and who here is not one, and what it holds goes here only when everyone here may see it — otherwise say only that it exists and where, or ask the person who asked.`,
-    ...(oneOnOne(link) ? [] : [`- When someone here asks you to add a person to this channel, or names one who should be in it, invite them: \`fleet slack invite ${link.id} <@name | user id>…\` (only this channel). Anyone else you think should join: ask the owner here first.`]),
+    ...(oneOnOne(link) ? [] : [`- When someone here asks you to add a person to this channel, or names one who should be in it, invite them: \`fleet slack invite ${link.id} <@name | user id>…\` (only this channel). Anyone else you think should join: ask the owner here first. A post that mentions someone not in the channel is held back and says so: invite them if that fits the rule above, else post with \`--anyway\`.`]),
     '- When nothing calls for a post, post nothing: end your turn here with one short line (e.g. "observed — nothing for me"), no summary of the conversation.',
     '- Help only within the instructions above: questions, investigating, debugging, small changes within them. Decline anything else in the thread, and say here what was asked.',
     '- Stay free to talk: messages reach you only while your main thread is free. Anything that takes more than a couple of minutes (an investigation, test runs, a deploy, an analysis) goes to a background subagent or a background shell — mark it under way with a reaction (only a short post when it will take long), and post the result when it lands.',
@@ -1225,7 +1225,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     return { link: l.id, id: f.id, name: f.name ?? f.title ?? f.id, mimetype: f.mimetype ?? null, size: bytes.length, data: bytes.toString('base64') };
   }
 
-  async function reply({ link: id, text, thread, pane, session: sessionId, host }) {
+  async function reply({ link: id, text, thread, anyway = false, pane, session: sessionId, host }) {
     const l = await ownLink({ link: id, pane, session: sessionId, host }, 'nothing posted');
     const body = typeof text === 'string' ? text.trim() : '';
     if (!body) throw new SlackError('text is required');
@@ -1239,6 +1239,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       throw new SlackError(`outside a thread, post only a one-line headline (max ${MAX_HEADLINE} chars), then the details in its thread with --thread <its ts>; to answer a message, use --thread <its ts>`);
     }
     if (!bot) await whoami().catch(() => {});
+    if (!anyway) await mentionsOutside(l, body);
     const r = await call('chat.postMessage', {
       channel: l.channel,
       text: body,
@@ -1262,6 +1263,35 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       // Posted all the same: the link is a convenience.
     }
     return { ok: true, link: id, channel: l.channel, ts: r.ts, threadTs: threadTs ?? null, permalink };
+  }
+
+  /**
+   * A post that mentions people who are not in the channel is held back (409), like Slack's own
+   * "not in this channel" prompt: the session invites them (`fleet slack invite`) and posts again,
+   * or posts with `anyway`. A one-on-one DM is not checked; when the members cannot be listed (or a
+   * channel has more than READ_MEMBERS_MAX), the post goes.
+   */
+  async function mentionsOutside(l, body) {
+    if (oneOnOne(l)) return;
+    const mentioned = [...new Set([...body.matchAll(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g)].map((m) => m[1]))].filter((u) => u !== bot?.userId);
+    if (!mentioned.length) return;
+    let members;
+    try {
+      members = await memberIds(l.channel);
+    } catch (err) {
+      log(`[slack] ${l.id}: members not checked before a post: ${err?.message ?? err}`);
+      return;
+    }
+    if (members.length >= READ_MEMBERS_MAX) return;
+    const inside = new Set(members);
+    const outside = mentioned.filter((u) => !inside.has(u));
+    if (!outside.length) return;
+    await Promise.all(outside.map(nameOf));
+    const who = outside.map((u) => `${sanitizeName(names[u] ?? u)} (${u})`).join(', ');
+    throw new SlackError(
+      `not posted: ${who} ${outside.length > 1 ? 'are' : 'is'} not in this channel, so the mention reaches no one. Add them: \`fleet slack invite ${l.id} ${outside.join(' ')}\`, then post again — or post without them: the same reply with --anyway`,
+      409,
+    );
   }
 
   /** POST react: the linked session adds (or `remove`s) an emoji reaction on a message of its conversation. */

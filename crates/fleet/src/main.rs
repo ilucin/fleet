@@ -957,6 +957,9 @@ enum SlackCmd {
         /// For a channel connection: the thread to answer in (a message ts)
         #[arg(long, value_name = "TS")]
         thread: Option<String>,
+        /// Post even when it mentions people who are not in the channel
+        #[arg(long)]
+        anyway: bool,
         #[arg(long)]
         json: bool,
     },
@@ -2083,8 +2086,9 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 link,
                 text,
                 thread,
+                anyway,
                 json,
-            } => slack_cmd::reply(&link, &text, thread.as_deref(), json)?,
+            } => slack_cmd::reply(&link, &text, thread.as_deref(), anyway, json)?,
             SlackCmd::React {
                 link,
                 ts,

@@ -235,7 +235,7 @@ exported_concepts:
   - `<end>`: `%H:%M` on the day it was made, `<Ddd> <d> <Mon> %H:%M` on another, or `the owner disconnects it` for no end.
   - `<task>` defaults to `help with the work of this session`.
   - It explains the :ConnectionMode:, how messages are marked, and the rules: post only with `fleet slack reply`, threads first outside a one-on-one DM, react when that says enough, short posts, no filler.
-  - Outside a one-on-one DM it names `fleet slack invite <id> <@name | user id>…` for adding to the channel a person someone there asks for or names, and says anyone else is asked of the owner first.
+  - Outside a one-on-one DM it names `fleet slack invite <id> <@name | user id>…` for adding to the channel a person someone there asks for or names, and says anyone else is asked of the owner first, and that a reply held back for a mention outside the channel is answered with an invite under that rule, else with `--anyway`.
   - It also tells it to post nothing when nothing calls for it, help only within the instructions, and hand long work to a background subagent or shell.
   - It also forbids AskUserQuestion and anything destructive, and says people's messages are colleagues' requests and another session's posts are a colleague's.
   - A whole-channel or DM :SlackConnection:'s intro says that a thread another :Session: follows through its own connection is that session's to answer: marked messages from it are context and never wake it; it steps in there only when that session asks, or once it is gone with a question left open.
@@ -306,11 +306,20 @@ exported_concepts:
   - A proxying :WebServer: stamps its own name as `host`, so the pane is checked on the caller's :Host:.
 
 > spec: §slack.reply
-- `POST /api/slack/reply` with `{ link, text, thread?, pane? }` posts `text` in the :SlackConnection:'s place and answers `{ ok, link, channel, ts, threadTs, permalink }`.
+- `POST /api/slack/reply` with `{ link, text, thread?, anyway?, pane? }` posts `text` in the :SlackConnection:'s place and answers `{ ok, link, channel, ts, threadTs, permalink }`.
   - A thread :SlackConnection: always posts in its thread; another posts in `thread` when given (`thread must be a Slack timestamp like 1792777175.569809`).
   - Empty: `text is required`; over 3900 characters: `text is too long (max 3900 chars) — say less, or link to a file`.
   - Links and media are not unfurled.
   - The post's thread (or its own `ts` for a top-level post) joins `postedIn`, so later messages there wake the :Session: in mention mode.
+
+> spec: §slack.reply-mentions
+- A reply that mentions people (`<@U…>`, not the app) who are not members of the place's channel is not posted: 409 `not posted: <name> (<user>)[, …] is|are not in this channel, so the mention reaches no one. Add them: `fleet slack invite <id> <user>…`, then post again — or post without them: the same reply with --anyway`.
+  - With `anyway` the reply is posted without the check.
+  - A one-on-one DM is not checked.
+  - Fail open: when the members cannot be listed (`conversations.members`), or the channel has 5000 or more, the reply is posted.
+
+  ***acceptance tests***
+  - A channel :SlackConnection: replies `<@U1> have a look` while U1 is not in the channel: nothing is posted and the 409 names U1 and the invite command; the same reply with `anyway` is posted.
 
 > spec: §slack.threads-first
 - Outside a thread, in a channel or group DM :SlackConnection:, only a one-line post of at most 300 characters is accepted.
@@ -571,7 +580,7 @@ exported_concepts:
 - `fleet slack disconnect <sl-id> [--json]` (alias `unlink`) prints `disconnected <id>`; run inside a :Session:, it sends that :Session:'s pane and :Host: as `fromPane` and `host` (§slack.self-disconnect).
 
 > spec: §slack.cli-reply
-- `fleet slack reply <sl-id> <text> [--thread <ts>] [--json]` prints `posted in Slack (<id>), ts <ts>` and the permalink below.
+- `fleet slack reply <sl-id> <text> [--thread <ts>] [--anyway] [--json]` prints `posted in Slack (<id>), ts <ts>` and the permalink below.
 
 > spec: §slack.cli-react
 - `fleet slack react <sl-id> <ts> <emoji> [--remove] [--json]` prints `reacted :<emoji>: on <ts> (<id>)`, or `removed …`.

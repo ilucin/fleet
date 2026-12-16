@@ -511,6 +511,40 @@ test('invite: people into the channel of the conversation, only for the linked s
   await assert.rejects(fx.bridge.invite({ link: link.id, people: ['U0SAM0001'] }), { status: 410, message: /no one invited/ });
 });
 
+test('reply: a mention of someone not in the channel is held back, unless --anyway', async (t) => {
+  const fx = fixture(t);
+  const link = await fx.bridge.link({ session: SID, url: URL_, minutes: 5, host: 'h' });
+  fx.slack.handlers['conversations.members'] = () => ({ members: ['UOWNER', 'UBOT'] });
+  const posts = () => fx.slack.calls.filter((c) => c.method === 'chat.postMessage').length;
+  const before = posts();
+  await assert.rejects(fx.bridge.reply({ link: link.id, text: '<@U1> and <@UOWNER>, have a look', pane: '%5' }), (e) => {
+    assert.equal(e.status, 409);
+    assert.match(e.message, /Alex \(U1\) is not in this channel/);
+    assert.ok(e.message.includes(`fleet slack invite ${link.id} U1`));
+    assert.match(e.message, /--anyway/);
+    return true;
+  });
+  assert.equal(posts(), before);
+  // In the channel (or the app itself), or posted anyway: it goes.
+  assert.equal((await fx.bridge.reply({ link: link.id, text: '<@UOWNER> <@UBOT> look', pane: '%5' })).ok, true);
+  assert.equal((await fx.bridge.reply({ link: link.id, text: '<@U1> look', anyway: true, pane: '%5' })).ok, true);
+  // Members that cannot be listed: fail open.
+  fx.slack.handlers['conversations.members'] = () => {
+    throw Object.assign(new SlackError('Slack conversations.members: missing_scope', 502), { slack: 'missing_scope' });
+  };
+  assert.equal((await fx.bridge.reply({ link: link.id, text: '<@U1> look', pane: '%5' })).ok, true);
+  assert.equal(posts(), before + 3);
+});
+
+test('reply: a one-on-one DM is not checked for mentions', async (t) => {
+  const fx = fixture(t);
+  fx.slack.handlers['conversations.history'] = () => ({ messages: [] });
+  fx.slack.handlers['conversations.members'] = () => ({ members: [] });
+  const link = await fx.bridge.link({ session: SID, url: 'https://team.slack.com/archives/D0123ABCDEF', minutes: 5, host: 'h' });
+  assert.equal((await fx.bridge.reply({ link: link.id, text: 'ask <@U1>', pane: '%5' })).ok, true);
+  assert.equal(fx.slack.calls.filter((c) => c.method === 'conversations.members').length, 0);
+});
+
 test('invite: a DM connection has no one to invite', async (t) => {
   const fx = fixture(t);
   fx.slack.handlers['conversations.history'] = () => ({ messages: [] });

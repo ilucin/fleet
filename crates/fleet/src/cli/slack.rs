@@ -287,8 +287,11 @@ fn unlink_body() -> Value {
 }
 
 /// `fleet slack reply <link> <text> [--thread <ts>]`: post in the linked thread.
-pub fn reply(id: &str, text: &str, thread: Option<&str>, json: bool) -> Result<()> {
+pub fn reply(id: &str, text: &str, thread: Option<&str>, anyway: bool, json: bool) -> Result<()> {
     let mut body = json!({ "link": id, "text": text });
+    if anyway {
+        body["anyway"] = json!(true);
+    }
     if let Some(t) = thread {
         body["thread"] = json!(t);
     }
