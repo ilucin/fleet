@@ -6,6 +6,7 @@ struct FleetApp: App {
     @State private var recorder = VoiceRecorder()
     @State private var speaker = Speaker()
     @State private var meeting = MeetingRecorder()
+    @State private var live = LiveRecorder()
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("appearance") private var appearance: Appearance = .dark
 
@@ -40,6 +41,7 @@ struct FleetApp: App {
             .environment(recorder)
             .environment(speaker)
             .environment(meeting)
+            .environment(live)
             .onChange(of: scenePhase, initial: true) { _, phase in
                 switch phase {
                 case .active: model.becameActive()
@@ -49,6 +51,8 @@ struct FleetApp: App {
             }
             .task {
                 meeting.clientSource = { [model] in model.client }
+                live.clientSource = { [model] in model.client }
+                live.speaker = speaker
                 // A tapped voice notification: open the session, which reads what came since.
                 VoiceNotifier.shared.open = { [model] key, seen in
                     if model.voice.seenAt(key) == nil { model.voice.setSeen(key, seen) }

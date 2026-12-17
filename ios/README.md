@@ -66,13 +66,15 @@ or the app being killed, loses that audio.
 
 ## Live voice
 
-When the server's `live` feature is active (`web.features.live`, see plain/internal/features/live.plain),
-a chat's toolbar has a Live voice button (radio waves). It replaces the composer with the Live dock and
-starts the mic at once: hands-free talk on the web's `/api/live/*` routes. The mic streams through
-the system's voice processing (echo cancellation) to OpenAI Realtime transcription over its WebSocket
-(no WebRTC dependency); replies are read through the same audio engine, so the echo canceller hears
-them. `Answer now`, the Speak replies switch (on by default, `fleet.live.speak`), talking over a reply
-stops it, `Leave Live voice` ends it. The code is in `Features/Live`.
+When the server's `live` feature is active (`web.features.live`, plain: `internal/clients/ios-live`,
+`internal/features/live`), a chat's toolbar has a Live voice button (radio waves): a meeting without
+the memo. `Features/Live/LiveRecorder.swift` records AAC segments of the chunk length (slider 10–60 s,
+`fleet.live.chunkSec`), cut at the first pause after it, and uploads each to the memo segment route;
+the server gives the session the transcript through its prompt queue, and the session answers in the
+chat. The bar above the composer has the mic switch, the chunk slider, the read-aloud switch
+(`fleet.live.speak`, on by default: replies are read with the mic paused, `.` replies never),
+Hold/Answer and X (uploads the last segment, then ends it). One Live per device: it goes on on other
+screens (its row tops the session list) and in the background while the mic records.
 
 The Simulator has no mic to talk into: a Debug build takes recorded audio instead, e.g.
 `-openSession <host>/<id> -liveAuto YES -liveFeed q1.wav,q2.wav -liveFeedGap 6` (paths on the Mac).
@@ -114,7 +116,7 @@ Fleet/
   App/            entry point
   Core/           API client and models, app state (list polling, grouping), Keychain
   Features/       Setup, Sessions (list, Paused / Closed, Peek), Chat (screen, messages, Markdown, composer),
-                  Voice (recorder, speaker, reading queue, banner, notifications), Live (Live voice), Details
+                  Voice (recorder, speaker, reading queue, banner, notifications), Meetings, Live (Live voice), Details
 FleetTests/      unit tests of the pure logic (scripts/test.sh)
 ```
 

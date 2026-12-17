@@ -1,0 +1,73 @@
+import Foundation
+
+/// Live voice (plain/internal/clients/ios-live.plain, web: lib/live.ts): pure helpers — the chunk
+/// slider, the status line, and which of the session's replies are new since Live started (to read
+/// them aloud). The same rules as the web client's.
+enum Live {
+    /// The chunk slider (§iosliv.segments): 10–60 s in steps of 5, 20 at first, kept on the device.
+    static let chunkKey = "fleet.live.chunkSec"
+    static let chunkMin = 10
+    static let chunkMax = 60
+    static let chunkStep = 5
+    static let chunkDefault = 20
+    /// A chunk ends at the first pause after its length, at its length plus this at the latest.
+    static let chunkGrace: TimeInterval = 10
+    /// The read-aloud switch (§iosliv.read-aloud): on at first on iOS.
+    static let speakKey = "fleet.live.speak"
+    /// `…/beat` while a Live runs (§live.abandoned).
+    static let beatInterval: TimeInterval = 60
+    /// How often the session's chat is looked at for replies and the Answer.
+    static let pollInterval: TimeInterval = 2.5
+
+    static func clampChunk(_ v: Double?) -> Int {
+        guard let v, v.isFinite else { return chunkDefault }
+        let stepped = Int((v / Double(chunkStep)).rounded()) * chunkStep
+        return min(chunkMax, max(chunkMin, stepped))
+    }
+
+    /// The status line of the bar (§live.bar).
+    struct State: Equatable {
+        var starting = false
+        var ending = false
+        var reading = false
+        var answering = false
+        var held = false
+        var micOn = true
+    }
+
+    static func status(_ s: State) -> String {
+        if s.starting { return "Connecting…" }
+        if s.ending { return "Ending…" }
+        if s.reading { return "Reading the reply" }
+        if s.answering { return "Fleet is answering…" }
+        if s.held { return "Holding — not sent yet" }
+        if !s.micOn { return "Mic paused" }
+        return "Listening"
+    }
+
+    /// Hold while not held and the mic is on; Answer while held or the mic is paused (§live.hold-answer).
+    static func showsAnswer(held: Bool, micOn: Bool) -> Bool { held || !micOn }
+
+    /// A reply's identity across polls: its time and text.
+    static func replyKey(_ m: Message) -> String {
+        "\(m.ts.map { String(format: "%.0f", $0) } ?? ""):\(m.text.count):\(m.text.prefix(40))"
+    }
+
+    /// The final replies of the session after the Live's brief went in, minus `.` and those already
+    /// `seen`, oldest first: what is read aloud next (§live.read-aloud). The brief's own reply is not read.
+    static func newReplies(_ rec: String, _ messages: [Message], seen: Set<String>) -> [(key: String, text: String)] {
+        guard let start = messages.firstIndex(where: {
+            $0.kind == "user" && $0.queued != true && $0.text.hasPrefix("[Fleet live \(rec) · start]")
+        }) else { return [] }
+        var out: [(key: String, text: String)] = []
+        var afterBrief = true
+        for m in messages[(start + 1)...] {
+            if m.kind == "user" { afterBrief = false; continue }
+            let text = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if afterBrief || !m.isFinalAssistant || text.isEmpty || Meetings.isSilentReply(m) { continue }
+            let key = replyKey(m)
+            if !seen.contains(key) { out.append((key, text)) }
+        }
+        return out
+    }
+}

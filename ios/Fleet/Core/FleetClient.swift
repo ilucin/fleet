@@ -73,7 +73,11 @@ struct FleetClient {
     }
 
     func messages(_ s: Session, limit: Int) async throws -> MessagesResponse {
-        try await get(sessionPath(s, "messages"), query: ["limit": String(limit)])
+        try await messages(host: s.host, id: s.session_id, limit: limit)
+    }
+
+    func messages(host: String, id: String, limit: Int) async throws -> MessagesResponse {
+        try await get("/api/hosts/\(host.pathEscaped)/sessions/\(id.pathEscaped)/messages", query: ["limit": String(limit)])
     }
 
     func send(_ s: Session, text: String) async throws {
@@ -173,50 +177,17 @@ struct FleetClient {
         Task { _ = try? await post("/api/voice-log", json: json) }
     }
 
-    // MARK: Live voice (§live.routes: always this server, whichever host runs the session)
+    // MARK: Live voice (§live.routes: always this server, like the memo routes)
 
-    private func livePath(_ s: Session, _ action: String) -> String {
-        "/api/live/\(s.host.pathEscaped)/\(s.session_id.pathEscaped)/\(action)"
+    private func livePath(_ rec: String, _ action: String) -> String { "/api/live/\(rec.pathEscaped)/\(action)" }
+    /// Make `rec` a Live of the session: the server queues the Live brief.
+    func liveStart(rec: String, session: MeetingSession) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["host": session.host, "id": session.id])
+        _ = try await send(request("POST", livePath(rec, "start"), body: body, contentType: "application/json", timeout: 60))
     }
-    func liveToken() async throws -> LiveToken { try await postJSON("/api/live/token", json: [:]) }
-    /// Starts the session's talker; answers once it is warm (can take a few seconds).
-    func liveStart(_ s: Session) async throws {
-        let r = request("POST", livePath(s, "start"), body: Data("{}".utf8), contentType: "application/json", timeout: 90)
-        _ = try await send(r)
-    }
-    func liveStop(_ s: Session) async throws { try await post(livePath(s, "stop"), json: [:]) }
-    func liveInterrupt(_ s: Session) async throws { try await post(livePath(s, "interrupt"), json: [:]) }
-    func liveLatency(_ s: Session, _ record: [String: Any]) async throws { try await post(livePath(s, "latency"), json: record) }
-
-    /// `POST …/turn`: nil when the talker was not asked (`{ called: false }`), else the lines of
-    /// its streamed answer (application/x-ndjson) as they come.
-    func liveTurn(_ s: Session, body: [String: Any]) async throws -> AsyncThrowingStream<String, Error>? {
-        let r = request("POST", livePath(s, "turn"), body: try JSONSerialization.data(withJSONObject: body),
-                        contentType: "application/json", timeout: 120)
-        let (bytes, resp) = try await Self.session.bytes(for: r)
-        let http = resp as? HTTPURLResponse
-        let status = http?.statusCode ?? 0
-        guard (200..<300).contains(status) else {
-            var data = Data()
-            for try await b in bytes { data.append(b) }
-            let msg = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? String
-                ?? HTTPURLResponse.localizedString(forStatusCode: status)
-            throw APIError(status: status, message: msg)
-        }
-        guard (http?.value(forHTTPHeaderField: "Content-Type") ?? "").contains("ndjson") else {
-            for try await _ in bytes {}
-            return nil
-        }
-        return AsyncThrowingStream { c in
-            let t = Task {
-                do {
-                    for try await line in bytes.lines { c.yield(line) }
-                    c.finish()
-                } catch { c.finish(throwing: error) }
-            }
-            c.onTermination = { _ in t.cancel() }
-        }
-    }
+    func liveHold(rec: String, hold: Bool) async throws { try await post(livePath(rec, "hold"), json: ["hold": hold]) }
+    func liveBeat(rec: String) async throws { try await post(livePath(rec, "beat"), json: [:]) }
+    func liveEnd(rec: String) async throws { try await post(livePath(rec, "end"), json: [:]) }
 
     // MARK: Meetings (memo recordings: always this server, like /api/transcribe)
 
@@ -231,8 +202,11 @@ struct FleetClient {
         let body = try JSONSerialization.data(withJSONObject: ["host": session.host, "id": session.id])
         _ = try await send(request("PUT", "/api/memos/recordings/\(rec.pathEscaped)/session", body: body, contentType: "application/json", timeout: 60))
     }
-    func askMeeting(rec: String, segment: Int, text: String) async throws {
-        try await post("/api/memos/recordings/\(rec.pathEscaped)/ask", json: ["segment": segment, "text": text])
+    /// Ask the session to answer now; no `text` is an Answer (what was said, no question).
+    func askMeeting(rec: String, segment: Int, text: String? = nil) async throws {
+        var body: [String: Any] = ["segment": segment]
+        if let text { body["text"] = text }
+        try await post("/api/memos/recordings/\(rec.pathEscaped)/ask", json: body)
     }
     func finishMemo(rec: String, body: [String: Any]) async throws {
         let r = request("POST", "/api/memos/recordings/\(rec.pathEscaped)/finish", body: try JSONSerialization.data(withJSONObject: body),

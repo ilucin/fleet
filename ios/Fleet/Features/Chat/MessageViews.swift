@@ -644,9 +644,9 @@ struct MeetingPromptRow: View {
 
     private var icon: String {
         switch prompt.kind {
-        case .start: "person.2.wave.2"
+        case .start: prompt.live ? "dot.radiowaves.left.and.right" : "person.2.wave.2"
         case .transcript: "text.quote"
-        case .ask: "questionmark.bubble"
+        case .ask: prompt.live ? "hand.raised" : "questionmark.bubble"
         case .end: "stop.circle"
         }
     }

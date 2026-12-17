@@ -12,6 +12,7 @@ struct SessionDetailsView: View {
     var onNewFromHere: (SpawnPrefill) -> Void = { _ in }
     @Environment(AppModel.self) private var app
     @Environment(MeetingRecorder.self) private var meeting
+    @Environment(LiveRecorder.self) private var live
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @AppStorage("chat.hideNotes") private var hideNotes = false
@@ -176,9 +177,9 @@ struct SessionDetailsView: View {
 
     /// `Meeting`: record here and link the recording to this session (web: Details → Start meeting).
     /// One meeting at a time on this device (a recording no session took yet can be linked here);
-    /// the session needs its session id.
+    /// the session needs its session id. Not while Live voice has the mic.
     private func canMeet(_ s: Session) -> Bool {
-        app.settings?.memos?.enabled == true && (!meeting.isRecording || meeting.meeting == nil) && !s.session_id.isEmpty && !s.session_id.hasPrefix("pid-")
+        app.settings?.memos?.enabled == true && !live.isRunning && (!meeting.isRecording || meeting.meeting == nil) && !s.session_id.isEmpty && !s.session_id.hasPrefix("pid-")
     }
 
     private func startMeeting(_ s: Session) async {

@@ -12,23 +12,33 @@ enum Meetings {
         var to: String?
         /// ask: the typed question.
         var question: String?
+        /// A Live voice's prompt (`[Fleet live …]`), not a meeting's.
+        var live = false
     }
 
-    private static let head = try! NSRegularExpression(pattern: #"^\[Fleet meeting (\S+) · (start|transcript|ask|end)(?: (\S+)–(\S+))?\]"#)
+    private static let head = try! NSRegularExpression(pattern: #"^\[Fleet (meeting|live) (\S+) · (start|transcript|ask|end)(?: (\S+)–(\S+))?\]"#)
 
     /// A prompt Fleet typed into a meeting's session, or nil for anything else.
     static func parse(_ text: String?) -> Prompt? {
         guard let text, let m = head.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         func group(_ i: Int) -> String? { Range(m.range(at: i), in: text).map { String(text[$0]) } }
-        guard let rec = group(1), let kind = group(2).flatMap(Prompt.Kind.init(rawValue:)) else { return nil }
+        guard let rec = group(2), let kind = group(3).flatMap(Prompt.Kind.init(rawValue:)) else { return nil }
         let rest = Range(m.range, in: text).map { String(text[$0.upperBound...]) } ?? ""
         let question = rest.components(separatedBy: "\n").first { $0.hasPrefix("Question: ") }
             .map { String($0.dropFirst("Question: ".count)) }
-        return Prompt(kind: kind, rec: rec, from: group(3), to: group(4), question: question)
+        return Prompt(kind: kind, rec: rec, from: group(4), to: group(5), question: question, live: group(1) == "live")
     }
 
     /// The one-line label of a meeting prompt in the chat.
     static func label(_ p: Prompt) -> String {
+        if p.live {
+            switch p.kind {
+            case .start: return "Live voice started"
+            case .end: return "Live voice ended"
+            case .ask: return "Answer"
+            case .transcript: break
+            }
+        }
         switch p.kind {
         case .start: return "Meeting started · \(p.rec)"
         case .transcript: return "Transcript \(p.from ?? "")–\(p.to ?? "")"
@@ -60,17 +70,25 @@ enum Meetings {
     static let silenceLevel: Float = 0.05
 
     /// Cut the segment now: at a pause once it is long enough, and always at the longest.
-    static func shouldCut(now: Date, startedAt: Date, quietSince: Date?) -> Bool {
+    /// `min` / `max`: Live voice's own lengths (its chunk slider, §live.recorder).
+    static func shouldCut(now: Date, startedAt: Date, quietSince: Date?,
+                          min: TimeInterval = minSegment, max: TimeInterval = maxSegment) -> Bool {
         let age = now.timeIntervalSince(startedAt)
-        if age >= maxSegment { return true }
-        guard age >= minSegment, let q = quietSince else { return false }
+        if age >= max { return true }
+        guard age >= min, let q = quietSince else { return false }
         return now.timeIntervalSince(q) >= pause
     }
 
     // MARK: Ask answer
 
     private static func isAsk(_ rec: String, _ m: Message) -> Bool {
-        m.kind == "user" && m.queued != true && m.text.hasPrefix("[Fleet meeting \(rec) · ask]")
+        m.kind == "user" && m.queued != true
+            && (m.text.hasPrefix("[Fleet meeting \(rec) · ask]") || m.text.hasPrefix("[Fleet live \(rec) · ask]"))
+    }
+
+    /// A Live session's "nothing to say" reply (§live.prompts): never shown, never read.
+    static func isSilentReply(_ m: Message) -> Bool {
+        m.kind == "assistant" && m.text.trimmingCharacters(in: .whitespacesAndNewlines) == "."
     }
 
     /// How many ask prompts of `rec` the session has had so far.

@@ -10,6 +10,7 @@ struct SessionListView: View {
     @State private var showNew = false
     @State private var newMeeting: SpawnPrefill?
     @Environment(MeetingRecorder.self) private var meeting
+    @Environment(LiveRecorder.self) private var live
     @State private var path = NavigationPath()
     @State private var peek: DormantEntry?
 
@@ -26,6 +27,7 @@ struct SessionListView: View {
             kindChips(unread: unreadN)
             ScrollView {
                 LazyVStack(spacing: 8) {
+                    if live.isRunning { LiveRow(open: { id in var p = NavigationPath(); p.append(id); path = p }) }
                     if meeting.isRecording { MeetingRow(open: { id in var p = NavigationPath(); p.append(id); path = p }) }
                     if let err = model.listError {
                         Label(err, systemImage: "wifi.exclamationmark").foregroundStyle(Theme.destructive).font(.footnote)
@@ -79,7 +81,7 @@ struct SessionListView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { hostMenu }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if model.settings?.memos?.enabled == true && !meeting.isRecording {
+                    if model.settings?.memos?.enabled == true && !meeting.isRecording && !live.isRunning {
                         Button { newMeeting = SpawnPrefill(host: "", prompt: "", meeting: true) } label: { Image(systemName: "person.2.wave.2") }
                             .accessibilityLabel("New meeting")
                     }
