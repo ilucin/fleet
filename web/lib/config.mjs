@@ -514,6 +514,45 @@ export function connectionsConfig(raw) {
   return { keep };
 }
 
+/**
+ * `slack.shared`: `{ members, owner, owners, spawn, prefer, weights }` — one Slack app (tokens
+ * SLACK_SHARED_BOT_TOKEN / SLACK_SHARED_APP_TOKEN) whose Socket Mode connection every member host
+ * opens; Slack gives each event to one of them, which passes it on (lib/slack-shared.mjs).
+ * `prefer`: `{ "<U…>": "<host>" }`, a tie-break; `weights`: `{ usage, cpu, memory, busy }`.
+ * `null` (absent) = off. `enabled`: this host is a member.
+ */
+export function slackShared(raw, { self, userId }) {
+  if (raw == null || raw === false) return null;
+  if (!isObject(raw)) throw new Error('config.slack.shared must be an object { members, owner, owners, spawn, prefer, weights }');
+  if (!Array.isArray(raw.members) || !raw.members.length || !raw.members.every((m) => typeof m === 'string' && m.trim())) {
+    throw new Error('config.slack.shared.members must be a list of host names');
+  }
+  const members = [...new Set(raw.members.map((m) => m.trim()))];
+  if (raw.owner != null && !userId(raw.owner)) throw new Error('config.slack.shared.owner must be a Slack user id (U…)');
+  if (raw.owners != null && (!Array.isArray(raw.owners) || !raw.owners.every(userId))) throw new Error('config.slack.shared.owners must be a list of Slack user ids (U…)');
+  const owners = [...new Set([raw.owner, ...(raw.owners ?? [])].filter((v) => v != null).map((v) => v.trim()))];
+  const prefer = {};
+  if (raw.prefer != null) {
+    if (!isObject(raw.prefer)) throw new Error('config.slack.shared.prefer must be an object { "<U…>": "<host>" }');
+    for (const [u, h] of Object.entries(raw.prefer)) {
+      if (!userId(u) || typeof h !== 'string' || !members.includes(h.trim())) throw new Error(`config.slack.shared.prefer.${u} must be a member host`);
+      prefer[u] = h.trim();
+    }
+  }
+  const weights = {};
+  if (raw.weights != null) {
+    if (!isObject(raw.weights)) throw new Error('config.slack.shared.weights must be an object { usage, cpu, memory, busy }');
+    for (const [k, v] of Object.entries(raw.weights)) {
+      if (!['usage', 'cpu', 'memory', 'busy'].includes(k) || typeof v !== 'number' || !(v >= 0)) throw new Error(`config.slack.shared.weights.${k} must be a number ≥ 0 (usage, cpu, memory, busy)`);
+      weights[k] = v;
+    }
+  }
+  // A member's mentions open sessions on itself, whatever `spawn.host` says.
+  const spawn = slackSpawn(raw.spawn ?? {}) ?? {};
+  spawn.host = null;
+  return { members, owner: owners[0] ?? null, owners, spawn, prefer, weights, enabled: members.includes(String(self ?? '').trim()) };
+}
+
 export function slackSpawn(raw) {
   if (raw == null || raw === false) return null;
   if (!isObject(raw)) throw new Error('config.slack.spawn must be an object { host, dir, model, harness, minutes, mode, task, from }');
@@ -885,6 +924,10 @@ export function normalizeConfig(
   if (env.FLEET_WEB_SLACK != null && env.FLEET_WEB_SLACK !== '' && /^(0|false|off|no)$/i.test(env.FLEET_WEB_SLACK)) slack.enabled = false;
   // web.features.slack: false → no bridge here (the links file and `slack` are kept).
   if (!featureOn(features, 'slack')) slack.enabled = false;
+  // slack.shared: one Slack app shared by several hosts (lib/slack-shared.mjs), next to this
+  // host's own bridge. Runs here only when this host is one of `members`.
+  slack.shared = slackShared(sl.shared, { self, userId });
+  if (slack.shared && (!featureOn(features, 'slack') || (env.FLEET_WEB_SLACK != null && env.FLEET_WEB_SLACK !== '' && /^(0|false|off|no)$/i.test(env.FLEET_WEB_SLACK)))) slack.shared.enabled = false;
 
   // veranda: Veranda links (lib/veranda.mjs) — opt-in: without the section nothing runs or shows.
   const veranda = verandaConfig(raw.veranda, { self, env, home });

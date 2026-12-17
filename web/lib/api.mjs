@@ -51,6 +51,7 @@ import { DEFAULT_STACKS_MODEL } from './config.mjs';
 import { dormantHttpError, MAX_DORMANT_TARGET, validateDormantRequest } from './dormant.mjs';
 import { validJobName } from './jobs.mjs';
 import { HELD_MARK, MAX_FIRST, MAX_TASK, MODES, SlackError, isPersonTarget, linkMinutes, parseSlackUrl, validLinkId } from './slack.mjs';
+import { SHARED_APP } from './slack-shared.mjs';
 import { GithubError, validLinkId as validGithubLinkId } from './github.mjs';
 import { ProductiveError, validLinkId as validProductiveLinkId } from './productive.mjs';
 import { MAX_REPLY_BODY, VerandaError } from './veranda.mjs';
@@ -343,6 +344,8 @@ export function createApi({
   reloadSpawnSettings = () => false,
   readConfigFile = null,
   slack = null,
+  slackShared = null,
+  sharedRouter = null,
   veranda = null,
   github = null,
   productive = null,
@@ -747,8 +750,10 @@ export function createApi({
   function spawnSlackRequest(raw, prompt) {
     if (raw == null) return null;
     if (typeof raw !== 'object' || Array.isArray(raw)) throw new HttpError('slack must be { url, minutes, mode?, task? }', 400);
+    if (raw.app != null && raw.app !== SHARED_APP) throw new HttpError(`slack.app must be "${SHARED_APP}" or absent`, 400);
+    if (raw.app === SHARED_APP && !slackShared) throw new HttpError('the shared Slack app does not run on this server (slack.shared.members)', 400);
     const bridge = bridgeFor(config.self);
-    if (!(slack && bridge === config.self)) {
+    if (!raw.app && !(slack && bridge === config.self)) {
       if (!bridge || bridge === config.self) throw new HttpError('no server runs Slack connections (slack.host)', 400);
       if (!config.peers[bridge]) throw new HttpError(`Slack bridge "${bridge}" is not a peer with a web URL`, 400);
     }
@@ -771,11 +776,12 @@ export function createApi({
     if (raw.task != null && (typeof raw.task !== 'string' || raw.task.trim().length > MAX_TASK)) throw new HttpError(`slack.task must be a string of at most ${MAX_TASK} chars`, 400);
     if (prompt.trim().length > MAX_FIRST) throw new HttpError(`the prompt is too long for a session connected to Slack (max ${MAX_FIRST} chars)`, 400);
     if (raw.from != null && (typeof raw.from !== 'string' || !/^[UW][A-Z0-9]+$/.test(raw.from))) throw new HttpError('slack.from must be a Slack user id (U…)', 400);
-    return { url, minutes, mode: raw.mode ?? undefined, task: raw.task?.trim() || undefined, ...(raw.from ? { firstFrom: raw.from } : {}) };
+    return { url, minutes, mode: raw.mode ?? undefined, task: raw.task?.trim() || undefined, ...(raw.from ? { firstFrom: raw.from } : {}), ...(raw.app ? { app: raw.app } : {}) };
   }
 
   /** Link a session of this host: by the bridge here, else through the bridge's host (`slack.host`). */
-  async function slackLink(body) {
+  async function slackLink({ app, ...body }) {
+    if (app === SHARED_APP) return slackShared.link({ ...body, host: config.self });
     const bridge = bridgeFor(config.self);
     if (slack && bridge === config.self) return slack.link({ ...body, host: config.self });
     const peerUrl = bridge && bridge !== config.self ? config.peers[bridge] : null;
@@ -1069,22 +1075,22 @@ export function createApi({
   }
 
   /** The bridge here (`slack`): one action → its answer; errors as HttpError. */
-  async function slackHere(action, id, body) {
+  async function slackHere(action, id, body, b = slack) {
     try {
-      if (action === 'status') return { host: config.self, ...(await slack.status()) };
-      if (action === 'unlink') return await slack.unlink(id, { fromPane: body?.fromPane ?? null, host: replyHost(body) });
-      if (action === 'keep') return await slack.setKeep(id, body?.keep ?? null);
+      if (action === 'status') return { host: config.self, ...(await b.status()) };
+      if (action === 'unlink') return await b.unlink(id, { fromPane: body?.fromPane ?? null, host: replyHost(body) });
+      if (action === 'keep') return await b.setKeep(id, body?.keep ?? null);
       if (action === 'relink') {
-        const link = await slack.relink(id, { minutes: body?.minutes ?? undefined });
+        const link = await b.relink(id, { minutes: body?.minutes ?? undefined });
         refreshFleet();
         return link;
       }
-      if (action === 'reply' || action === 'react' || action === 'invite') return await slack[action]({ ...(body ?? {}), host: replyHost(body) });
-      if (SLACK_READS.has(action)) return await slack[action]({ ...(body ?? {}), host: replyHost(body) });
+      if (action === 'reply' || action === 'react' || action === 'invite') return await b[action]({ ...(body ?? {}), host: replyHost(body) });
+      if (SLACK_READS.has(action)) return await b[action]({ ...(body ?? {}), host: replyHost(body) });
       // Any host's session: the bridge lists and types into it through that host's web server.
       const target = typeof body?.host === 'string' && body.host ? body.host : config.self;
       if (target !== config.self && !config.peers[target]) throw new HttpError(`unknown host: ${target} (not a peer with a web url)`, 400);
-      const link = await slack.link({ ...body, host: target });
+      const link = await b.link({ ...body, host: target });
       refreshFleet();
       return link;
     } catch (err) {
@@ -1486,6 +1492,16 @@ export function createApi({
     if (action === 'status') return slackStatus(local);
     if (!slackOn) throw new HttpError(FEATURE_OFF.slack, 409);
     const body = await readJsonBody(req);
+    // A link of the shared app (slack.shared) lives on this member's shared bridge: served here.
+    const sharedId = id ?? (typeof body?.link === 'string' ? body.link : null);
+    if (slackShared && action !== 'link' && validLinkId(sharedId) && (await slackShared.hasLink(sharedId))) {
+      try {
+        return { status: 200, body: await slackHere(action, sharedId, body, slackShared) };
+      } catch (err) {
+        if (err instanceof HttpError) return { status: err.status, body: { error: err.message } };
+        throw err;
+      }
+    }
     const none = { status: 409, body: { error: 'no server runs Slack connections (slack.host)' } };
     if (action === 'unlink' || action === 'relink' || action === 'keep') {
       if (!validLinkId(id)) throw new HttpError('connection must look like sl-xxxxxx', 400);
@@ -2204,6 +2220,30 @@ export function createApi({
       if (req.method === 'GET') return { status: 200, body: connectionsSettings() };
       if (req.method !== 'PUT') throw new HttpError('method not allowed', 405);
       return handleConnectionsSettings(req, url);
+    }
+
+    // slack.shared (lib/slack-shared.mjs): members pass events on and ask each other.
+    if (url.pathname === '/api/slack-shared' || url.pathname.startsWith('/api/slack-shared/')) {
+      if (!slackShared || !sharedRouter) throw new HttpError('the shared Slack app does not run on this server (slack.shared.members)', 404);
+      const what = url.pathname.slice('/api/slack-shared'.length);
+      if (what === '') {
+        if (req.method !== 'GET') throw new HttpError('method not allowed', 405);
+        return { status: 200, body: { host: config.self, ...(await slackShared.status()), router: await sharedRouter.status() } };
+      }
+      if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
+      const b = await readJsonBody(req);
+      if (what === '/covers') {
+        if (typeof b?.channel !== 'string' || typeof b?.threadTs !== 'string') throw new HttpError('channel and threadTs are required', 400);
+        return { status: 200, body: { host: config.self, covers: await slackShared.covers(b.channel, b.threadTs) } };
+      }
+      if (what === '/event' || what === '/start') {
+        if (b?.ev?.type !== 'message' || typeof b.ev.channel !== 'string' || typeof b.ev.ts !== 'string') throw new HttpError('ev must be a Slack message event', 400);
+        // Passed on: delivered to this member's links only. Started: this member opens the session.
+        if (what === '/event') await slackShared.handleEvent(b.ev, { spawn: false });
+        else await slackShared.mention(b.ev);
+        return { status: 200, body: { ok: true, host: config.self } };
+      }
+      throw new HttpError('not found', 404);
     }
 
     if (url.pathname === '/api/slack/spawn') {

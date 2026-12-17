@@ -48,6 +48,7 @@ import { createSteward, STEWARD_NAME } from './lib/inbox-steward.mjs';
 import { SLACK_USER_TOKEN_NAME } from './lib/inbox-slack.mjs';
 import { createPromptQueue } from './lib/queue.mjs';
 import { TOKEN_NAMES, createSlackApi, createSlackBridge, createSlackDownload, createSocketClient } from './lib/slack.mjs';
+import { SHARED_APP, SHARED_TOKEN_NAMES, createSharedRouter } from './lib/slack-shared.mjs';
 import { createVerandaBridge, createVerandaClient } from './lib/veranda.mjs';
 import { createGithubBridge } from './lib/github.mjs';
 import { createProductiveApi, createProductiveBridge } from './lib/productive.mjs';
@@ -341,18 +342,25 @@ async function restoreLinked(args, host) {
 }
 // Slack links: the bridge runs on the `slack.host` server only (the others proxy /api/slack there).
 let slack = null;
-if (config.slack.enabled) {
-  const getBotToken = createKeySource({ name: TOKEN_NAMES.bot, run });
+let slackShared = null;
+let sharedRouter = null;
+/**
+ * A Slack bridge on this server: this host's own app (`slack`), or the shared app of
+ * `slack.shared` (lib/slack-shared.mjs) — its own tokens, state file and Socket Mode connection.
+ */
+function makeSlackBridge({ settings, tokens, fileName, app = null, onEvent }) {
+  const getBotToken = createKeySource({ name: tokens.bot, run });
   const call = createSlackApi({ getToken: getBotToken });
   const socket = createSocketClient({
-    getAppToken: createKeySource({ name: TOKEN_NAMES.app, run }),
-    onEvent: (event) => slack.handleEvent(event),
+    getAppToken: createKeySource({ name: tokens.app, run }),
+    onEvent,
     log,
   });
-  slack = createSlackBridge({
-    settings: config.slack,
+  return createSlackBridge({
+    settings,
     call,
     socket,
+    app,
     self: config.self,
     // A link's session may run on any host: a peer is asked through its web server.
     listSessions: linkedSessions,
@@ -396,7 +404,7 @@ if (config.slack.enabled) {
     // An idle linked session sleeps after its link's keep (default `connections.keep`, read live).
     sleepSession: sleepLinked,
     defaultKeep: () => config.connections?.keep ?? 0,
-    file: path.join(fleetStateDir(process.env), 'slack-links.json'),
+    file: path.join(fleetStateDir(process.env), fileName),
     download: createSlackDownload({ getToken: getBotToken }),
     // The owner's DM about a blocked session links to it in the web UI of the session's host.
     sessionUrl: (host, id) => {
@@ -404,6 +412,48 @@ if (config.slack.enabled) {
       return base ? `${base}/#/s/${encodeURIComponent(host)}/${encodeURIComponent(id)}` : null;
     },
     log,
+  });
+}
+if (config.slack.enabled) {
+  slack = makeSlackBridge({ settings: config.slack, tokens: TOKEN_NAMES, fileName: 'slack-links.json', onEvent: (event) => slack.handleEvent(event) });
+}
+// slack.shared: one Slack app for several hosts; this member routes what its connection gets.
+if (config.slack.shared?.enabled) {
+  const shared = config.slack.shared;
+  slackShared = makeSlackBridge({
+    settings: { owner: shared.owner, owners: shared.owners, spawn: { ...shared.spawn, host: config.self } },
+    tokens: SHARED_TOKEN_NAMES,
+    fileName: 'slack-shared-links.json',
+    app: SHARED_APP,
+    onEvent: (event) => sharedRouter.onEvent(event).catch((err) => logError(err, 'slack-shared event')),
+  });
+  const peerOf = (host) => {
+    const base = config.peers[host];
+    if (!base) throw new Error(`${host} is not a peer with a web url`);
+    return base;
+  };
+  sharedRouter = createSharedRouter({
+    self: config.self,
+    members: shared.members,
+    bridge: slackShared,
+    prefer: shared.prefer,
+    weights: shared.weights,
+    log,
+    peer: (host, { method, pathname, body }) => proxyToPeer(peerOf(host), { method, pathname, ...(body == null ? {} : { body: JSON.stringify(body) }), timeoutMs: 10000 }),
+    // A member's load verdict and Claude usage: read here, or from its web server.
+    readHost: async (host) => {
+      if (host === config.self) {
+        const usage = await cli.usage().catch(() => null);
+        return { load: loadMonitor.enabled() ? loadMonitor.current() : null, usage };
+      }
+      const base = peerOf(host);
+      const [l, u] = await Promise.all([
+        proxyToPeer(base, { method: 'GET', pathname: '/api/load', timeoutMs: 5000 }),
+        proxyToPeer(base, { method: 'GET', pathname: `/api/hosts/${encodeURIComponent(host)}/usage`, timeoutMs: 8000 }).catch(() => null),
+      ]);
+      if (l.status !== 200) throw new Error(l.body?.error ?? `HTTP ${l.status}`);
+      return { load: l.body?.load ?? null, usage: u?.status === 200 ? u.body : null };
+    },
   });
 }
 // Veranda links (opt-in, config `veranda`): the bridge runs on the `veranda.host` server only.
@@ -635,6 +685,8 @@ async function connectedHere() {
     }
     for (const l of links) if ((l.host || b) === config.self && typeof l.session === 'string') ids.add(l.session);
   }
+  // The shared Slack app's connections of this member's sessions live on its own bridge here.
+  for (const l of (await slackShared?.list())?.links ?? []) if ((l.host || config.self) === config.self && typeof l.session === 'string') ids.add(l.session);
   return ids;
 }
 // One transcript reader: the chat and the review threads (their replies) share its cache.
@@ -782,6 +834,8 @@ const handleApi = createApi({
   // Settings → GitHub: it lacks gh on this host.
   ghCli: () => path.isAbsolute(ghBin),
   slack,
+  slackShared,
+  sharedRouter,
   veranda,
   github,
   productive,
@@ -938,6 +992,10 @@ servers[0].listen(config.port, addresses[0], () => {
   loadMonitor.start();
   if (config.usage.enabled) log(`[fleet-web] subscription fallback on (${Object.entries(config.usage.fallback).filter(([, t]) => t).map(([f, t]) => `${f}→${t}`).join(', ')}; session ${config.usage.limits.session}%, weekly ${config.usage.limits.weekly}%)`);
   if (config.resources.enabled) log(`[fleet-web] host load monitor on (load ${config.resources.load.hot}/${config.resources.load.critical}× cores; new sessions wait while hot)`);
+  if (slackShared) {
+    slackShared.start();
+    log(`[fleet-web] shared Slack app on (members ${config.slack.shared.members.join(', ')}; ${SHARED_TOKEN_NAMES.bot} + ${SHARED_TOKEN_NAMES.app} from env or Keychain)`);
+  }
   if (slack) {
     slack.start();
     // The owner hears when a host goes under heavy load, gets worse, or recovers.
@@ -1026,6 +1084,7 @@ function shutdown(signal) {
   inbox?.stop();
   queue.stop();
   slack?.stop();
+  slackShared?.stop();
   veranda?.stop();
   github?.stop();
   productive?.stop();

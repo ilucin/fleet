@@ -211,6 +211,20 @@ channel, e.g. when asked to follow it, or to another thread of it); any other ch
 refused, only you connect it there ([spec](../plain/internal/core/slack-connections.plain)). The web UI's Settings → Slack turns it on and off per
 Slack app (bridge) and sets host, directory, model, duration and who may — live, no restart.
 
+**One Slack app for several hosts** (`slack.shared`, [spec](../plain/internal/core/slack-connections.plain) §slack.shared-*):
+for machines that are meant to be the same (shared sheds), people talk to one app instead of one per
+machine. Every member host runs a second bridge for it, next to its own, with the tokens
+`SLACK_SHARED_BOT_TOKEN` / `SLACK_SHARED_APP_TOKEN`, and opens a Socket Mode connection. Slack hands
+each event to one connection, any one; that member passes it on to the others (each delivers it to
+its own connections) and, for a mention in a thread no member follows, opens the session on the
+least loaded member: Claude usage (session and weekly), load per core, memory pressure and working
+sessions, weighed by `weights`; a member whose load is critical or whose usage is full is skipped.
+Members must reach each other's web servers (`hosts.<member>.web`).
+`fleet config set slack.shared '{"members":["shed-a","shed-b"],"spawn":{"dir":"~/work","model":"opus","minutes":"1d","from":"anyone"}}'`
+(also `owner(s)`, `prefer: { "<U…>": "<host>" }` for ties, `weights: { usage, cpu, memory, busy }`), then restart
+the web server. `GET /api/slack-shared` on a member shows every member's score and the last pick.
+`fleet slack reply` and the other session commands work unchanged for its connections.
+
 ### Veranda connections
 
 Opt-in, and only with a `veranda` section in the config ([spec](../plain/internal/core/veranda-connections.plain)):

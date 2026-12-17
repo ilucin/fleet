@@ -575,7 +575,7 @@ export function createSocketClient({ getAppToken, onEvent, fetch = globalThis.fe
  *   sleepSession  async (sessionId, host) => `fleet sleep` on that host (null: links never put a session to sleep)
  *   defaultKeep   () => minutes an idle linked session stays up when its link sets no `keep` (0: never)
  */
-export function createSlackBridge({ settings = {}, self = null, call, socket = null, listSessions, send, spawn = null, runBot = null, restore = null, sleepSession = null, defaultKeep = () => 0, file, download = null, sessionUrl = null, now = Date.now, log = () => {}, tickMs = TICK_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export function createSlackBridge({ settings = {}, self = null, call, socket = null, app = null, listSessions, send, spawn = null, runBot = null, restore = null, sleepSession = null, defaultKeep = () => 0, file, download = null, sessionUrl = null, now = Date.now, log = () => {}, tickMs = TICK_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   let links = []; // active
   let ended = [];
   let held = []; // mentions waiting for a host under heavy load: { ev, threadTs, at }
@@ -1370,7 +1370,11 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
   }
 
   /** A Slack event (Socket Mode `events_api`). People's messages in a linked place count, and other sessions' posts there. */
-  async function handleEvent(ev) {
+  /**
+   * One Socket Mode event. `spawn: false`: deliver only, never open a session from a mention
+   * (a shared app's router decides that, lib/slack-shared.mjs).
+   */
+  async function handleEvent(ev, { spawn: mayOpen = true } = {}) {
     if (ev?.type !== 'message') return;
     await load();
     if (!bot) await whoami().catch(() => {});
@@ -1426,7 +1430,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     }
     const covered = links.some((l) => isActive(l) && l.channel === ev.channel && (!l.threadTs || l.threadTs === threadTs));
     // Not awaited: a spawn waits for the session to register (≤ ~1 min); events keep flowing.
-    if (!covered) track(startFromMention(ev, threadTs).catch((err) => log(`[slack] mention: ${err?.message ?? err}`)));
+    if (!covered && mayOpen) track(startFromMention(ev, threadTs).catch((err) => log(`[slack] mention: ${err?.message ?? err}`)));
   }
 
   /**
@@ -1508,6 +1512,8 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
           ...(cfg.mode ? { mode: cfg.mode } : {}),
           task: cfg.task || `help ${names[ev.user] ?? ev.user}, who started this session from Slack, with what they ask in this thread`,
           from: ev.user,
+          // A shared app's session is linked by that app's bridge on the spawn host.
+          ...(app ? { app } : {}),
         },
       };
       log(`[slack] mention from ${names[ev.user] ?? ev.user} in ${key}: opening a session on ${where}${h ? ' (held since the host was under heavy load)' : ''}`);
@@ -2099,6 +2105,29 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     read,
     file: getFile,
     handleEvent,
+    /** A mention that may open a session here (a shared app's router chose this host). */
+    async mention(ev) {
+      if (ev?.type !== 'message') return;
+      await load();
+      if (!bot) await whoami().catch(() => {});
+      await startFromMention(ev, ev.thread_ts ?? ev.ts);
+    },
+    /** Whether an active link here covers the thread (or the whole channel / DM). */
+    async covers(channel, threadTs) {
+      await load();
+      return links.some((l) => isActive(l) && l.channel === channel && (!l.threadTs || l.threadTs === threadTs));
+    },
+    /** Whether link `id` (active or ended) lives on this bridge. */
+    async hasLink(id) {
+      await load();
+      return links.some((l) => l.id === id) || ended.some((l) => l.id === id);
+    },
+    /** The app's bot user id (`auth.test`), or null when Slack cannot be asked. */
+    async botId() {
+      await load();
+      if (!bot) await whoami().catch(() => {});
+      return bot?.userId ?? null;
+    },
     tick,
     /** Resolves once no tick runs or waits and no background work (scheduled tick, spawn) is left. */
     settled,

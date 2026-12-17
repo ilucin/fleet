@@ -41,6 +41,13 @@ exported_concepts:
 
 - :ConnectionMode: is when a Slack connection wakes its :Session:: `mention` (default) or `proactive`.
 
+- :SharedApp: is one :SlackApp: in front of several :Host: items, its `members` (:Config: `slack.shared`); each member's :WebServer: runs a Slack :Bridge: for it next to its own, with the tokens `SLACK_SHARED_BOT_TOKEN` and `SLACK_SHARED_APP_TOKEN` and the state file `<fleet state>/slack-shared-links.json`.
+  - Slack gives each event of a :SharedApp: to one of its open Socket Mode connections, any one.
+
+- :Router: is the member of a :SharedApp: that got an event from Slack: that event's router.
+
+- :MemberScore: is how loaded one member of a :SharedApp: is for a new :Session:: `{ host, reachable, eligible, score, parts, why }`; a lower `score` is a better place.
+
 - :SlackConnection: is a :Connection: of Slack, kept by the Slack :Bridge:.
   - `channel` (`C…`, `G…` or `D…`), `threadTs` (`null` for a whole channel or DM), `permalink`, `dm` (`{ user, name }` for a DM with a person, else absent).
   - `mode`: a :ConnectionMode:; `until` (ms since the epoch, `null` = no end), `minutes` (`null` = no end).
@@ -487,6 +494,45 @@ exported_concepts:
   - One :HeldMention: per thread; at most 100 are kept.
   - A held thread that a :SlackConnection: has covered meanwhile hands its message to that :SlackConnection: instead.
   - One whose spawn is no longer allowed (`slack.spawn` off, author not allowed) is dropped.
+
+> spec: §slack.shared-config
+- :Config: `slack.shared` is `{ members, owner, owners, spawn, prefer, weights }`; absent, `null` or `false` is off, and nothing of a :SharedApp: runs.
+  - Not an object: `config.slack.shared must be an object { members, owner, owners, spawn, prefer, weights }`.
+  - `members`: a non-empty list of host names (`config.slack.shared.members must be a list of host names`); its :Bridge: runs on :ThisHost: only when :ThisHost: is one of them, unless Slack is off here (`FLEET_WEB_SLACK`, `web.features.slack`).
+  - `owner` and `owners`: like `slack.owner` and `slack.owners`, for the :SharedApp:'s :SlackConnection: items.
+  - `spawn`: like `slack.spawn` (§slack.spawn-config), except `host`: a member always opens a :Session: on itself.
+  - `prefer`: `{ "<user id>": "<member>" }`, the member a person's new :Session: goes to on a tie (§slack.shared-pick); another value fails with `config.slack.shared.prefer.<id> must be a member host`.
+  - `weights`: any of `{ usage, cpu, memory, busy }`, numbers ≥ 0, default `0.4`, `0.2`, `0.2`, `0.2`; another key or value fails with `config.slack.shared.weights.<key> must be a number ≥ 0 (usage, cpu, memory, busy)`.
+  - The :SharedApp:'s :Bridge: is independent of `slack.host`, `slack.bridges` and `slack.spawn`: a member also runs its own :SlackApp: when it is `slack.host`.
+
+> spec: §slack.shared-route
+- The :Router: passes every message event on to every other member, `POST /api/slack-shared/event { ev }`, without waiting for them, and delivers it to its own :SlackConnection: items.
+  - A member delivers an event passed on to it to its own :SlackConnection: items only; it never opens a :Session: from it.
+  - A message from a person that mentions the app in a channel (not a DM, not an edit) may open a :Session:: when no member's active :SlackConnection: covers its thread, the :Router: picks a member (§slack.shared-pick).
+  - Whether another member covers it: `POST /api/slack-shared/covers { channel, threadTs }` → `{ covers }`; a member that does not answer counts as not covering.
+  - The picked member opens it, `POST /api/slack-shared/start { ev }`, through its :Bridge: as §slack.spawn-mention says, with `app: "shared"` in the spawn's `slack` field; when that member is :ThisHost:, or does not answer 200, the :Router: opens it itself.
+  - A :Session: spawned with `slack.app: "shared"` is connected by :ThisHost:'s :SharedApp: :Bridge:; without one there, the spawn fails with 400 `the shared Slack app does not run on this server (slack.shared.members)`.
+  - `fleet slack reply`, `react`, `invite`, the reads and `disconnect` / `reconnect` / `keep` of a :SlackConnection: that :ThisHost:'s :SharedApp: :Bridge: holds go to that :Bridge:.
+  - `GET /api/slack-shared` answers the :SharedApp: :Bridge:'s status with `router: { self, members, prefer, weights, scores, lastPick }`.
+  - On a :WebServer: that is no member, every `/api/slack-shared` route answers 404.
+
+  ***acceptance tests***
+  - With members `a`, `b` and `c`, Slack gives `a` a mention in a new thread of `#ask`; `b` is the least loaded. `a` passes the event to `b` and `c`, asks both whether they cover the thread, then asks `b` to start it: a :Session: opens on `b`, connected to the thread through the :SharedApp:.
+  - A message in a thread a :Session: on `c` follows reaches `a`: `a` passes it on, `c` delivers it to that :Session:, and nothing opens.
+
+> spec: §slack.shared-pick
+- A :MemberScore: is read for every member from its load verdict (`GET /api/load`, §load) and its Claude usage (`GET /api/hosts/<host>/usage`, §usage.cli), each read kept 15 seconds.
+  - `usage`: the higher of the session and weekly windows not scoped to a model, whose reset has not passed, as a share of 100.
+  - `cpu`: the 5-minute load per core divided by 1.5; `memory`: `0` for normal pressure, `0.6` for warn, `1` for critical (Linux: PSI `some` divided by 50); `busy`: working :Session: items divided by `resources.maxBusy` (8 when not said). Each is clamped to 0–1; an unknown part is 0.
+  - `score` is their sum by `weights`, plus `0.5` when the load verdict is `hot`.
+  - Not eligible: the member does not answer (`reachable: false`), its load verdict is `critical`, its session window is at 95 % or more, or its weekly window at 98 % or more; `why` says which.
+- The :Router: picks the eligible member with the lowest `score`; a member within `0.05` of it that `prefer` names for the author wins the tie, else the first by name.
+  - None eligible: the reachable member with the lowest `score`, which holds the mention as §slack.spawn-held says until it has room.
+  - None reachable: the :Router: itself.
+
+  ***acceptance tests***
+  - Member `a` at session 80 % with 5 of 6 sessions working, `b` at 5 % with none, `c` not answering: the mention goes to `b`.
+  - `a` scores `0.30` and `b` `0.32`, `prefer` names `b` for the author: it goes to `b`; with `b` at `0.6` it goes to `a`.
 
 > spec: §slack.spawn-put
 - `PUT /api/slack/spawn` with `{ bridge?, spawn }` changes a Slack :Bridge:'s `slack.spawn` in its :Config: and at once, and answers that :Bridge:'s status.
