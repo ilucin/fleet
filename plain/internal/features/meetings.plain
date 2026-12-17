@@ -63,8 +63,10 @@ requires:
   - The session is busy for 90 s while segments 10, 11 and 12 are transcribed; its queue holds one :TranscriptPrompt: with three lines, from the start of segment 10 to the end of segment 12, typed in once the session is idle.
 
 > spec: §meet.segment-time
-- `PUT /api/memos/recordings/:rec/segments/:n` takes an optional `?at=<ms>`: the segment's start as Unix milliseconds, saved in `meta.json` per segment.
+- `PUT /api/memos/recordings/:rec/segments/:n` takes an optional `?at=<ms>` and `?end=<ms>`: the segment's start and end as Unix milliseconds, saved in `meta.json` per segment.
   - A segment without `at` starts where the previous segment ended, or at `firstSegmentAt` for segment 0.
+  - A segment without `end` ends where the next one starts, else 30 seconds after its start.
+  - The web and iOS recorders send both.
 
 > spec: §meet.ask-route
 - `POST /api/memos/recordings/:rec/ask` with `{ segment, text? }` queues an :AskPrompt: for the :Meeting:'s :Session: and answers `{ queued: true }`.

@@ -220,6 +220,7 @@ final class MeetingRecorder {
         recorder = nil
         segURL = nil
         let at = Int(segStartedAt.timeIntervalSince1970 * 1000)
+        let end = Int(Date().timeIntervalSince1970 * 1000)
         guard ms >= 400 else { try? FileManager.default.removeItem(at: url); return nil }
         let n = seg
         seg += 1
@@ -228,7 +229,7 @@ final class MeetingRecorder {
             guard let self else { return }
             defer { self.pending -= 1; try? FileManager.default.removeItem(at: url) }
             guard let client = self.client, let data = try? Data(contentsOf: url) else { return }
-            let ok = await self.retrying { try await client.putMemoSegment(rec: recId, n: n, audio: data, at: at) }
+            let ok = await self.retrying { try await client.putMemoSegment(rec: recId, n: n, audio: data, at: at, end: end) }
             if ok { self.uploaded = max(self.uploaded, n + 1) }
         }
         return n

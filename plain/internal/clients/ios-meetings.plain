@@ -18,7 +18,7 @@ requires:
 
 > spec: §iosmeet.segments
 - The :IosMeeting: records segments as the web recorder does: a segment ends at the first pause (input level below 0.05 for 300 ms) after 25 seconds, at 35 seconds at the latest, and the next starts at once.
-  - Each ended segment is uploaded with `PUT /api/memos/recordings/<rec>/segments/<n>?at=<start ms>` as `audio/mp4`, one at a time in order; a take shorter than 0.4 s is dropped.
+  - Each ended segment is uploaded with `PUT /api/memos/recordings/<rec>/segments/<n>?at=<start ms>&end=<end ms>` as `audio/mp4`, one at a time in order; a take shorter than 0.4 s is dropped.
   - A failed upload is tried again for about five minutes; the bar shows `upload failed: <error>` meanwhile.
   - The recording id has the form `yyyymmdd-hhmmss-xxxx`.
   - The screen does not lock while it records; an audio interruption (a call) stops it as `End` does.

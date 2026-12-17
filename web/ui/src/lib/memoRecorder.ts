@@ -348,7 +348,7 @@ export function drain(recId: string): Promise<void> {
           }
           continue
         }
-        await api.putMemoSegment(recId, seg, blob, r.starts?.[seg])
+        await api.putMemoSegment(recId, seg, blob, r.starts?.[seg], { end: r.starts?.[seg + 1] ?? r.stoppedAt ?? null })
         await memoStore.dropSegment(recId, seg)
         r = (await memoStore.updateRecording(recId, { uploaded: [...r.uploaded, seg], error: undefined })) ?? r
       }

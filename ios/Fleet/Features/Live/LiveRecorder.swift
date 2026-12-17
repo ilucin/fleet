@@ -273,13 +273,14 @@ final class LiveRecorder {
         segURL = nil
         level = 0
         let at = Int(segStartedAt.timeIntervalSince1970 * 1000)
+        let end = Int(Date().timeIntervalSince1970 * 1000)
         guard seconds >= 0.4 else { try? FileManager.default.removeItem(at: url); return nil }
         let n = seg
         seg += 1
         enqueue { [weak self] in
             defer { try? FileManager.default.removeItem(at: url) }
             guard let self, let client = self.client, let data = try? Data(contentsOf: url) else { return }
-            await self.upload(rec: rec) { try await client.putMemoSegment(rec: rec, n: n, audio: data, at: at) }
+            await self.upload(rec: rec) { try await client.putMemoSegment(rec: rec, n: n, audio: data, at: at, end: end) }
         }
         return n
     }

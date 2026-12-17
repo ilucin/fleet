@@ -267,7 +267,7 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
   }
 
   /** PUT …/recordings/:rec/segments/:n — store the audio, then try to transcribe it. */
-  async function putSegment(rec, n, req, { at = null } = {}) {
+  async function putSegment(rec, n, req, { at = null, end = null } = {}) {
     if (!validRecordingId(rec)) throw new HttpError('invalid recording id', 400);
     if (!Number.isInteger(n) || n < 0 || n >= MAX_SEGMENTS) throw new HttpError('invalid segment number', 400);
     const type = audioType(req.headers?.['content-type']);
@@ -284,6 +284,7 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
       ...meta,
       firstSegmentAt: meta.firstSegmentAt ?? arrived,
       times: { ...(meta.times ?? {}), [n]: Number.isFinite(at) && at > 0 ? at : (meta.times?.[n] ?? null) },
+      ends: { ...(meta.ends ?? {}), [n]: Number.isFinite(end) && end > 0 ? end : (meta.ends?.[n] ?? null) },
     }));
     const prev = n > 0 ? await readOr(path.join(recDir(rec), `${pad(n - 1)}.txt`), '') : '';
     let result;
@@ -306,7 +307,8 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
 
   /**
    * Every stored segment: { n, at, end, text (null: not transcribed), error }. A segment's start is
-   * its `at`, else where the previous one ended; its end is the next one's start, else start + 30 s.
+   * its `at`, else where the previous one ended; its end is its `end`, else the next one's start,
+   * else start + 30 s.
    */
   async function segments(rec) {
     const files = await segmentFiles(rec);
@@ -316,9 +318,10 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
     for (let n = 0; n < count; n++) {
       const given = Number(meta.times?.[n]);
       const at = Number.isFinite(given) && given > 0 ? given : n === 0 ? (meta.firstSegmentAt ?? now()) : out[n - 1].end;
-      if (n > 0 && Number.isFinite(given) && given > 0) out[n - 1].end = at;
+      if (n > 0 && Number.isFinite(given) && given > 0 && !(Number(meta.ends?.[n - 1]) > 0)) out[n - 1].end = at;
       const text = files.has(n) ? await readOr(path.join(recDir(rec), `${pad(n)}.txt`)) : null;
-      out.push({ n, at, end: at + SEGMENT_MS, text: text == null ? null : text.trim(), error: meta.errors?.[n] ?? null, stored: files.has(n) });
+      const ended = Number(meta.ends?.[n]);
+      out.push({ n, at, end: Number.isFinite(ended) && ended > at ? ended : at + SEGMENT_MS, text: text == null ? null : text.trim(), error: meta.errors?.[n] ?? null, stored: files.has(n) });
     }
     return out;
   }

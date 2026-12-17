@@ -107,12 +107,12 @@ function level(): number | null {
 }
 
 /** Upload one segment, in order after the ones before, retried for about five minutes. */
-function upload(rec: string, n: number, blob: Blob, at: number) {
+function upload(rec: string, n: number, blob: Blob, at: number, end: number) {
   uploads = uploads.then(async () => {
     for (let i = 0; ; i++) {
       if (snap.rec !== rec && snap.phase !== 'ending') return
       try {
-        await api.putMemoSegment(rec, n, blob, at)
+        await api.putMemoSegment(rec, n, blob, at, { end })
         if (snap.error?.startsWith('upload failed')) set({ error: null })
         return
       } catch (err) {
@@ -138,7 +138,7 @@ function startSegment() {
   r.ondataavailable = (e) => e.data.size && chunks.push(e.data)
   r.onstop = () => {
     if (!chunks.length) return
-    void upload(rec, n, new Blob(chunks, { type: chunks[0].type || mimeType || 'audio/webm' }), at)
+    void upload(rec, n, new Blob(chunks, { type: chunks[0].type || mimeType || 'audio/webm' }), at, Date.now())
   }
   r.start(1000)
   recorder = r

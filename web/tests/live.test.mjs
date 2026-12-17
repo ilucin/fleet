@@ -143,3 +143,11 @@ test('switched off, or a bad recording id', async () => {
   await assert.rejects(live.handle('../x', 'start', {}), /invalid recording/);
   await assert.rejects(live.handle(REC, 'hold', { hold: true }), /no such live voice/);
 });
+
+test('a segment ends at its own `end` when the recorder sent one, not 30 s after its start', async () => {
+  const s = setup();
+  await s.live.handle(REC, 'start', { host: 'workstation', id: 'abc123' });
+  await s.memos.putSegment(REC, 0, audioReq('seg0'), { at: T0, end: T0 + 12_000 });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(s.texts()[1], /transcript 14:00:00–14:00:12\]/);
+});

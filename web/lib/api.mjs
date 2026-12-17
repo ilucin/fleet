@@ -1964,7 +1964,9 @@ export function createApi({
       if (method !== 'PUT') throw new HttpError('method not allowed', 405);
       if (!(await transcriber?.enabled())) throw new HttpError('voice memos are off: no transcription key on this server', 501);
       const at = Number(url.searchParams.get('at'));
-      return { status: 200, body: await memos.putSegment(decodeURIComponent(m[1]), Number(m[2]), req, { at: Number.isFinite(at) && at > 0 ? at : null }) };
+      const end = Number(url.searchParams.get('end'));
+      const ms = (v) => (Number.isFinite(v) && v > 0 ? v : null);
+      return { status: 200, body: await memos.putSegment(decodeURIComponent(m[1]), Number(m[2]), req, { at: ms(at), end: ms(end) }) };
     }
     m = MEMO_FINISH_ROUTE.exec(url.pathname);
     if (m) {
