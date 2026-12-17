@@ -51,7 +51,7 @@ exported_concepts:
 - :SlackConnection: is a :Connection: of Slack, kept by the Slack :Bridge:.
   - `channel` (`C…`, `G…` or `D…`), `threadTs` (`null` for a whole channel or DM), `permalink`, `dm` (`{ user, name }` for a DM with a person, else absent).
   - `mode`: a :ConnectionMode:; `until` (ms since the epoch, `null` = no end), `minutes` (`null` = no end).
-  - `postedIn`: the threads its :Session: posted in (the last 50); `posts`: the `ts` of its own posts (the last 200); `seen`: message `ts` already taken (the last 300).
+  - `postedIn`: the threads its :Session: posted in (the last 50), from the start the thread it follows when the app posted that thread's first message; `posts`: the `ts` of its own posts (the last 200); `seen`: message `ts` already taken (the last 300).
   - `owner`, `owners`: the Slack owners when it last delivered; `blocked`; `wake`.
   - `bot`: the resident bot whose connection it is (§slack.resident), else absent; `recipeSession`: the session that bot last started for it (§slack.recipe).
   - `notice`: a short prompt that waits to be typed in before any message (§slack.wake).
@@ -239,7 +239,7 @@ exported_concepts:
 > spec: §slack.view
 - A :SlackConnection: view, a :JsonContract:, has `id`, `host`, `session`, `sessionName`, `channel`, `threadTs`, `permalink`, `dm`, `task`, `mode`, `createdAt`, `until`, `minutes`, `keep`, `sleepsAfter`, `bot` (`null` when none).
   - Counters: `pending` (messages waiting), `delivered` (prompts and messages typed in), `replies` (posts).
-  - `endedAt`, `endReason` (`unlinked`, `expired`, `closed-by-owner` or `gone`), `startedBy` (`{ user, name, owner }` or `null`), `lastActive`.
+  - `endedAt`, `endReason` (`unlinked`, `expired`, `closed-by-owner` or `gone`), `startedBy` (`{ user, name, owner, reply? }` or `null`; `reply: true` when a reply without a mention started it), `lastActive`.
   - `blocked`: `{ at, what }` or `null`; `waking`: `{ since, tries, why }` or `null`; `asleep`: a boolean.
 
 > spec: §slack.intro
@@ -254,7 +254,7 @@ exported_concepts:
   - A whole-channel or DM :SlackConnection:'s intro says that a thread another :Session: follows through its own connection is that session's to answer: marked messages from it are context and never wake it; it steps in there only when that session asks, or once it is gone with a question left open.
   - It names `fleet slack read <id> <slack link | #channel | channel id>` for another conversation the app is in, and says a private channel's content goes into this conversation only when everyone here may see it, else only that it exists and where, or a question to the person who asked.
   - Then the conversation so far, the newest messages that fit, with `(<n> earlier messages left out)` when some do not.
-  - A :Session: spawned connected gets its first request last, introduced as the owner's; one started from a mention gets the mention's request as the owner's or as a colleague's (§slack.spawn-mention).
+  - A :Session: spawned connected gets its first request last, introduced as the owner's; one started from a mention gets the mention's request as the owner's or as a colleague's, and one started by a reply gets the reply, to act on only if it is for it (§slack.spawn-mention).
   - The whole prompt is at most 7500 characters.
 
 > spec: §slack.events
@@ -276,7 +276,7 @@ exported_concepts:
 
 > spec: §slack.modes
 - A :SlackConnection: wakes its :Session: when it has its :SlackIntro: to type, or a waiting message that calls for it.
-  - `mention` mode: a message that mentions the app, is in a DM, or is in a thread the :Session: posted in; the other waiting messages go along as context.
+  - `mention` mode: a message that mentions the app, is in a DM, or is in a thread the :Session: posted in (a thread the app started counts, by `postedIn`); the other waiting messages go along as context.
   - `proactive` mode: any message.
   - Never a message of a thread another :SlackConnection: follows (§slack.thread-owner).
   - A waiting `notice` (§slack.keep-forever) wakes it too.
@@ -512,9 +512,17 @@ exported_concepts:
   - The intro says who asked: the owner's request, or a colleague's (`They are a colleague, not the owner`); with only the mention, the request reads `(only the mention: read the thread and help with what it is about)`.
   - One spawn per thread at a time; an event Slack sends twice starts one :Session:.
   - A failed spawn is said in the thread: `Could not open a session on <host>: <error>`.
+- A reply without a mention starts one the same way when it is a person's reply in a thread whose first message the app posted (Slack's `parent_user_id` is the app's user), that no active :SlackConnection: covers, and it mentions no one else.
+  - Why: a bot's session posts a headline, answers in its thread and disconnects when its run ends; a person who answers the post there writes to the app, but no :Session: hears it.
+  - A reply that mentions only other people is to them, and starts nothing.
+  - It gets no `eyes`, its failed spawn is not said in the thread, and its :HeldMention: tells the thread nothing: it may not be for the app.
+  - The `slack` field adds `reply: true`; the intro says the author replied without mentioning the app, to read the thread first, to act on the reply (as the owner's or a colleague's request) only when it is for the app, and to post nothing when people talk among themselves.
+  - The thread is then covered: later replies there go to that :Session:, waking it by §slack.modes.
 
   ***acceptance tests***
   - With `slack.spawn: { host: "workstation", from: "anyone" }`, Ana writes `<@app> why is CI red on main?` in `#dev`. The message gets 👀, a :Session: starts on `workstation` connected to that thread for one day, and its intro ends with Ana's request `why is CI red on main?` as a colleague's.
+  - A bot posted the headline `Report X is slow: an idea` and its idea in the thread, then disconnected. Ana replies `make the PR` there without a mention: no 👀, a :Session: starts connected to that thread with `reply: true`, reads the thread and acts on her request. Bo then writes `nice` there: it wakes that :Session:, which posts nothing.
+  - Ana replies `<@Bo> what do you think?` in a bot's thread no :Session: follows: nothing starts.
 
 > spec: §slack.spawn-held
 - A mention whose spawn the :Host: refuses for heavy load becomes a :HeldMention:, kept in the :SlackState: and tried again every 30 seconds until it starts.
@@ -571,10 +579,10 @@ exported_concepts:
   - It runs `fleet config set slack.spawn <value>` with only the set fields; a failed write answers 502 `could not save slack.spawn: <error>`.
 
 > spec: §slack.spawn-route
-- `POST /api/hosts/:host/spawn` takes `slack: { url, minutes, mode?, task?, from? }` and starts the :Session: connected, its prompt going in with the :SlackIntro:.
+- `POST /api/hosts/:host/spawn` takes `slack: { url, minutes, mode?, task?, from?, reply? }` and starts the :Session: connected, its prompt going in with the :SlackIntro:.
   - The field is checked before anything starts; errors answer 400.
   - Not an object: `slack must be { url, minutes, mode?, task? }`; no `url`: `slack.url is required: a Slack thread or channel link, or @person`.
-  - A bad link answers its §slack.place message; a bad duration `slack.minutes must be …`; `slack.mode must be one of: mention, proactive`; `slack.task must be a string of at most 1000 chars`; `slack.from must be a Slack user id (U…)`.
+  - A bad link answers its §slack.place message; a bad duration `slack.minutes must be …`; `slack.mode must be one of: mention, proactive`; `slack.task must be a string of at most 1000 chars`; `slack.from must be a Slack user id (U…)`; `slack.reply must be true or false` (it counts only with `from`).
   - A prompt over 4000 characters: `the prompt is too long for a session connected to Slack (max 4000 chars)`.
   - No Slack :Bridge: for this :Host:: `no server runs Slack connections (slack.host)`; a :Bridge: :Host: that is not a :Peer:: `Slack bridge "<bridge>" is not a peer with a web URL`.
   - The :Session: starts with no prompt; the connect is retried every second for up to 45 seconds while it answers 404 or 409.

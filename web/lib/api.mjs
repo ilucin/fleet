@@ -743,9 +743,10 @@ export function createApi({
   }
 
   /**
-   * `slack` on a spawn: `{ url, minutes, mode?, task?, from? }` — the session starts linked. Checked
-   * before anything opens; only the bridge's own host links its sessions. `from`: the Slack user
-   * whose mention started it (`slack.spawn`) — the prompt is their request, not the owner's.
+   * `slack` on a spawn: `{ url, minutes, mode?, task?, from?, reply? }` — the session starts linked.
+   * Checked before anything opens; only the bridge's own host links its sessions. `from`: the Slack
+   * user whose mention started it (`slack.spawn`) — the prompt is their request, not the owner's;
+   * `reply`: it was a reply without a mention in a thread the app started, maybe not for it.
    */
   function spawnSlackRequest(raw, prompt) {
     if (raw == null) return null;
@@ -776,7 +777,8 @@ export function createApi({
     if (raw.task != null && (typeof raw.task !== 'string' || raw.task.trim().length > MAX_TASK)) throw new HttpError(`slack.task must be a string of at most ${MAX_TASK} chars`, 400);
     if (prompt.trim().length > MAX_FIRST) throw new HttpError(`the prompt is too long for a session connected to Slack (max ${MAX_FIRST} chars)`, 400);
     if (raw.from != null && (typeof raw.from !== 'string' || !/^[UW][A-Z0-9]+$/.test(raw.from))) throw new HttpError('slack.from must be a Slack user id (U…)', 400);
-    return { url, minutes, mode: raw.mode ?? undefined, task: raw.task?.trim() || undefined, ...(raw.from ? { firstFrom: raw.from } : {}), ...(raw.app ? { app: raw.app } : {}) };
+    if (raw.reply != null && typeof raw.reply !== 'boolean') throw new HttpError('slack.reply must be true or false', 400);
+    return { url, minutes, mode: raw.mode ?? undefined, task: raw.task?.trim() || undefined, ...(raw.from ? { firstFrom: raw.from } : {}), ...(raw.from && raw.reply ? { firstReply: true } : {}), ...(raw.app ? { app: raw.app } : {}) };
   }
 
   /** Link a session of this host: by the bridge here, else through the bridge's host (`slack.host`). */

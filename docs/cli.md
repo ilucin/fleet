@@ -206,6 +206,10 @@ connects itself (`fleet slack connect <url> --for 2h`).
 (`fleet config set slack.spawn.host <host>`, `.dir`, `.model`, `.minutes` (default `forever`), `.from`
 (`anyone` or user ids; default you only)), mentioning the app in a channel thread no session
 follows opens a new session on that host, connected to the thread, the message as its first request.
+A reply without a mention opens one too when the thread's first message is the app's (a bot's
+headline, whose session has disconnected) and the reply mentions nobody else: the session reads the
+thread and answers only if the reply is for it. A session connected to a thread the app started is
+woken by every reply there, as in a thread it posted in.
 Such a session may change its own connection within its channel (`fleet slack connect` to the whole
 channel, e.g. when asked to follow it, or to another thread of it); any other channel or DM is
 refused, only you connect it there ([spec](../plain/internal/core/slack-connections.plain)). The web UI's Settings → Slack turns it on and off per

@@ -1341,6 +1341,58 @@ test('a session started by a colleague\'s mention: its intro says who asked, and
   assert.match(own.sent[0].text, /The owner \(Owner, UOWNER\) started this session from Slack[^]*\(only the mention: read the thread/);
 });
 
+test('slack.spawn: a reply without a mention in a thread the app started opens a session; chatter to others and other threads do not', async (t) => {
+  const spawns = [];
+  const fx = fixture(t, {
+    settings: { owner: 'UOWNER', spawn: { minutes: 'forever', from: 'anyone' } },
+    spawn: async (host, body) => (spawns.push({ host, body }), { name: 'job' }),
+  });
+  const reply = (ts, text, extra = {}) => ({ type: 'message', channel: 'C0123ABCDEF', ts, thread_ts: THREAD, user: 'U1', text, ...extra });
+  // A thread a person started, a reply that mentions only someone else, the app's own reply, a top-level message: nothing.
+  await fx.bridge.handleEvent(reply('1792778400.000001', 'looks fine', { parent_user_id: 'UOWNER' }));
+  await fx.bridge.handleEvent(reply('1792778400.000002', '<@UOWNER> what do you think?', { parent_user_id: 'UBOT' }));
+  await fx.bridge.handleEvent(reply('1792778400.000003', 'done', { parent_user_id: 'UBOT', user: 'UBOT', bot_id: 'B1' }));
+  await fx.bridge.handleEvent({ type: 'message', channel: 'C0123ABCDEF', ts: '1792778400.000004', user: 'U1', text: 'hi all' });
+  await settle();
+  assert.equal(spawns.length, 0);
+
+  // A reply in a thread the app started: a session opens, marked as from a reply; no 👀 (it may not be for the app).
+  await fx.bridge.handleEvent(reply('1792778400.000005', 'Ajde slozi PR', { parent_user_id: 'UBOT' }));
+  await settle();
+  assert.equal(spawns.length, 1);
+  assert.equal(spawns[0].body.prompt, 'Ajde slozi PR');
+  assert.equal(spawns[0].body.slack.from, 'U1');
+  assert.equal(spawns[0].body.slack.reply, true);
+  assert.ok(!fx.slack.calls.some((c) => c.method === 'reactions.add' && c.params.timestamp === '1792778400.000005'));
+
+  // A failed spawn for a reply is not said in the thread.
+  const failing = fixture(t, { settings: { owner: 'UOWNER', spawn: { from: 'anyone' } }, spawn: async () => { throw new Error('nope'); } });
+  await failing.bridge.handleEvent(reply('1792778400.000006', 'and this?', { parent_user_id: 'UBOT' }));
+  await settle();
+  assert.ok(!failing.slack.calls.some((c) => c.method === 'chat.postMessage'));
+});
+
+test('a session linked to a thread the app started: replies there wake it; one opened by a reply says so in its intro', async (t) => {
+  const fx = fixture(t);
+  fx.slack.handlers['conversations.replies'] = () => ({
+    messages: [
+      { ts: THREAD, user: 'UBOT', bot_id: 'B1', text: 'Report X is slow: an idea' },
+      { ts: '1792777200.000001', thread_ts: THREAD, user: 'U1', text: 'Ajde slozi PR' },
+    ],
+  });
+  const l = await fx.bridge.link({ session: SID, url: URL_, minutes: 'forever', host: 'h', first: 'Ajde slozi PR', firstFrom: 'U1', firstReply: true });
+  assert.deepEqual(l.startedBy, { user: 'U1', name: 'Alex', owner: false, reply: true });
+  await fx.bridge.tick();
+  assert.match(fx.sent[0].text, /Alex \(U1\) replied in this thread, which this Slack app started, without mentioning you[^]*a colleague's request \(they are not the owner\)[^]*post nothing and end your turn\. The reply:\nAjde slozi PR$/);
+  // It has not posted, yet a reply without a mention wakes it: the app started the thread.
+  fx.advance(10_000);
+  await fx.bridge.handleEvent(msg(1, 'and the tests too'));
+  await fx.bridge.tick();
+  assert.equal(fx.sent.length, 2);
+  assert.match(fx.sent[1].text, /in a thread you posted in — answer only if it is for you/);
+  await assert.rejects(fx.bridge.link({ session: OTHER, url: CHANNEL_URL, minutes: 5, host: 'h', firstFrom: 'U1', firstReply: 'yes' }), /firstReply must be true or false/);
+});
+
 test('config slack.spawn: defaults, from, and what it refuses', () => {
   const cfg = (spawn) => normalizeConfig({ self: 'workstation', slack: { host: 'workstation', owner: 'UOWNER', spawn } }, { env: {}, home: '/home/tester' }).slack;
   assert.equal(cfg(undefined).spawn, null);

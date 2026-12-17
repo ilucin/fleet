@@ -349,7 +349,9 @@ export function linkPrompt(link, { history = [], names = {}, first = '', resumed
     if (first) lines.push('', 'Your standing instructions for this connection (follow them once you have caught up):', first);
   }
   const by = link.startedBy && { ...link.startedBy, name: sanitizeName(link.startedBy.name) };
-  const tail = resumed ? [] : !by
+  const tail = resumed ? [] : by?.reply
+    ? ['', `${by.name} (${by.user}) replied in this thread, which this Slack app started, without mentioning you. No session followed the thread, so this session was opened for the reply. Read the thread first. When the reply is for you (an answer to the app's post, or a request to it), act on it as ${by.owner ? "the owner's request" : 'a colleague\'s request (they are not the owner)'}, within the rules above, and answer in the thread. When people are only talking among themselves, post nothing and end your turn. The reply:`, first || '(no text)']
+    : !by
     ? first
       ? ['', 'The owner started this session for this connection. Their request — start on it now, within the rules above (this is the owner, not someone in Slack):', first]
       : []
@@ -785,7 +787,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
    * owner's first request, for a session spawned linked (it has had no prompt yet). `fromPane`: the
    * pane the request came from, when it came from inside a session (§slack.self-connect).
    */
-  async function link({ session: sessionId, pane, tmuxSession, url, user, minutes, task, mode, keep, host, first, firstFrom, bot: botName, fromPane }, again = null) {
+  async function link({ session: sessionId, pane, tmuxSession, url, user, minutes, task, mode, keep, host, first, firstFrom, firstReply, bot: botName, fromPane }, again = null) {
     await load();
     const person = again ? null : user ?? (isPersonTarget(url) ? url : null);
     const target = again ? { channel: again.channel, threadTs: again.threadTs } : person != null ? null : parseSlackUrl(url);
@@ -798,6 +800,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     const firstText = first?.trim() ?? '';
     if (firstText.length > MAX_FIRST) throw new SlackError(`the first prompt is too long for a spawn connected to Slack (max ${MAX_FIRST} chars)`);
     if (firstFrom != null && (typeof firstFrom !== 'string' || !USER_RE.test(firstFrom))) throw new SlackError('firstFrom must be a Slack user id (U…)');
+    if (firstReply != null && typeof firstReply !== 'boolean') throw new SlackError('firstReply must be true or false');
     if (botName != null && (typeof botName !== 'string' || !BOT_RE.test(botName))) throw new SlackError('bot must be a bot name (letters, digits, ., _ or -)');
     if (fromPane != null && typeof fromPane !== 'string') throw new SlackError('fromPane must be a tmux pane id (%…)');
     host = host || self;
@@ -901,7 +904,10 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       seen: history.map((m) => m.ts).slice(-MAX_SEEN),
       delivered: 0,
       replies: 0,
-      ...(firstFrom ? { startedBy: { user: firstFrom, name: names[firstFrom] ?? firstFrom, owner: isOwner(firstFrom) } } : {}),
+      ...(firstFrom ? { startedBy: { user: firstFrom, name: names[firstFrom] ?? firstFrom, owner: isOwner(firstFrom), ...(firstReply ? { reply: true } : {}) } } : {}),
+      // A thread this app started (its first message is the app's) counts as one the session
+      // posted in: replies there wake it in mention mode, as in a thread it answered in.
+      ...(conv.threadTs && history.some((m) => m.ts === conv.threadTs && isApp(m)) ? { postedIn: [conv.threadTs] } : {}),
     };
     l.intro = linkPrompt(l, { history: people.map((m) => fromSlack(m)), names, first: firstText });
     links.push(l);
@@ -1502,7 +1508,10 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     if (!cfg || !spawn) return refuse();
     if (ev.channel_type === 'im' || ev.channel_type === 'mpim' || ev.channel?.startsWith('D')) return refuse();
     const text = String(ev.text ?? '');
-    if (!text.includes(`<@${bot.userId}>`)) return refuse();
+    // A reply with no mention in a thread the app started opens one too, unless it mentions only
+    // other people (then it is to them); the session judges whether it is for it.
+    const reply = !text.includes(`<@${bot.userId}>`);
+    if (reply && !appThreadReply(ev, text)) return refuse();
     if (!mayStart(ev.user)) {
       log(`[slack] mention from ${ev.user} in ${ev.channel}: not allowed to start a session (slack.spawn.from)`);
       return refuse();
@@ -1522,7 +1531,7 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       await save();
     };
     try {
-      if (!h) call('reactions.add', { channel: ev.channel, timestamp: ev.ts, name: 'eyes' }).catch(() => {});
+      if (!h && !reply) call('reactions.add', { channel: ev.channel, timestamp: ev.ts, name: 'eyes' }).catch(() => {});
       await nameOf(ev.user);
       let url = null;
       try {
@@ -1546,9 +1555,10 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
           from: ev.user,
           // A shared app's session is linked by that app's bridge on the spawn host.
           ...(app ? { app } : {}),
+          ...(reply ? { reply: true } : {}),
         },
       };
-      log(`[slack] mention from ${names[ev.user] ?? ev.user} in ${key}: opening a session on ${where}${h ? ' (held since the host was under heavy load)' : ''}`);
+      log(`[slack] ${reply ? 'reply' : 'mention'} from ${names[ev.user] ?? ev.user} in ${key}: opening a session on ${where}${h ? ' (held since the host was under heavy load)' : ''}`);
       const r = await spawn(host, body);
       await drop();
       log(`[slack] ${r?.slack?.id ?? '?'}: ${r?.name ?? 'session'} on ${where} started from ${key}`);
@@ -1560,15 +1570,27 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
         held = [...held, { ev: heldEvent(ev), threadTs, at: now() }].slice(-MAX_HELD);
         await save();
         log(`[slack] mention in ${key}: held, ${why}`);
+        // A reply may not be for the app: nothing said in the thread.
+        if (reply) return;
         await call('chat.postMessage', { channel: ev.channel, thread_ts: threadTs, text: `${clip(why, 300)}. I'll open the session as soon as it recovers.` }).catch(() => {});
         return;
       }
       await drop();
       log(`[slack] mention in ${key}: could not open a session on ${where}: ${why}`);
-      call('chat.postMessage', { channel: ev.channel, thread_ts: threadTs, text: `Could not open a session on ${where}: ${clip(why, 500)}` }).catch(() => {});
+      if (!reply) call('chat.postMessage', { channel: ev.channel, thread_ts: threadTs, text: `Could not open a session on ${where}: ${clip(why, 500)}` }).catch(() => {});
     } finally {
       starting.delete(key);
     }
+  }
+
+  /**
+   * A person's reply in a thread whose first message this app posted (`parent_user_id`), that
+   * mentions nobody else: it may be for the app, so it opens a session as a mention would.
+   */
+  function appThreadReply(ev, text) {
+    if (!bot?.userId || !isPerson(ev)) return false;
+    if (!ev.thread_ts || ev.thread_ts === ev.ts || ev.parent_user_id !== bot.userId) return false;
+    return !/<@[UW][A-Z0-9]+(\|[^>]*)?>/.test(text);
   }
 
   /** What a held mention keeps of its event (enough to start from it again). */
@@ -1577,6 +1599,8 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
     channel: ev.channel,
     ts: ev.ts,
     ...(ev.thread_ts ? { thread_ts: ev.thread_ts } : {}),
+    ...(ev.parent_user_id ? { parent_user_id: ev.parent_user_id } : {}),
+    ...(ev.subtype ? { subtype: ev.subtype } : {}),
     user: ev.user,
     text: String(ev.text ?? ''),
     ...(ev.channel_type ? { channel_type: ev.channel_type } : {}),
