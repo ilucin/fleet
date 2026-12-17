@@ -3,7 +3,7 @@
 // chat, reads new replies aloud once the user is quiet, with the mic paused (§live.read-aloud), and
 // sees Answer through.
 import { useEffect, useRef } from 'react'
-import { HandIcon, Loader2Icon, MicIcon, MicOffIcon, PauseCircleIcon, Volume2Icon, VolumeOffIcon, XIcon } from 'lucide-react'
+import { Loader2Icon, MicIcon, MicOffIcon, PauseCircleIcon, SendIcon, Volume2Icon, VolumeOffIcon, XIcon } from 'lucide-react'
 import { useLocation } from 'wouter'
 import { api } from '@/api/client'
 import type { Message } from '@/api/types'
@@ -31,24 +31,40 @@ function liveStatus(l: LiveSnapshot): string {
   return 'Listening'
 }
 
-/** Hold while not held and the mic is on; Answer while held or the mic is paused (§live.hold-answer). */
-function HoldAnswer({ live }: { live: LiveSnapshot }) {
+/** Hold and Send now (§live.hold-answer): Hold makes the server gather and send nothing (pressed
+ *  while held); Send now, always there while the Live runs, cuts the segment and asks at once. */
+function HoldSend({ live }: { live: LiveSnapshot }) {
   const speech = useSpeechPlayer()
-  const answer = live.held || !live.micOn
+  const running = live.phase === 'running'
   return (
-    <Button
-      size="sm"
-      variant={answer ? 'default' : 'secondary'}
-      disabled={live.phase !== 'running'}
-      onClick={() => {
-        speech.unlock()
-        void (answer ? answerLive() : holdLive())
-      }}
-      title={answer ? 'Answer: send what you said and get the answer now' : 'Hold: keep talking, nothing is sent until Answer'}
-    >
-      {answer ? <HandIcon /> : <PauseCircleIcon />}
-      {answer ? 'Answer' : 'Hold'}
-    </Button>
+    <>
+      <Button
+        size="sm"
+        variant={live.held ? 'outline' : 'secondary'}
+        disabled={!running || live.held}
+        aria-pressed={live.held}
+        onClick={() => {
+          speech.unlock()
+          void holdLive()
+        }}
+        title={live.held ? 'Holding: nothing is sent until Send now' : 'Hold: keep talking, nothing is sent until Send now'}
+      >
+        <PauseCircleIcon />
+        {live.held ? 'Holding' : 'Hold'}
+      </Button>
+      <Button
+        size="sm"
+        disabled={!running}
+        onClick={() => {
+          speech.unlock()
+          void answerLive()
+        }}
+        title="Send now: send what you said and get the answer now"
+      >
+        <SendIcon />
+        Send now
+      </Button>
+    </>
   )
 }
 
@@ -133,7 +149,7 @@ export function LiveBar({ compact = false, desktop = false }: { compact?: boolea
             ) : null}
           </>
         ) : null}
-        <HoldAnswer live={live} />
+        <HoldSend live={live} />
         <Button
           variant="outline"
           size="icon-sm"

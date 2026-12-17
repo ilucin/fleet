@@ -1,5 +1,5 @@
 ---
-description: "Live voice (opt-in, `web.features.live`): a meeting without the memo. The session itself hears the user's speech as transcript chunks of a chosen length (10–60 s), works through subagents and answers in the chat; the Live bar with the mic switch, the chunk slider, Hold/Answer, the read-aloud switch and X; one Live per device, kept while other screens are shown, deleted when it ends."
+description: "Live voice (opt-in, `web.features.live`): a meeting without the memo. The session itself hears the user's speech as transcript chunks of a chosen length (10–60 s), works through subagents and answers in the chat; the Live bar with the mic switch, the chunk slider, Hold, Send now, the read-aloud switch and X; one Live per device, kept while other screens are shown, deleted when it ends."
 key: live
 import:
   - internal/fleet
@@ -32,7 +32,7 @@ requires:
 - The Live routes are `POST /api/live/<rec>/` followed by `start`, `hold`, `beat` or `end`, served by the :WebServer: the browser talks to, like every memo route (§memos.availability).
   - Another method answers 405 `method not allowed`; another path under `/api/live/` answers 404 `not found`.
   - A `<rec>` not in the form of a recording id answers 400 `invalid recording`; `hold`, `beat` or `end` for a `<rec>` that is no running :Live: answers 404 `no such live voice`.
-  - Segments go to the memo segment route (§memos.segment-route, §meet.segment-time), and Answer to the meeting ask route (§meet.ask-route).
+  - Segments go to the memo segment route (§memos.segment-route, §meet.segment-time), and Send now to the meeting ask route (§meet.ask-route).
 
 > spec: §live.start
 - `POST /api/live/<rec>/start` with `{ host, id }` makes `<rec>` a :Live: linked to that :Session: and answers `{ rec, session }`.
@@ -94,7 +94,7 @@ requires:
   - With :ChunkLength: 20, the :User: talks for 60 seconds without a pause of 1.5 seconds: segment 0 ends at 50 s.
 
 > spec: §live.bar
-- The :LiveBar: shows a red dot, the :Session:'s title, the elapsed time, a status line, the Hold/Answer button and X.
+- The :LiveBar: shows a red dot, the :Session:'s title, the elapsed time, a status line, Hold, `Send now` and X.
   - On the :Session:'s own screen it adds the mic switch, the :ChunkLength: slider (`Chunk: <n> s`) and the read-aloud switch; the message box stays below it.
   - On other screens the title opens the :Session:.
   - X ends the :Live: (§live.end) and stops the mic and the reading.
@@ -105,14 +105,15 @@ requires:
   - A paused :Live: keeps running: the :Session: keeps working and answering, and `…/beat` keeps it from ending.
 
 > spec: §live.hold-answer
-- The Hold/Answer button reads `Hold` while the :Live: is not held and the mic is on, and `Answer` while it is held or the mic is paused.
-  - `Hold` holds the :Live: (`…/hold` `{ hold: true }`); recording goes on.
-  - `Answer` ends the segment being recorded (and starts the next while the mic is on), then posts the ask route with that segment and no text; the :Live: is no longer held.
-  - After `Answer` the status line reads `Fleet is answering…` until the :Session:'s next final reply after the ask prompt, as §meet.ask-turn finds it.
+- The bar has a `Hold` button and a `Send now` button; `Send now` can be tapped whenever the :Live: runs, held or not, mic on or paused.
+  - `Hold` holds the :Live: (`…/hold` `{ hold: true }`); recording goes on. While held it shows pressed (`Holding` on the web) and cannot be tapped: only `Send now` lets the hold go.
+  - `Send now` ends the segment being recorded (and starts the next while the mic is on), then posts the ask route with that segment and no text; the :Live: is no longer held.
+  - After `Send now` the status line reads `Fleet is answering…` until the :Session:'s next final reply after the ask prompt, as §meet.ask-turn finds it.
 
   ***acceptance tests***
-  - The :User: taps `Hold` after segment 5 and talks for 90 seconds; segments 6–9 are transcribed and nothing reaches the :Session:; then they tap `Answer`, segment 10 is cut and the :Session: gets one `[Fleet live <rec> · ask]` with the lines of segments 6–10.
-  - Tapping `Hold` and then `Answer` at once sends what was said so far as an ask.
+  - The :User: taps `Hold` after segment 5 and talks for 90 seconds; segments 6–9 are transcribed and nothing reaches the :Session:; then they tap `Send now`, segment 10 is cut and the :Session: gets one `[Fleet live <rec> · ask]` with the lines of segments 6–10.
+  - Tapping `Hold` and then `Send now` at once sends what was said so far as an ask.
+  - While the :Live: is not held, the :User: finishes a thought 5 seconds into a 20-second chunk and taps `Send now`; the segment is cut there and the :Session: gets the ask at once.
 
 > spec: §live.read-aloud
 - The read-aloud switch is kept on the device as `fleet.live.speak`: off at first in the :WebUi:, on at first in the iOS app.
