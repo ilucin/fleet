@@ -68,9 +68,11 @@ import:
 - After the restart, the :DeployScript: asks `http://127.0.0.1:<port>/api/health` once a second, `<port>` being `fleet config get web.port` or `7777`.
   - An answer prints `deploy: web server up on :<port>` and the script exits 0; this line is the sign that a deploy is live.
   - No answer within 30 tries fails with `deploy: the web server did not answer on :<port> within 30s`, exit 1.
+  - Before that line it asks `GET /api/settings` once; a 503 (the web auth token is not readable) fails with `deploy: the web server is up on :<port> but answers 503: <body>`, exit 1, without the line.
 
   ***acceptance tests***
   - On a host whose clean `main` checkout is one commit behind and runs the `fleet.web` agent, `ssh workstation '~/Code/project/scripts/deploy.sh'` pulls, builds, installs, restarts the agent and ends with `deploy: web server up on :7777`.
+  - On a host with `web.auth.keychain` set and that Keychain locked, the deploy ends with `deploy: the web server is up on :7777 but answers 503: {"error":"web.auth: the token is not readable from the Keychain (missing, or the Keychain is locked)"}`, exit 1.
 
 > spec: §install.deploy-all
 - The :DeployAll: reads the :Host: list from `$FLEET_CONFIG`, else `~/.config/fleet/config.json`, and deploys all of them in parallel.

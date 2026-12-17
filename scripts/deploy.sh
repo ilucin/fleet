@@ -89,4 +89,11 @@ until curl -fsS "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; do
   fi
   sleep 1
 done
+# /api/health stays open while every other route answers 503 because web.auth's token is not
+# readable (a locked Keychain, no token file): a deploy that ends there is not live, so say so.
+code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/settings")
+if [ "$code" = 503 ]; then
+  echo "deploy: the web server is up on :$port but answers 503: $(curl -s "http://127.0.0.1:$port/api/settings" | head -c 300)" >&2
+  exit 1
+fi
 say "web server up on :$port"
