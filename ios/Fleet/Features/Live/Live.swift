@@ -13,7 +13,7 @@ enum Live {
     /// A chunk ends at the first pause after its length, at its length plus this at the latest.
     static let chunkGrace: TimeInterval = 10
     /// A segment with less speech than this is sent as silent: not transcribed.
-    static let minVoiced: TimeInterval = 0.4
+    static let minVoiced: TimeInterval = 0.2
     /// The read-aloud switch (§iosliv.read-aloud): on at first on iOS.
     static let speakKey = "fleet.live.speak"
     /// `…/beat` while a Live runs (§live.abandoned).

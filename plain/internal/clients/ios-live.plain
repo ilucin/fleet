@@ -26,7 +26,7 @@ requires:
 > spec: §iosliv.segments
 - The :IosLive: records segments as a meeting on the phone does (§iosmeet.segments), with the web's lengths (§live.recorder): a segment ends at the first pause after the chunk length, at the chunk length plus 10 seconds at the latest.
   - The chunk length is kept on the device as `fleet.live.chunkSec`, 10–60 s in steps of 5, 20 at first.
-  - A segment with less than 400 ms above silence is uploaded with `?silent=1`, as on the web.
+  - A segment with less than 200 ms above silence is uploaded with `?silent=1`, as on the web.
   - It posts `…/beat` every 60 seconds while it runs.
   - An audio interruption (a call) pauses the mic; it does not end the :IosLive:.
 

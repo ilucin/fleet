@@ -16,7 +16,7 @@ import { pickMimeType } from '@/lib/voice'
 const BITRATE = 48000
 const SILENCE_LEVEL = 0.05
 /** A segment with less speech than this is sent as silent: not transcribed (§live.recorder). */
-const MIN_VOICED_MS = 400
+const MIN_VOICED_MS = 200
 const BEAT_MS = 60_000
 const RETRY_MS = [2000, 5000, 15000, 30000, 60000, 60000, 60000, 60000]
 /** A segment shorter than this is not sent (a cut right after a resume). */
