@@ -2229,6 +2229,18 @@ export function createSlackBridge({ settings = {}, self = null, call, socket = n
       if (!bot) await whoami().catch(() => {});
       await startFromMention(ev, ev.thread_ts ?? ev.ts);
     },
+    /**
+     * Whether a channel message may open a session (§slack.spawn-mention): a mention of the app,
+     * or a person's reply without one in a thread the app started that mentions nobody else.
+     */
+    async opens(ev) {
+      if (ev?.type !== 'message' || ev.channel_type === 'im' || ev.channel_type === 'mpim' || String(ev.channel ?? '').startsWith('D')) return false;
+      await load();
+      if (!bot) await whoami().catch(() => {});
+      if (!bot?.userId) return false;
+      const text = String(ev.text ?? '');
+      return text.includes(`<@${bot.userId}>`) ? isPerson(ev) : appThreadReply(ev, text);
+    },
     /** Whether an active link here covers the thread (or the whole channel / DM). */
     async covers(channel, threadTs) {
       await load();

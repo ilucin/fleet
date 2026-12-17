@@ -544,7 +544,7 @@ exported_concepts:
 > spec: §slack.shared-route
 - The :Router: passes every message event on to every other member, `POST /api/slack-shared/event { ev }`, without waiting for them, and delivers it to its own :SlackConnection: items.
   - A member delivers an event passed on to it to its own :SlackConnection: items only; it never opens a :Session: from it.
-  - A message from a person that mentions the app in a channel (not a DM, not an edit) may open a :Session:: when no member's active :SlackConnection: covers its thread, the :Router: picks a member (§slack.shared-pick).
+  - A message from a person in a channel (not a DM, not an edit) that would open a :Session: by §slack.spawn-mention, a mention of the app or a reply without one in a thread the app started, may open one: when no member's active :SlackConnection: covers its thread, the :Router: picks a member (§slack.shared-pick).
   - Whether another member covers it: `POST /api/slack-shared/covers { channel, threadTs }` → `{ covers }`; a member that does not answer counts as not covering.
   - The picked member opens it, `POST /api/slack-shared/start { ev }`, through its :Bridge: as §slack.spawn-mention says, with `app: "shared"` in the spawn's `slack` field; when that member is :ThisHost:, or does not answer 200, the :Router: opens it itself.
   - A :Session: spawned with `slack.app: "shared"` is connected by :ThisHost:'s :SharedApp: :Bridge:; without one there, the spawn fails with 400 `the shared Slack app does not run on this server (slack.shared.members)`.
@@ -554,6 +554,7 @@ exported_concepts:
 
   ***acceptance tests***
   - With members `a`, `b` and `c`, Slack gives `a` a mention in a new thread of `#ask`; `b` is the least loaded. `a` passes the event to `b` and `c`, asks both whether they cover the thread, then asks `b` to start it: a :Session: opens on `b`, connected to the thread through the :SharedApp:.
+  - A person replies, without mentioning the app, in a thread the :SharedApp: started and no member follows; `b` is the least loaded: a :Session: opens on `b` for the reply, as §slack.spawn-mention says.
   - A message in a thread a :Session: on `c` follows reaches `a`: `a` passes it on, `c` delivers it to that :Session:, and nothing opens.
 
 > spec: §slack.shared-pick

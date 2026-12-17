@@ -220,7 +220,8 @@ for machines that are meant to be the same (shared sheds), people talk to one ap
 machine. Every member host runs a second bridge for it, next to its own, with the tokens
 `SLACK_SHARED_BOT_TOKEN` / `SLACK_SHARED_APP_TOKEN`, and opens a Socket Mode connection. Slack hands
 each event to one connection, any one; that member passes it on to the others (each delivers it to
-its own connections) and, for a mention in a thread no member follows, opens the session on the
+its own connections) and, for a mention in a thread no member follows (or a reply without one in a
+thread the app started, §slack.spawn-mention), opens the session on the
 least loaded member: Claude usage (session and weekly), load per core, memory pressure and working
 sessions, weighed by `weights`; a member whose load is critical or whose usage is full is skipped.
 Members must reach each other's web servers (`hosts.<member>.web`).

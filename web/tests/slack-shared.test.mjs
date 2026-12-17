@@ -76,6 +76,7 @@ function fakeBridge({ covers = false } = {}) {
     mention: async (ev) => void seen.mentions.push(ev.ts),
     covers: async () => covers,
     botId: async () => 'UBOT',
+    opens: async (ev) => ev.parent_user_id === 'UBOT' && !String(ev.text ?? '').includes('<@'),
   };
 }
 
@@ -135,6 +136,16 @@ test('router: this member when it is the least loaded; here too when the chosen 
   assert.deepEqual(two.bridge.seen.mentions, [mention.ts]);
 });
 
+test('router: a reply without a mention in a thread the app started opens a session on the least loaded member', async () => {
+  const reply = { type: 'message', channel: 'C1', ts: '1700000000.000200', thread_ts: '1700000000.000001', parent_user_id: 'UBOT', user: 'U1', text: 'ajde slozi PR' };
+  const { r, calls } = router({ reads: { a: { load: load({ working: 5 }), usage: usage(80, 50) }, b: { load: load({ working: 0 }), usage: usage(5, 5) }, c: { load: load({ working: 6 }), usage: usage(90, 90) } } });
+  await r.onEvent(reply);
+  assert.deepEqual(calls.filter((c) => c.pathname === '/api/slack-shared/start').map((c) => c.host), ['b']);
+  const other = router();
+  await other.r.onEvent({ ...reply, parent_user_id: 'U2' });
+  assert.equal(other.calls.some((c) => c.pathname === '/api/slack-shared/start'), false);
+});
+
 test('router: a thread another member follows starts nothing (its session gets the message there)', async () => {
   const { r, bridge, calls } = router({ covers: { c: true } });
   await r.onEvent({ ...mention, thread_ts: '1700000000.000001' });
@@ -178,6 +189,17 @@ test('bridge: spawn false delivers without opening; mention() opens linked throu
   assert.equal(await bridge.covers('C1', mention.ts), false);
   assert.equal(await bridge.hasLink('sl-abcdef'), false);
   assert.equal(await bridge.botId(), 'UBOT');
+  // §slack.spawn-mention through the router: a reply in a thread the app started, not one in a person's thread
+  const reply = { type: 'message', channel: 'C1', ts: '1700000000.000300', thread_ts: '1700000000.000001', parent_user_id: 'UBOT', user: 'U1', text: 'ajde slozi PR' };
+  assert.equal(await bridge.opens(reply), true);
+  assert.equal(await bridge.opens({ ...reply, parent_user_id: 'U2' }), false);
+  assert.equal(await bridge.opens({ ...reply, text: '<@U2> what do you think?' }), false);
+  assert.equal(await bridge.opens({ ...reply, channel: 'D1', channel_type: 'im' }), false);
+  assert.equal(await bridge.opens(mention), true);
+  await bridge.mention(reply);
+  assert.equal(spawns.length, 2);
+  assert.equal(spawns[1].body.slack.reply, true);
+  assert.equal(spawns[1].body.slack.app, 'shared');
 });
 
 test('config: slack.shared runs on its members only, spawns on itself, checks its fields', () => {

@@ -159,13 +159,14 @@ export function createSharedRouter({ self, members, bridge, peer, readHost, pref
       peer(h, { method: 'POST', pathname: '/api/slack-shared/event', body: { ev } }).catch((err) => log(`[slack-shared] pass to ${h}: ${err?.message ?? err}`));
     }
     await bridge.handleEvent(ev, { spawn: false });
-    if (!isChannelMention(ev, await bridge.botId())) return;
+    // A mention, or a reply in a thread the app started (§slack.spawn-mention): both may open a session.
+    if (!(isChannelMention(ev, await bridge.botId()) || (await bridge.opens?.(ev)))) return;
     const threadTs = ev.thread_ts ?? ev.ts;
     if ((await bridge.covers(ev.channel, threadTs)) || (await coveredElsewhere(ev.channel, threadTs))) return;
     const all = await scores();
     const chosen = pick(all, { user: ev.user, prefer, fallback: self });
     lastPick = { at: now(), channel: ev.channel, threadTs, user: ev.user, ...chosen, scores: all };
-    log(`[slack-shared] mention from ${ev.user} in ${ev.channel}/${threadTs} → ${chosen.host} (${chosen.reason}; ${all.map((s) => `${s.host} ${s.eligible ? s.score : 'no'}`).join(', ')})`);
+    log(`[slack-shared] ${String(ev.text ?? '').includes(`<@`) ? 'mention' : 'reply'} from ${ev.user} in ${ev.channel}/${threadTs} → ${chosen.host} (${chosen.reason}; ${all.map((s) => `${s.host} ${s.eligible ? s.score : 'no'}`).join(', ')})`);
     if (chosen.host === self) return bridge.mention(ev);
     try {
       const r = await peer(chosen.host, { method: 'POST', pathname: '/api/slack-shared/start', body: { ev } });
