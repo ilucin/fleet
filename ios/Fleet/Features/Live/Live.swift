@@ -10,8 +10,10 @@ enum Live {
     static let chunkMax = 60
     static let chunkStep = 5
     static let chunkDefault = 20
-    /// A chunk ends at the first pause after its length, at its length plus this at the latest.
-    static let chunkGrace: TimeInterval = 10
+    /// A chunk ends at the first `pause` after its length, at its length plus this at the latest.
+    static let chunkGrace: TimeInterval = 30
+    /// The pause that ends a chunk, and the quiet a reply waits for before it is read (§live.read-aloud).
+    static let pause: TimeInterval = 1.5
     /// A segment with less speech than this is sent as silent: not transcribed.
     static let minVoiced: TimeInterval = 0.2
     /// The read-aloud switch (§iosliv.read-aloud): on at first on iOS.
@@ -45,6 +47,15 @@ enum Live {
         if s.held { return "Holding — not sent yet" }
         if !s.micOn { return "Mic paused" }
         return "Listening"
+    }
+
+    /// A reply may be read aloud now (§live.read-aloud): the mic is off (nothing to interrupt), or the
+    /// user has been quiet for `pause`. `quietSince`: since when the input is below the silence
+    /// level, nil while the user talks.
+    static func mayRead(micOn: Bool, quietSince: Date?, now: Date) -> Bool {
+        guard micOn else { return true }
+        guard let q = quietSince else { return false }
+        return now.timeIntervalSince(q) >= pause
     }
 
     /// Hold while not held and the mic is on; Answer while held or the mic is paused (§live.hold-answer).

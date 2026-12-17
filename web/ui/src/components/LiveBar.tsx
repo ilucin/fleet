@@ -1,6 +1,7 @@
 // Live voice's bar (plain: §live.bar): full on its session's screen, compact at the top of every
 // other screen, and the host that keeps the Live going between screens — it polls the session's
-// chat, reads new replies aloud with the mic paused (§live.read-aloud) and sees Answer through.
+// chat, reads new replies aloud once the user is quiet, with the mic paused (§live.read-aloud), and
+// sees Answer through.
 import { useEffect, useRef } from 'react'
 import { HandIcon, Loader2Icon, MicIcon, MicOffIcon, PauseCircleIcon, Volume2Icon, VolumeOffIcon, XIcon } from 'lucide-react'
 import { useLocation } from 'wouter'
@@ -11,12 +12,14 @@ import { useLive } from '@/hooks/useLive'
 import { useNow } from '@/hooks/useNow'
 import { useSpeechPlayer } from '@/hooks/useSpeechPlayer'
 import { CHUNK_MAX, CHUNK_MIN, CHUNK_STEP, newReplies } from '@/lib/live'
-import { answerLive, answered, endLive, holdLive, pauseMic, resumeMic, setChunkSec, setReading, setSpeakOn, type LiveSnapshot } from '@/lib/liveRecorder'
+import { answerLive, answered, endLive, holdLive, pauseMic, resumeMic, setChunkSec, setReading, setSpeakOn, userQuiet, type LiveSnapshot } from '@/lib/liveRecorder'
 import { askAnswer, askCount } from '@/lib/meetings'
 import { formatDuration } from '@/lib/memos'
 import { cn } from '@/lib/utils'
 
 const POLL_MS = 2500
+/** How often a waiting reply looks whether the user is quiet yet. */
+const QUIET_CHECK_MS = 200
 
 function liveStatus(l: LiveSnapshot): string {
   if (l.phase === 'starting') return 'Connecting…'
@@ -206,6 +209,9 @@ export function LiveHost({ desktop = false }: { desktop?: boolean }) {
         for (const f of fresh) {
           seen.current.add(f.key)
           if (stop || !liveRef.current.speakOn) break
+          // A reply waits while the user talks; it is read once they have been quiet for 1.5 s.
+          while (!stop && liveRef.current.speakOn && liveRef.current.phase === 'running' && !userQuiet()) await new Promise((r) => setTimeout(r, QUIET_CHECK_MS))
+          if (stop || !liveRef.current.speakOn || liveRef.current.phase !== 'running') break
           // The mic is paused while a reply is read, so the speaker is not transcribed (§live.read-aloud).
           const wasOn = liveRef.current.micOn
           if (wasOn) pauseMic(false)

@@ -24,7 +24,7 @@ requires:
   - A failed start shows `Could not start Live voice` with the error, and nothing records.
 
 > spec: §iosliv.segments
-- The :IosLive: records segments as a meeting on the phone does (§iosmeet.segments), with the web's lengths (§live.recorder): a segment ends at the first pause after the chunk length, at the chunk length plus 10 seconds at the latest.
+- The :IosLive: records segments as a meeting on the phone does (§iosmeet.segments), with the web's lengths (§live.recorder): a segment ends at the first pause of 1.5 seconds after the chunk length, at the chunk length plus 30 seconds at the latest.
   - The chunk length is kept on the device as `fleet.live.chunkSec`, 10–60 s in steps of 5, 20 at first.
   - A segment with less than 200 ms above silence is uploaded with `?silent=1`, as on the web.
   - It posts `…/beat` every 60 seconds while it runs.
@@ -39,7 +39,7 @@ requires:
 - While the :IosLive: runs, the session list starts with its row: `Live · <display title>`, the elapsed time, Hold/Answer and X; a tap opens the :Session:.
 
 > spec: §iosliv.read-aloud
-- The read-aloud switch is `fleet.live.speak`, on at first; while it is on, replies are read and the mic paused as on the web (§live.read-aloud), through `POST /api/speak`, or the device's own voice when it fails.
+- The read-aloud switch is `fleet.live.speak`, on at first; while it is on, replies are read once the user has been quiet for 1.5 seconds and the mic paused as on the web (§live.read-aloud), through `POST /api/speak`, or the device's own voice when it fails.
 
 > spec: §iosliv.chat
 - The :IosChat: shows the Live prompts as the web does (§live.prompts): transcript and ask prompts collapsed, `Live voice started`, `Live voice ended`, and no `.` reply.

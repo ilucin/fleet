@@ -4,11 +4,12 @@ import UIKit
 
 /// Live voice: the one Live of this device (plain/internal/clients/ios-live.plain, web:
 /// lib/liveRecorder.ts + LiveHost). A meeting without the memo: the mic is recorded in AAC segments
-/// of the chosen chunk length, cut at the first pause after it (at the length plus 10 s at the
+/// of the chosen chunk length, cut at the first 1.5 s pause after it (at the length plus 30 s at the
 /// latest), each uploaded at once to the memo segment route; the server gives them to the session as
 /// transcript prompts. Hold stops the server sending, Answer cuts the segment and asks, X uploads the
-/// last segment and ends it. It polls the session's chat itself, so replies are read aloud (the mic
-/// paused meanwhile) and an Answer is seen through on any screen and in the background.
+/// last segment and ends it. It polls the session's chat itself, so replies are read aloud once the
+/// user is quiet (the mic paused meanwhile) and an Answer is seen through on any screen and in the
+/// background.
 @MainActor @Observable
 final class LiveRecorder {
     enum Phase: Equatable { case idle, starting, running, ending }
@@ -82,6 +83,8 @@ final class LiveRecorder {
                           answering: answering, held: held, micOn: micOn))
     }
     var showsAnswer: Bool { Live.showsAnswer(held: held, micOn: micOn) }
+    /// A reply may be read aloud now: the user has been quiet for 1.5 s, or the mic is off (§live.read-aloud).
+    var userQuiet: Bool { Live.mayRead(micOn: micOn, quietSince: quietSince, now: Date()) }
 
     // MARK: Start / end
 
@@ -113,6 +116,7 @@ final class LiveRecorder {
             try activateAudio()
             try await client.liveStart(rec: rec, session: linked)
             guard self.rec == rec else { return } // ended meanwhile
+            quietSince = nil
             guard startSegment() else { throw APIError(status: 0, message: "The microphone did not start") }
         } catch {
             closeMic()
@@ -201,6 +205,8 @@ final class LiveRecorder {
             if reading { stopReading() }
         }
         try? activateAudio()
+        // The quiet is measured afresh each time the mic opens; a cut does not reset it.
+        quietSince = nil
         if startSegment() {
             micOn = true
         } else {
@@ -262,7 +268,6 @@ final class LiveRecorder {
         source = src
         segURL = url
         segStartedAt = Date()
-        quietSince = nil
         voiced = 0
         lastTick = segStartedAt
         return true
@@ -302,7 +307,7 @@ final class LiveRecorder {
         if level < Meetings.silenceLevel { quietSince = quietSince ?? now } else { quietSince = nil; voiced += now.timeIntervalSince(lastTick) }
         lastTick = now
         let min = TimeInterval(chunkSec)
-        if Meetings.shouldCut(now: now, startedAt: segStartedAt, quietSince: quietSince, min: min, max: min + Live.chunkGrace) {
+        if Meetings.shouldCut(now: now, startedAt: segStartedAt, quietSince: quietSince, min: min, max: min + Live.chunkGrace, pause: Live.pause) {
             endSegment()
             if !startSegment() { pauseMic(byUser: true) }
         }
@@ -371,6 +376,11 @@ final class LiveRecorder {
         readTask = Task { [weak self] in
             for f in fresh {
                 guard let self, !Task.isCancelled, self.speakOn, self.phase == .running, let client = self.client else { break }
+                // A reply waits while the user talks; it is read once they have been quiet for 1.5 s.
+                while !Task.isCancelled, self.speakOn, self.phase == .running, !self.userQuiet {
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+                guard !Task.isCancelled, self.speakOn, self.phase == .running else { break }
                 // The mic is paused while a reply is read, so the speaker is not transcribed (§live.read-aloud).
                 let wasOn = self.micOn
                 if wasOn { self.pauseMic(byUser: false) }

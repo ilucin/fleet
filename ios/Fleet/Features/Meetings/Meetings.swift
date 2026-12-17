@@ -84,9 +84,10 @@ enum Meetings {
     static let silenceLevel: Float = 0.05
 
     /// Cut the segment now: at a pause once it is long enough, and always at the longest.
-    /// `min` / `max`: Live voice's own lengths (its chunk slider, §live.recorder).
+    /// `min` / `max` / `pause`: Live voice's own lengths and pause (its chunk slider, §live.recorder).
     static func shouldCut(now: Date, startedAt: Date, quietSince: Date?,
-                          min: TimeInterval = minSegment, max: TimeInterval = maxSegment) -> Bool {
+                          min: TimeInterval = minSegment, max: TimeInterval = maxSegment,
+                          pause: TimeInterval = Meetings.pause) -> Bool {
         let age = now.timeIntervalSince(startedAt)
         if age >= max { return true }
         guard age >= min, let q = quietSince else { return false }

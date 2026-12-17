@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { CHUNK_DEFAULT, clampChunk, newReplies } from './live'
+import { CHUNK_DEFAULT, CHUNK_GRACE_MS, LIVE_PAUSE_MS, clampChunk, mayRead, newReplies } from './live'
 import { askAnswer, askCount, meetingPromptLabel, parseMeetingPrompt } from './meetings'
 import { shouldCut } from './segmentCut'
 
@@ -16,13 +16,25 @@ describe('Live voice', () => {
     expect(clampChunk(90)).toBe(60)
   })
 
-  it('cuts at the first pause after the chunk length, at the length plus 10 s at the latest', () => {
+  it('cuts at the first 1.5 s pause after the chunk length, at the length plus 30 s at the latest', () => {
     const minMs = 20_000
-    const maxMs = 30_000
-    expect(shouldCut({ now: 19_000, startedAt: 0, quietSince: 18_000, minMs, maxMs })).toBe(false)
-    expect(shouldCut({ now: 22_400, startedAt: 0, quietSince: 22_000, minMs, maxMs })).toBe(true)
-    expect(shouldCut({ now: 29_000, startedAt: 0, quietSince: null, minMs, maxMs })).toBe(false)
-    expect(shouldCut({ now: 30_000, startedAt: 0, quietSince: null, minMs, maxMs })).toBe(true)
+    const maxMs = minMs + CHUNK_GRACE_MS
+    const pauseMs = LIVE_PAUSE_MS
+    expect(maxMs).toBe(50_000)
+    expect(shouldCut({ now: 19_000, startedAt: 0, quietSince: 17_000, minMs, maxMs, pauseMs })).toBe(false)
+    // A 300 ms or 1 s breath mid-thought does not cut.
+    expect(shouldCut({ now: 22_400, startedAt: 0, quietSince: 22_000, minMs, maxMs, pauseMs })).toBe(false)
+    expect(shouldCut({ now: 23_000, startedAt: 0, quietSince: 22_000, minMs, maxMs, pauseMs })).toBe(false)
+    expect(shouldCut({ now: 23_500, startedAt: 0, quietSince: 22_000, minMs, maxMs, pauseMs })).toBe(true)
+    expect(shouldCut({ now: 49_900, startedAt: 0, quietSince: null, minMs, maxMs, pauseMs })).toBe(false)
+    expect(shouldCut({ now: 50_000, startedAt: 0, quietSince: null, minMs, maxMs, pauseMs })).toBe(true)
+  })
+
+  it('reads a reply only once the user has been quiet for 1.5 s, or at once with the mic off', () => {
+    expect(mayRead({ micOn: true, quietSince: null, now: 10_000 })).toBe(false)
+    expect(mayRead({ micOn: true, quietSince: 9_000, now: 10_000 })).toBe(false)
+    expect(mayRead({ micOn: true, quietSince: 8_500, now: 10_000 })).toBe(true)
+    expect(mayRead({ micOn: false, quietSince: null, now: 10_000 })).toBe(true)
   })
 
   it('reads the replies after the brief, never `.` nor the brief\'s own reply nor one seen', () => {

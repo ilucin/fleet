@@ -22,13 +22,25 @@ final class LiveTests: XCTestCase {
         XCTAssertEqual(Live.clampChunk(.nan), 20)
     }
 
-    func testCutsAtTheFirstPauseAfterTheChunkLengthAtTheLengthPlus10SecondsAtTheLatest() {
+    func testCutsAtTheFirst1_5SecondPauseAfterTheChunkLengthAtTheLengthPlus30SecondsAtTheLatest() {
         let s = Date(timeIntervalSince1970: 0)
-        let min: TimeInterval = 20, max = min + Live.chunkGrace
-        XCTAssertFalse(Meetings.shouldCut(now: s + 19, startedAt: s, quietSince: s + 18, min: min, max: max))
-        XCTAssertTrue(Meetings.shouldCut(now: s + 22.4, startedAt: s, quietSince: s + 22, min: min, max: max))
-        XCTAssertFalse(Meetings.shouldCut(now: s + 29, startedAt: s, quietSince: nil, min: min, max: max))
-        XCTAssertTrue(Meetings.shouldCut(now: s + 30, startedAt: s, quietSince: nil, min: min, max: max))
+        let min: TimeInterval = 20, max = min + Live.chunkGrace, pause = Live.pause
+        XCTAssertEqual(max, 50)
+        XCTAssertFalse(Meetings.shouldCut(now: s + 19, startedAt: s, quietSince: s + 17, min: min, max: max, pause: pause))
+        // A 300 ms or 1 s breath mid-thought does not cut.
+        XCTAssertFalse(Meetings.shouldCut(now: s + 22.4, startedAt: s, quietSince: s + 22, min: min, max: max, pause: pause))
+        XCTAssertFalse(Meetings.shouldCut(now: s + 23, startedAt: s, quietSince: s + 22, min: min, max: max, pause: pause))
+        XCTAssertTrue(Meetings.shouldCut(now: s + 23.5, startedAt: s, quietSince: s + 22, min: min, max: max, pause: pause))
+        XCTAssertFalse(Meetings.shouldCut(now: s + 49.9, startedAt: s, quietSince: nil, min: min, max: max, pause: pause))
+        XCTAssertTrue(Meetings.shouldCut(now: s + 50, startedAt: s, quietSince: nil, min: min, max: max, pause: pause))
+    }
+
+    func testReadsAReplyOnlyOnceTheUserHasBeenQuietFor1_5SecondsOrAtOnceWithTheMicOff() {
+        let now = Date(timeIntervalSince1970: 10)
+        XCTAssertFalse(Live.mayRead(micOn: true, quietSince: nil, now: now))
+        XCTAssertFalse(Live.mayRead(micOn: true, quietSince: now - 1, now: now))
+        XCTAssertTrue(Live.mayRead(micOn: true, quietSince: now - 1.5, now: now))
+        XCTAssertTrue(Live.mayRead(micOn: false, quietSince: nil, now: now))
     }
 
     func testReadsTheRepliesAfterTheBriefNeverDotNorTheBriefsOwnReplyNorOneSeen() {

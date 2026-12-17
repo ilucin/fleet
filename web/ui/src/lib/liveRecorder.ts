@@ -1,6 +1,6 @@
 // Live voice: the one Live of this device (plain/internal/features/live.plain).
 //
-// The mic is recorded in segments of the chosen chunk length, cut at the first pause after it
+// The mic is recorded in segments of the chosen chunk length, cut at the first 1.5 s pause after it
 // (§live.recorder); each segment is a complete audio file, uploaded at once to the memo segment
 // route and given to the session by the server (web/lib/meetings.mjs). Segments are kept only in
 // memory until the server stored them, so nothing of a Live is left for the memo recovery. Hold
@@ -8,7 +8,7 @@
 // It goes on while other screens are shown; the store is read through hooks/useLive.ts.
 import { api } from '@/api/client'
 import type { MeetingSession } from '@/api/types'
-import { CHUNK_GRACE_MS, CHUNK_KEY, LIVE_SPEAK_KEY, clampChunk } from '@/lib/live'
+import { CHUNK_GRACE_MS, CHUNK_KEY, LIVE_PAUSE_MS, LIVE_SPEAK_KEY, clampChunk, mayRead } from '@/lib/live'
 import { micError } from '@/lib/memoRecorder'
 import { CUT_CHECK_MS, shouldCut } from '@/lib/segmentCut'
 import { pickMimeType } from '@/lib/voice'
@@ -138,7 +138,6 @@ function startSegment() {
   const chunks: Blob[] = []
   const r = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: BITRATE })
   segStartedAt = at
-  quietSince = null
   const heard = (voice = { ms: 0, measured: false, lastAt: at })
   r.ondataavailable = (e) => e.data.size && chunks.push(e.data)
   r.onstop = () => {
@@ -172,7 +171,7 @@ function cutCheck() {
   }
   voice.lastAt = now
   const minMs = snap.chunkSec * 1000
-  if (shouldCut({ now, startedAt: segStartedAt, quietSince, minMs, maxMs: minMs + CHUNK_GRACE_MS })) {
+  if (shouldCut({ now, startedAt: segStartedAt, quietSince, minMs, maxMs: minMs + CHUNK_GRACE_MS, pauseMs: LIVE_PAUSE_MS })) {
     endSegment()
     startSegment()
   }
@@ -195,6 +194,8 @@ async function openMic(): Promise<void> {
   } catch {
     analyser = null
   }
+  // The quiet is measured afresh each time the mic opens; a cut does not reset it.
+  quietSince = null
   startSegment()
 }
 
@@ -300,6 +301,9 @@ export async function answerLive(): Promise<void> {
     set({ answering: false, error: (err as Error)?.message ?? String(err) })
   }
 }
+
+/** A reply may be read aloud now: the user has been quiet for 1.5 s, or the mic hears nothing (§live.read-aloud). */
+export const userQuiet = (now = Date.now()) => mayRead({ micOn: snap.micOn && !!analyser, quietSince, now })
 
 export const answered = () => set({ answering: false })
 export const setReading = (reading: boolean) => set({ reading })

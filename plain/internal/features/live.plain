@@ -81,7 +81,8 @@ requires:
   - While its :Live: runs, the :Session:'s voice mode button is hidden.
 
 > spec: §live.recorder
-- The :Live: of a device records the microphone in segments as the memo recorder does (§memos.recorder, §memos.upload), with its own lengths: a segment ends at the first pause of 300 ms after the :ChunkLength:, at :ChunkLength: plus 10 seconds when there is none.
+- The :Live: of a device records the microphone in segments as the memo recorder does (§memos.recorder, §memos.upload), with its own lengths: a segment ends at the first pause of 1.5 seconds after the :ChunkLength:, at :ChunkLength: plus 30 seconds when there is none, so a breath in the middle of a thought does not send it.
+  - The quiet is measured over segments: a cut does not reset it, the mic switched on does.
   - Each segment is uploaded with its `at` (§meet.segment-time) as soon as it ends.
   - A segment in which the level was above silence for less than 200 ms in all is uploaded with `?silent=1` (§memos.segment-route), so no transcript reaches the :Session: while the :User: is quiet.
   - A :ChunkLength: changed while recording applies to the segment being recorded.
@@ -89,7 +90,8 @@ requires:
   - The microphone ending (another app, a call) pauses the mic, as the mic switch does.
 
   ***acceptance tests***
-  - With :ChunkLength: 20, the :User: talks for 47 seconds with a 400 ms pause at 22 s and one at 41 s: segment 0 ends at 22 s and segment 1 at 41 s, each uploaded at once.
+  - With :ChunkLength: 20, the :User: talks for 47 seconds with a 1 s pause at 22 s and a 1.5 s pause from 30 s: segment 0 ends at 31.5 s, uploaded at once; the 1 s pause did not end it.
+  - With :ChunkLength: 20, the :User: talks for 60 seconds without a pause of 1.5 seconds: segment 0 ends at 50 s.
 
 > spec: §live.bar
 - The :LiveBar: shows a red dot, the :Session:'s title, the elapsed time, a status line, the Hold/Answer button and X.
@@ -117,11 +119,13 @@ requires:
   - While it is on, each final reply of the :Session: after the :LiveBrief:, except `.`, is read aloud as voice mode reads a reply, in order.
   - The :LiveBrief: and the Live's other prompts are found in the chat also when the session shows them as pasted text; when the brief is no longer among the messages fetched, the replies after the first of this Live's prompts that is there are read.
   - A reply is read once, however often the chat is fetched again.
-  - While a reply is read the mic is paused as the mic switch pauses it, and on again after the reading, unless the :User: paused it.
+  - A reply is read only once the :User: has been quiet for 1.5 seconds; while they talk it waits, then is read. With the mic paused it is read at once.
+  - While a reply is read the mic is paused as the mic switch pauses it, and on again after the reading, unless the :User: paused it; talking during the reading does not stop it.
   - Tapping the status line while it reads `Reading the reply`, or switching the switch off, stops the reading and drops what waits.
 
   ***acceptance tests***
   - On the phone, the :Session: answers `Zatvorili ste 12 bugova.`; segment 14 ends and is uploaded, the reply is read, and segment 15 starts recording when the reading ends.
+  - The :Session:'s reply arrives while the :User: talks; it is read 1.5 seconds after they stop, not before.
 
 > spec: §live.one-per-device
 - A device runs at most one :Live: at a time, and keeps it while other screens are shown; the :LiveBar: shows on every screen.

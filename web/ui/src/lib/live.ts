@@ -8,8 +8,10 @@ export const CHUNK_MIN = 10
 export const CHUNK_MAX = 60
 export const CHUNK_STEP = 5
 export const CHUNK_DEFAULT = 20
-/** A chunk ends at the first pause after its length, at its length plus this at the latest. */
-export const CHUNK_GRACE_MS = 10_000
+/** A chunk ends at the first pause of PAUSE_MS after its length, at its length plus this at the latest. */
+export const CHUNK_GRACE_MS = 30_000
+/** The pause that ends a chunk, and the quiet a reply waits for before it is read (§live.read-aloud). */
+export const LIVE_PAUSE_MS = 1500
 /** The read-aloud switch (§live.read-aloud): off at first on the web. */
 export const LIVE_SPEAK_KEY = 'fleet.live.speak'
 
@@ -57,4 +59,13 @@ export function newReplies(rec: string, messages: ChatLike[], seen: Set<string>)
     if (!seen.has(key)) out.push({ key, text: m.text.trim() })
   }
   return out
+}
+
+/**
+ * A reply may be read aloud now (§live.read-aloud): the mic is off (nothing to interrupt), or the
+ * user has been quiet for LIVE_PAUSE_MS. `quietSince`: since when the input is below the silence
+ * level, null while the user talks.
+ */
+export function mayRead({ micOn, quietSince, now }: { micOn: boolean; quietSince: number | null; now: number }): boolean {
+  return !micOn || (quietSince != null && now - quietSince >= LIVE_PAUSE_MS)
 }

@@ -9,9 +9,23 @@ export const PAUSE_MS = 300
 export const CUT_CHECK_MS = 100
 
 /** `quietSince`: since when the input has been below the silence level (null: not quiet now). */
-/** `minMs` / `maxMs`: Live voice's own lengths (its chunk slider, plain: §live.recorder). */
-export function shouldCut({ now, startedAt, quietSince, minMs = MIN_MS, maxMs = MAX_MS }: { now: number; startedAt: number; quietSince: number | null; minMs?: number; maxMs?: number }): boolean {
+/** `minMs` / `maxMs` / `pauseMs`: Live voice's own lengths and pause (its chunk slider, plain: §live.recorder). */
+export function shouldCut({
+  now,
+  startedAt,
+  quietSince,
+  minMs = MIN_MS,
+  maxMs = MAX_MS,
+  pauseMs = PAUSE_MS,
+}: {
+  now: number
+  startedAt: number
+  quietSince: number | null
+  minMs?: number
+  maxMs?: number
+  pauseMs?: number
+}): boolean {
   const elapsed = now - startedAt
   if (elapsed >= maxMs) return true
-  return elapsed >= minMs && quietSince != null && now - quietSince >= PAUSE_MS
+  return elapsed >= minMs && quietSince != null && now - quietSince >= pauseMs
 }
