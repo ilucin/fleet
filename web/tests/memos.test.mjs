@@ -130,3 +130,14 @@ test('the vocabulary steers every segment\'s transcription', async () => {
   await memos.putSegment(REC, 0, audioReq('seg0'));
   assert.match(prompts[0], /Pojmovi: Productive\./);
 });
+
+test('a silent segment that echoes the previous one\'s last words is stored empty (§memos.segment-transcription)', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-memos-'));
+  const said = { seg0: 'Tools in order. Pa ajmo redom.', seg1: 'Pa ajmo redom', seg2: 'Da.', seg3: 'Da' };
+  const transcriber = { async transcribeAudio(audio) { return { text: said[audio.toString()] }; } };
+  const memos = createMemos({ dir: path.join(root, 'memos'), audioDir: path.join(root, 'audio'), transcriber });
+  for (const n of [0, 1, 2, 3]) await memos.putSegment(REC, n, audioReq(`seg${n}`));
+  const texts = (await memos.recording(REC)).segments.map((s) => s.text);
+  // seg1 repeats seg0's tail → empty; a one-word repeat (seg3 after seg2) is kept.
+  assert.deepEqual(texts, ['Tools in order. Pa ajmo redom.', '', 'Da.', 'Da']);
+});

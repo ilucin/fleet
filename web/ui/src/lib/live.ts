@@ -1,6 +1,6 @@
 // Live voice (plain/internal/features/live.plain): pure helpers — the chunk slider, and which of the
 // session's replies are new since Live started (to read them aloud).
-import { isSilentReply } from '@/lib/meetings'
+import { isSilentReply, parseMeetingPrompt } from '@/lib/meetings'
 
 /** The chunk slider (§live.recorder): 10–60 s in steps of 5, 20 at first, kept on the device. */
 export const CHUNK_KEY = 'fleet.live.chunkSec'
@@ -32,14 +32,21 @@ export const replyKey = (m: ChatLike) => `${m.ts ?? ''}:${m.text.length}:${m.tex
 
 /**
  * The final replies of the session after the Live's brief went in, minus `.` and those already
- * `seen`, oldest first: what is read aloud next (§live.read-aloud).
+ * `seen`, oldest first: what is read aloud next (§live.read-aloud). The brief may be wrapped as
+ * pasted text, or scrolled out of the messages fetched: then the first of this Live's prompts
+ * that is there starts it.
  */
 export function newReplies(rec: string, messages: ChatLike[], seen: Set<string>): { key: string; text: string }[] {
-  const start = messages.findIndex((m) => m.kind === 'user' && !m.queued && typeof m.text === 'string' && m.text.startsWith(`[Fleet live ${rec} · start]`))
+  const ours = (m: ChatLike) => {
+    if (m.kind !== 'user' || m.queued || typeof m.text !== 'string') return null
+    const p = parseMeetingPrompt(m.text)
+    return p?.live && p.rec === rec ? p : null
+  }
+  const start = messages.findIndex((m) => ours(m) != null)
   if (start < 0) return []
   const out: { key: string; text: string }[] = []
   // The brief's own reply (`.`, or a greeting) is not read.
-  let afterBrief = true
+  let afterBrief = ours(messages[start])?.kind === 'start'
   for (const m of messages.slice(start + 1)) {
     if (m.kind === 'user') {
       afterBrief = false

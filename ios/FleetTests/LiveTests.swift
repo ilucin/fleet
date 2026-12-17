@@ -64,6 +64,19 @@ final class LiveTests: XCTestCase {
         XCTAssertFalse(Meetings.isSilentReply(user(".")))
     }
 
+    func testFindsTheBriefWrappedAsPastedTextOrStartsAtTheFirstLivePrompt() {
+        let msgs = [
+            user("<pasted_content id=\"4144\">\n[Fleet live \(rec) · start]\nThe user now talks to you\n</pasted_content id=\"4144\">"),
+            reply(".", 2),
+            user("[Fleet live \(rec) · transcript 14:00:00–14:00:20]\n[14:00:00] provjeri PR"),
+            reply("Pokrenuo sam agenta.", 3),
+        ]
+        XCTAssertEqual(Live.newReplies(rec, msgs, seen: []).map(\.text), ["Pokrenuo sam agenta."])
+        XCTAssertEqual(Live.newReplies(rec, Array(msgs[2...]), seen: []).map(\.text), ["Pokrenuo sam agenta."])
+        let ask = [user("<pasted_content id=\"a1\">\n[Fleet live \(rec) · ask]\n[14:00:20] šta misliš?\n</pasted_content id=\"a1\">"), reply("Mislim da da.", 5)]
+        XCTAssertEqual(Meetings.askCount(rec, ask), 1)
+    }
+
     func testSeesTheAnswerToALiveAsk() {
         let msgs = [
             user("[Fleet live \(rec) · start]\nbrief"),

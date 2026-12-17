@@ -18,9 +18,23 @@ enum Meetings {
 
     private static let head = try! NSRegularExpression(pattern: #"^\[Fleet (meeting|live) (\S+) · (start|transcript|ask|end)(?: (\S+)–(\S+))?\]"#)
 
+    private static let pastedOpen = try! NSRegularExpression(pattern: #"^\s*<pasted_content(?:\s[^>]*)?>\n?"#)
+    private static let pastedClose = try! NSRegularExpression(pattern: #"\n?</pasted_content(?:\s[^>]*)?>\s*$"#)
+
+    /// A prompt's text without the `<pasted_content …>` wrapper Claude Code puts around a long one.
+    static func promptText(_ text: String) -> String {
+        var t = text
+        for re in [pastedOpen, pastedClose] {
+            t = re.stringByReplacingMatches(in: t, range: NSRange(t.startIndex..., in: t), withTemplate: "")
+        }
+        return t
+    }
+
     /// A prompt Fleet typed into a meeting's session, or nil for anything else.
-    static func parse(_ text: String?) -> Prompt? {
-        guard let text, let m = head.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+    static func parse(_ raw: String?) -> Prompt? {
+        guard let raw else { return nil }
+        let text = promptText(raw)
+        guard let m = head.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         func group(_ i: Int) -> String? { Range(m.range(at: i), in: text).map { String(text[$0]) } }
         guard let rec = group(2), let kind = group(3).flatMap(Prompt.Kind.init(rawValue:)) else { return nil }
         let rest = Range(m.range, in: text).map { String(text[$0.upperBound...]) } ?? ""
@@ -83,7 +97,7 @@ enum Meetings {
 
     private static func isAsk(_ rec: String, _ m: Message) -> Bool {
         m.kind == "user" && m.queued != true
-            && (m.text.hasPrefix("[Fleet meeting \(rec) · ask]") || m.text.hasPrefix("[Fleet live \(rec) · ask]"))
+            && (promptText(m.text).hasPrefix("[Fleet meeting \(rec) · ask]") || promptText(m.text).hasPrefix("[Fleet live \(rec) · ask]"))
     }
 
     /// A Live session's "nothing to say" reply (§live.prompts): never shown, never read.

@@ -114,6 +114,8 @@ requires:
 > spec: §live.read-aloud
 - The read-aloud switch is kept on the device as `fleet.live.speak`: off at first in the :WebUi:, on at first in the iOS app.
   - While it is on, each final reply of the :Session: after the :LiveBrief:, except `.`, is read aloud as voice mode reads a reply, in order.
+  - The :LiveBrief: and the Live's other prompts are found in the chat also when the session shows them as pasted text; when the brief is no longer among the messages fetched, the replies after the first of this Live's prompts that is there are read.
+  - A reply is read once, however often the chat is fetched again.
   - While a reply is read the mic is paused as the mic switch pauses it, and on again after the reading, unless the :User: paused it.
   - Tapping the status line while it reads `Reading the reply`, or switching the switch off, stops the reading and drops what waits.
 

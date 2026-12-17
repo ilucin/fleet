@@ -22,9 +22,15 @@ export interface MeetingPrompt {
 
 const HEAD_RE = /^\[Fleet (meeting|live) (\S+) · (start|transcript|ask|end)(?: (\S+)–(\S+))?\]/
 
+/** A prompt's text without the `<pasted_content …>` wrapper Claude Code puts around a long one. */
+export function promptText(text: string): string {
+  return text.replace(/^\s*<pasted_content(?:\s[^>]*)?>\n?/, '').replace(/\n?<\/pasted_content(?:\s[^>]*)?>\s*$/, '')
+}
+
 /** A prompt Fleet typed into a meeting's session, or null for anything else. */
-export function parseMeetingPrompt(text: string | null | undefined): MeetingPrompt | null {
-  if (!text) return null
+export function parseMeetingPrompt(raw: string | null | undefined): MeetingPrompt | null {
+  if (!raw) return null
+  const text = promptText(raw)
   const m = HEAD_RE.exec(text)
   if (!m) return null
   const rest = text.slice(m[0].length).split('\n')
@@ -74,7 +80,7 @@ interface ChatLike {
 }
 
 const isAsk = (rec: string, m: ChatLike) =>
-  m.kind === 'user' && !m.queued && typeof m.text === 'string' && (m.text.startsWith(`[Fleet meeting ${rec} · ask]`) || m.text.startsWith(`[Fleet live ${rec} · ask]`))
+  m.kind === 'user' && !m.queued && typeof m.text === 'string' && (promptText(m.text).startsWith(`[Fleet meeting ${rec} · ask]`) || promptText(m.text).startsWith(`[Fleet live ${rec} · ask]`))
 
 /** A Live session's "nothing to say" reply (§live.prompts): hidden, never read. */
 export const isSilentReply = (m: ChatLike) => m.kind === 'assistant' && typeof m.text === 'string' && m.text.trim() === '.'

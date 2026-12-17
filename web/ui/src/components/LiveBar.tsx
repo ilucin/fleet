@@ -163,6 +163,12 @@ export function LiveHost({ desktop = false }: { desktop?: boolean }) {
   useEffect(() => {
     liveRef.current = live
   }, [live])
+  // The player changes with every reading; the loop reads it from here, so a reading does not
+  // restart the loop (and forget which replies were read).
+  const speechRef = useRef(speech)
+  useEffect(() => {
+    speechRef.current = speech
+  }, [speech])
 
   const rec = live.phase === 'running' ? live.rec : null
   const host = live.session?.host
@@ -189,6 +195,7 @@ export function LiveHost({ desktop = false }: { desktop?: boolean }) {
       } else asksBefore.current = askCount(rec, messages)
       const fresh = newReplies(rec, messages, seen.current)
       if (!fresh.length) return
+      const speech = speechRef.current
       if (!l.speakOn || !speech.available) {
         fresh.forEach((f) => seen.current.add(f.key))
         return
@@ -203,7 +210,7 @@ export function LiveHost({ desktop = false }: { desktop?: boolean }) {
           const wasOn = liveRef.current.micOn
           if (wasOn) pauseMic(false)
           setReading(true)
-          await speech.speak(f.text, `live:${f.key}`)
+          await speechRef.current.speak(f.text, `live:${f.key}`)
           setReading(false)
           if (wasOn) await resumeMic(false)
         }
@@ -217,7 +224,7 @@ export function LiveHost({ desktop = false }: { desktop?: boolean }) {
       stop = true
       window.clearInterval(t)
     }
-  }, [rec, host, id, speech])
+  }, [rec, host, id])
 
   if (live.phase === 'idle' || !live.session) return null
   const onItsScreen = location === `/s/${encodeURIComponent(live.session.host)}/${encodeURIComponent(live.session.id)}` || location === `/s/${live.session.host}/${live.session.id}`

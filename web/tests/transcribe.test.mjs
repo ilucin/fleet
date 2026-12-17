@@ -272,3 +272,11 @@ test('a kept take gets the other provider\'s text as alt, in the background', as
   assert.equal(meta.alt.model, 'gpt-4o-transcribe');
   assert.equal(meta.alt.text, 'Napravi novi work tree.');
 });
+
+test('contextEcho: the previous segment\'s last words back on a silent one', async () => {
+  const { contextEcho } = await import('../lib/transcribe.mjs');
+  assert.ok(contextEcho('Pa ajmo redom.', 'nego da je sve. Pa ajmo redom.'));
+  assert.ok(!contextEcho('Pa ajmo redom.', 'Pa ajmo redom. I onda dalje.'));
+  assert.ok(!contextEcho('Da.', 'Rekao je da.'));
+  assert.ok(!contextEcho('Pa ajmo redom.', ''));
+});

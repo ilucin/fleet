@@ -92,6 +92,17 @@ export function promptEcho(text, prompt) {
   return false;
 }
 
+/**
+ * Whether `text` is the end of `context` (the previous segment's transcript, sent as the prompt)
+ * coming back: on a silent segment the model repeats the last words it was given. Two words or
+ * more, so a short reply that happens to match is kept.
+ */
+export function contextEcho(text, context) {
+  const t = flat(text);
+  const c = flat(context);
+  return !!t && !!c && t.split(' ').length >= 2 && c.endsWith(t);
+}
+
 // Faster than anyone speaks (Croatian or English run 2–4 words a second): text the model made
 // up, typically a sentence strung from the prompt over a near-empty recording.
 const MAX_WORDS_PER_SECOND = 6;

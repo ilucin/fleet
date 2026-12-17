@@ -72,6 +72,7 @@ exported_concepts:
   - The previous transcript is appended as §dict.prompt appends a hint; Scribe's keyterms come from the `Pojmovi:` list only (§dict.keyterms).
   - Its transcript is written to `<nnn>.txt`.
   - No length is sent, so the words-per-second check of §dict.made-up-text is skipped; a prompt echo is still dropped.
+  - A transcript that is the last two or more words of the previous segment's transcript (punctuation and case ignored) is written as empty: on a silent segment the model repeats the words it was given.
 
 > spec: §memos.finish-route
 - `POST /api/memos/recordings/:rec/finish` with `{ segments, startedAt, durationMs }` saves the :MemoRecording: as a :Memo: and answers the :Memo: as `GET /api/memos/:id` does.

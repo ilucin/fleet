@@ -55,12 +55,16 @@ enum Live {
 
     /// The final replies of the session after the Live's brief went in, minus `.` and those already
     /// `seen`, oldest first: what is read aloud next (§live.read-aloud). The brief's own reply is not read.
+    /// The brief may be wrapped as pasted text, or scrolled out of the messages fetched: then the
+    /// first of this Live's prompts that is there starts it.
     static func newReplies(_ rec: String, _ messages: [Message], seen: Set<String>) -> [(key: String, text: String)] {
-        guard let start = messages.firstIndex(where: {
-            $0.kind == "user" && $0.queued != true && $0.text.hasPrefix("[Fleet live \(rec) · start]")
-        }) else { return [] }
+        func ours(_ m: Message) -> Meetings.Prompt? {
+            guard m.kind == "user", m.queued != true, let p = Meetings.parse(m.text), p.live, p.rec == rec else { return nil }
+            return p
+        }
+        guard let start = messages.firstIndex(where: { ours($0) != nil }) else { return [] }
         var out: [(key: String, text: String)] = []
-        var afterBrief = true
+        var afterBrief = ours(messages[start])?.kind == .start
         for m in messages[(start + 1)...] {
             if m.kind == "user" { afterBrief = false; continue }
             let text = m.text.trimmingCharacters(in: .whitespacesAndNewlines)

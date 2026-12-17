@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { CHUNK_DEFAULT, clampChunk, newReplies } from './live'
-import { meetingPromptLabel, parseMeetingPrompt } from './meetings'
+import { askAnswer, askCount, meetingPromptLabel, parseMeetingPrompt } from './meetings'
 import { shouldCut } from './segmentCut'
 
 const REC = '20261217-140000-ab12'
@@ -39,6 +39,24 @@ describe('Live voice', () => {
     const fresh = newReplies(REC, msgs, new Set())
     expect(fresh.map((f) => f.text)).toEqual(['Gledam PR, javim za minutu.'])
     expect(newReplies(REC, msgs, new Set(fresh.map((f) => f.key)))).toEqual([])
+  })
+
+  it('finds the brief wrapped as pasted text, or starts at the first Live prompt when it scrolled out', () => {
+    const wrapped = [
+      user(`<pasted_content id="4144">\n[Fleet live ${REC} · start]\nThe user now talks to you\n</pasted_content id="4144">`),
+      reply('.', 2),
+      user(`[Fleet live ${REC} · transcript 14:00:00–14:00:20]\n[14:00:00] provjeri PR`),
+      reply('Pokrenuo sam agenta.', 3),
+    ]
+    expect(newReplies(REC, wrapped, new Set()).map((f) => f.text)).toEqual(['Pokrenuo sam agenta.'])
+    expect(newReplies(REC, wrapped.slice(2), new Set()).map((f) => f.text)).toEqual(['Pokrenuo sam agenta.'])
+    expect(newReplies('20261217-150000-zz99', wrapped, new Set())).toEqual([])
+  })
+
+  it('sees an Answer wrapped as pasted text', () => {
+    const msgs = [user(`<pasted_content id="a1">\n[Fleet live ${REC} · ask]\n[14:00:20] šta misliš?\n</pasted_content id="a1">`), reply('Mislim da da.', 5)]
+    expect(askCount(REC, msgs)).toBe(1)
+    expect(askAnswer(REC, msgs, 'idle', 0)).toBe('Mislim da da.')
   })
 
   it('labels Live prompts in the chat', () => {

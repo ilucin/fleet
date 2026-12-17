@@ -11,7 +11,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import { HttpError } from './http.mjs';
-import { MEMO_PROMPT, TRANSCRIBE_MAX_BYTES, audioExt, audioType, buildPrompt, readAudio } from './transcribe.mjs';
+import { MEMO_PROMPT, TRANSCRIBE_MAX_BYTES, audioExt, audioType, buildPrompt, contextEcho, readAudio } from './transcribe.mjs';
 
 export const RECORDING_ID_RE = /^[a-z0-9][a-z0-9-]{7,63}$/;
 export const MEMO_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
@@ -261,7 +261,12 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
   async function transcribeSegment(rec, n, file, context = '') {
     const audio = await fsp.readFile(path.join(recDir(rec), file));
     const ext = path.extname(file).slice(1);
-    const { text } = await transcriber.transcribeAudio(audio, TYPE_OF[ext], buildPrompt(context, basePrompt));
+    let { text } = await transcriber.transcribeAudio(audio, TYPE_OF[ext], buildPrompt(context, basePrompt));
+    // A silent segment comes back as the previous one's last words (§memos.segment-transcription).
+    if (contextEcho(text, context)) {
+      log(`memos: ${rec} segment ${n}: dropped an echo of the previous segment — silence?`);
+      text = '';
+    }
     await writeAtomic(path.join(recDir(rec), `${pad(n)}.txt`), `${text}\n`);
     return text;
   }
