@@ -45,7 +45,7 @@ import:
 ***functional specs***
 
 > spec: §load.settings
-- :LoadSettings: default to off; load 3 / 5 × cores; memory 10 / 5 % free; PSI 10 / 10 %; 300, 180 and 300 seconds; alerts on; maxBusy 10; relief on; reliefBusySeconds 180; reliefMinMb 300; reliefBrowserMinutes 30.
+- :LoadSettings: default to off; load 3 / 5 × cores; memory 10 / 5 % free; PSI 10 / 10 %; 300, 180 and 120 seconds; alerts on; maxBusy 10; relief on; reliefBusySeconds 180; reliefMinMb 300; reliefBrowserMinutes 30.
   - `processes` defaults to `[{ "name": "watchman", "match": "watchman", "minMb": 1024 }]`; `[]` means none.
   - `enabled` is on only when it is `true`; `alerts` and `relief` are on unless they are `false`.
   - A threshold or a seconds value that is not a number above 0 keeps its default.
@@ -63,9 +63,11 @@ import:
   - `freePct` below `memory.critical`: `critical`; else below `memory.hot`: `hot`; reason `<n>% memory free`.
   - PSI `full` at or above `psi.critical`: `critical`, `memory stalls <n>% (full)`; else PSI `some` at or above `psi.hot`: `hot`, `memory stalls <n>% (some)`.
   - `perCore` at or above `load.critical`: `critical`; else at or above `load.hot`: `hot`; reason `5-min load <n>× cores`.
+  - The CPU rule counts the lower of `perCore` and `load1` per core, so a load that has passed (a burst at boot) stops counting before the 5-minute average falls; the reason still names `perCore`.
 
   ***acceptance tests***
-  - On a 10-core Mac with a 5-minute load of 32 and 8 % memory free, the sample is `hot` with reasons `8% memory free` and `5-min load 3.2× cores`.
+  - On a 10-core Mac with a 5-minute load of 32, a 1-minute load of 35 and 8 % memory free, the sample is `hot` with reasons `8% memory free` and `5-min load 3.2× cores`.
+  - On an 8-core Mac minutes after a boot, with a 5-minute load of 44 and a 1-minute load of 2, the sample is `ok`.
 
 > spec: §load.hysteresis
 - The verdict's `state` follows the sampled level only after it has held long enough.
@@ -75,7 +77,7 @@ import:
   - A sample at the state's own level restarts both waits; while `hot` or `critical` it refreshes `reasons`.
 
   ***acceptance tests***
-  - Defaults, sampled `critical` from second 0 on: at second 179 the state is still `ok`; from second 180 it is `critical`. Sampled `ok` from then on, it stays `critical` for another 300 seconds.
+  - Defaults, sampled `critical` from second 0 on: at second 179 the state is still `ok`; from second 180 it is `critical`. Sampled `ok` from then on, it stays `critical` for another 120 seconds.
 
 > spec: §load.state-file
 - While :LoadSettings: `enabled` is on, every sample writes the :LoadVerdict: to the :LoadStateFile:; while it is off, the file is removed.

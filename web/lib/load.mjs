@@ -17,7 +17,9 @@ export const SAMPLE_MS = 15 * 1000;
 export const STALE_MS = 90 * 1000;
 export const DEFAULTS = {
   enabled: false,
-  /** 5-minute load average per core (a build that takes every core for a few minutes stays below). */
+  /** 5-minute load average per core (a build that takes every core for a few minutes stays below).
+   * It counts only while the 1-minute average per core is at the threshold too, so a host the load
+   * has left (a burst at boot) recovers without waiting for the 5-minute average to fall. */
   load: { hot: 3, critical: 5 },
   /** macOS: free memory in % (`kern.memorystatus_level`) below which it is hot / critical. Memory
    * pressure `warn` alone is the kernel compressing, not trouble; `critical` always counts. */
@@ -28,7 +30,7 @@ export const DEFAULTS = {
    * and a lower one before it comes down. */
   enterSeconds: 300,
   criticalEnterSeconds: 180,
-  exitSeconds: 300,
+  exitSeconds: 120,
   /** DM the owner when this host goes critical and when it recovers (the Slack bridge's server
    * sends them). Off for a second fleet on the same machine, so one machine alerts once. */
   alerts: true,
@@ -131,7 +133,7 @@ export async function sampleHost({ platform = process.platform, run, readFile = 
   const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
   const [load1, load5] = os.loadavg();
   const r2 = (x) => Math.round(x * 100) / 100;
-  // perCore is the 5-minute average: what decides. load1 is shown beside it.
+  // perCore is the 5-minute average; classify counts it only while load1 per core is as high.
   const sample = { cores, load1: r2(load1), load5: r2(load5), perCore: r2(load5 / Math.max(1, cores)) };
   if (platform === 'darwin') {
     const { stdout } = await run('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level', 'kern.memorystatus_level', 'vm.swapusage'], { timeout: 5000 });
@@ -164,8 +166,12 @@ export function classify(sample, s = loadSettings({ enabled: true })) {
     if (sample.psi.full != null && sample.psi.full >= s.psi.critical) raise('critical', `memory stalls ${sample.psi.full}% (full)`);
     else if (sample.psi.some != null && sample.psi.some >= s.psi.hot) raise('hot', `memory stalls ${sample.psi.some}% (some)`);
   }
-  if (sample.perCore >= s.load.critical) raise('critical', `5-min load ${sample.perCore}× cores`);
-  else if (sample.perCore >= s.load.hot) raise('hot', `5-min load ${sample.perCore}× cores`);
+  // The 5-minute average decides, but only while the 1-minute one is as high: once the load has
+  // gone (a burst at boot), the host recovers without waiting for the 5-minute average to fall.
+  const now1 = sample.load1 != null && sample.cores ? sample.load1 / Math.max(1, sample.cores) : Infinity;
+  const cpu = Math.min(sample.perCore, now1);
+  if (cpu >= s.load.critical) raise('critical', `5-min load ${sample.perCore}× cores`);
+  else if (cpu >= s.load.hot) raise('hot', `5-min load ${sample.perCore}× cores`);
   return { level, reasons };
 }
 

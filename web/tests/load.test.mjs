@@ -30,7 +30,7 @@ test('loadSettings: off by default, defaults for anything malformed', () => {
   assert.equal(s.enabled, true);
   assert.deepEqual(s.load, { hot: 3, critical: 6 });
   assert.deepEqual(s.memory, { hot: 10, critical: 5 });
-  assert.equal(s.exitSeconds, 300);
+  assert.equal(s.exitSeconds, 120);
   assert.equal(s.enterSeconds, 300);
   assert.equal(s.criticalEnterSeconds, 180);
   assert.equal(s.alerts, true);
@@ -58,6 +58,11 @@ test('classify: the worse of memory and CPU, with reasons', () => {
   assert.deepEqual(c.reasons, ['memory pressure critical', '5-min load 3.5× cores']);
   assert.equal(classify({ psi: { some: 15, full: 1 }, perCore: 0.1 }, S).level, 'hot');
   assert.equal(classify({ psi: { some: 40, full: 12 }, perCore: 0.1 }, S).level, 'critical');
+  // The 5-minute average counts only while the 1-minute one is as high (a burst at boot that has passed).
+  assert.deepEqual(classify({ pressure: 'normal', cores: 8, load1: 2.6, load5: 21.8, perCore: 2.72 }, S), { level: 'ok', reasons: [] });
+  assert.deepEqual(classify({ pressure: 'normal', cores: 8, load1: 30, load5: 44, perCore: 5.5 }, S), { level: 'hot', reasons: ['5-min load 5.5× cores'] });
+  assert.equal(classify({ pressure: 'normal', cores: 8, load1: 48, load5: 44, perCore: 5.5 }, S).level, 'critical');
+  assert.equal(classify({ pressure: 'normal', cores: 8, load1: 2, load5: 44, perCore: 5.5 }, S).level, 'ok');
 });
 
 test('step: up only after enterSeconds, down only after exitSeconds; a blip resets the clock', () => {
