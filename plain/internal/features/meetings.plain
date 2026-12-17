@@ -11,7 +11,7 @@ requires:
 ***definitions***
 
 - :Meeting: is a :MemoRecording: linked to one :Session:, so that the :Session: follows the conversation as it is recorded and answers the :User: during it.
-  - Its `meta.json` adds `session` (`{ host, id }` of the linked :Session:, or `null`) and `sent` (how many segments, counted from 0, the :Session: has been given).
+  - Its `meta.json` adds `session` (`{ host, id }` of the linked :Session:, or `null`), `sent` (how many segments, counted from 0, the :Session: has been given) and `kind` (`meeting`, or `live` for Live voice).
 
 - :MeetingBrief: is the first prompt a :Session: gets when it is linked to a :Meeting:; it tells the :Session: what the meeting prompts mean and how to behave in each.
 

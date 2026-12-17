@@ -1,5 +1,5 @@
 ---
-description: "Live voice in the iOS app: hands-free talk with a session from its chat, on the web's Live routes. The mic streams through the phone's echo cancellation to OpenAI Realtime transcription over its WebSocket; replies are read aloud through the same audio engine; Answer now, the Speak replies switch, talking over a reply, and a way out."
+description: "Live voice in the iOS app: the web's Live voice (a meeting without the memo) recorded on the phone in segments of the chosen chunk length, its bar in the session's chat and its row in the session list, Hold/Answer, the mic switch, reading replies aloud with the mic paused, X, and the Debug audio feed."
 key: iosliv
 import:
   - internal/fleet
@@ -10,51 +10,39 @@ requires:
 
 ***definitions***
 
-- :IosLive: is the state of one :IosChat: in which the :IosLiveDock: replaces the composer; it lasts until the :User: leaves it or the :IosChat: is left.
+- :IosLive: is the one Live voice recording of the :IosApp: at a time, linked to one :Session: on the web's Live routes (§live.routes); it goes on while another screen is shown and while the app is in the background.
 
-- :IosLiveDock: is the footer that replaces the composer of an :IosChat: in Live voice: the last exchanges, what is being heard, the mic switch with its level, a status line, `Answer now`, the Speak replies switch and `Leave Live voice`.
-
-***implementation reqs***
-
-- The mic and the replies share one audio engine whose input runs the system's voice processing (echo cancellation, noise suppression, gain), so the echo canceller takes the replies out of what the mic hears.
-  - The audio session is play-and-record in voice chat mode, on the loudspeaker unless a headset or Bluetooth is on; other audio is not ducked.
-  - The mic is resampled to 24 kHz mono 16-bit PCM and sent in chunks of about 100 ms.
+- :IosLiveBar: is the bar above the composer of the :IosChat: of the :IosLive:'s :Session:.
 
 ***functional specs***
 
 > spec: §iosliv.button
-- The :IosChat: toolbar offers a Live voice button, left of the voice mode button, while the `live` entry of :IosSettings: `features` is `active` (as the web decides it, §live.opt-in), voice mode is off and the :Session: is in the list.
-  - It turns :IosLive: on and off; while :IosLive: is on the voice mode button is hidden and the screen does not lock.
-  - Turning it on stops any reading and any voice take, and starts the mic at once (§iosliv.mic).
-  - Leaving :IosLive: or the :IosChat: stops the mic, the reading and the talker (`…/stop`), and gives voice takes their audio session back.
+- The :IosChat: toolbar offers a Live voice button, left of the voice mode button, while the `live` entry of :IosSettings: `features` is `active` (§live.opt-in), voice mode is off, and the :Session: has a session id and is in no meeting of another device.
+  - It starts an :IosLive: for the :Session:: a new recording id, `POST /api/live/<rec>/start` `{ host, id }`, and the mic on at once.
+  - While the :IosLive: of another :Session: runs, it asks `Move Live voice here?`; `Move` ends that one (`…/end`) and starts this one.
+  - On the :Session: of the :IosLive: it ends it, as X does; while it runs the voice mode button is hidden.
+  - A failed start shows `Could not start Live voice` with the error, and nothing records.
 
-> spec: §iosliv.mic
-- The mic switch starts listening: it asks for the microphone permission when it was never given, then in parallel `POST /api/live/token` and `…/start` (each tried once more when the connection dropped under it), then opens the microphone and OpenAI Realtime's WebSocket with the token as its bearer.
-  - A refused permission reads `Microphone access is off: Settings → Fleet → Microphone`; any other failure shows its error and the mic is off.
-  - The WebSocket closing while listening is reopened with a new token, three times in a row at most, then reads `the transcription connection closed: <reason>`.
-  - An audio interruption (a call) ends listening with `Live voice stopped: the audio was interrupted (a call?)`; a headset plugged in or out keeps it going on the new route.
-  - Switched off, nothing is heard, the reading stops and the talker is closed (`…/stop`).
+> spec: §iosliv.segments
+- The :IosLive: records segments as a meeting on the phone does (§iosmeet.segments), with the web's lengths (§live.recorder): a segment ends at the first pause after the chunk length, at the chunk length plus 10 seconds at the latest.
+  - The chunk length is kept on the device as `fleet.live.chunkSec`, 10–60 s in steps of 5, 20 at first.
+  - It posts `…/beat` every 60 seconds while it runs.
+  - An audio interruption (a call) pauses the mic; it does not end the :IosLive:.
 
-> spec: §iosliv.dock
-- The :IosLiveDock: shows the exchanges (`You` and `Live`, a reply not read marked `(not read)`, a handed-over task as `→ to the session: <task>`), the words of the utterance being heard, and the status line of §live.dock with the last error under it.
-  - `Answer now` calls the turn with `force`, as the web's does; it is disabled while the mic is off.
-  - `Leave Live voice` leaves :IosLive:.
+> spec: §iosliv.bar
+- The :IosLiveBar: shows `Live`, the elapsed time, the status line of §live.bar, the mic switch, the chunk slider (`Chunk: <n> s`), the read-aloud switch, the Hold/Answer button and X.
+  - Hold/Answer, the mic switch and X do what the web's do (§live.hold-answer, §live.mic, §live.bar).
+  - X stops recording, uploads the last segment and posts `…/end`.
 
-> spec: §iosliv.turns
-- Turns follow the web's rules on the same routes: the turn route is called when an utterance's transcript arrives and again at each of `pauseMarksMs` still ahead (§live.pause); a called turn's sentences show as they stream.
-  - A transcript taken for the phone's own reply heard back (§live.barge-in) is ignored.
+> spec: §iosliv.list-row
+- While the :IosLive: runs, the session list starts with its row: `Live · <display title>`, the elapsed time, Hold/Answer and X; a tap opens the :Session:.
 
-> spec: §iosliv.speak
-- The Speak replies switch is kept on the device as `fleet.live.speak`, on at first, and is independent of the mic switch, as on the web (§live.speak).
-  - Each streamed sentence's audio is asked from `POST /api/speak` as soon as it arrives and read after the one before it, at the app's reading speed; when it fails, the device's own voice reads the sentence.
-  - Switching it off while a reply is read stops the reading at once and drops what waits; the reply stays as text, marked `(not read)`, and the turn is not stopped.
+> spec: §iosliv.read-aloud
+- The read-aloud switch is `fleet.live.speak`, on at first; while it is on, replies are read and the mic paused as on the web (§live.read-aloud), through `POST /api/speak`, or the device's own voice when it fails.
 
-> spec: §iosliv.barge-in
-- Speaking for 400 ms while a reply is read or written stops the reading, drops what waits and interrupts the turn (`…/interrupt`), as on the web (§live.barge-in).
-
-> spec: §iosliv.latency
-- Each called turn sends the web's latency record (§live.latency) with `client: "ios"`; the first sound is when the reply's first audio starts playing.
+> spec: §iosliv.chat
+- The :IosChat: shows the Live prompts as the web does (§live.prompts): transcript and ask prompts collapsed, `Live voice started`, `Live voice ended`, and no `.` reply.
 
 > spec: §iosliv.feed
-- In Debug builds the launch argument `-liveFeed <file>[,<file>…]` streams those sound files to OpenAI Realtime instead of the mic (the Simulator has none): each `-liveFeedGap` seconds (6 by default) after the one before, silence in between, with playback only.
-  - `-liveAuto YES` with `-openSession` turns :IosLive: on once :IosSettings: offer it.
+- In Debug builds the launch argument `-liveFeed <file>[,<file>…]` records those sound files in place of the mic (the Simulator has none): each `-liveFeedGap` seconds (6 by default) after the one before, silence in between.
+  - `-liveAuto YES` with `-openSession` starts the :IosLive: once :IosSettings: offer it.
