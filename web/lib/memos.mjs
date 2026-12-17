@@ -272,7 +272,7 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
   }
 
   /** PUT …/recordings/:rec/segments/:n — store the audio, then try to transcribe it. */
-  async function putSegment(rec, n, req, { at = null, end = null } = {}) {
+  async function putSegment(rec, n, req, { at = null, end = null, silent = false } = {}) {
     if (!validRecordingId(rec)) throw new HttpError('invalid recording id', 400);
     if (!Number.isInteger(n) || n < 0 || n >= MAX_SEGMENTS) throw new HttpError('invalid segment number', 400);
     const type = audioType(req.headers?.['content-type']);
@@ -294,7 +294,9 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
     const prev = n > 0 ? await readOr(path.join(recDir(rec), `${pad(n - 1)}.txt`), '') : '';
     let result;
     try {
-      const text = await transcribeSegment(rec, n, file, prev.trim().slice(-CONTEXT_CHARS));
+      // No speech heard by the recorder: nothing to transcribe (the model makes text up on silence).
+      const text = silent ? '' : await transcribeSegment(rec, n, file, prev.trim().slice(-CONTEXT_CHARS));
+      if (silent) await writeAtomic(path.join(recDir(rec), `${pad(n)}.txt`), '\n');
       result = { stored: true, transcribed: true, chars: text.length };
     } catch (err) {
       log(`memos: ${rec} segment ${n}: ${err?.message ?? err}`);

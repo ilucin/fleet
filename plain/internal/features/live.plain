@@ -83,6 +83,7 @@ requires:
 > spec: §live.recorder
 - The :Live: of a device records the microphone in segments as the memo recorder does (§memos.recorder, §memos.upload), with its own lengths: a segment ends at the first pause of 300 ms after the :ChunkLength:, at :ChunkLength: plus 10 seconds when there is none.
   - Each segment is uploaded with its `at` (§meet.segment-time) as soon as it ends.
+  - A segment in which the level was above silence for less than 400 ms in all is uploaded with `?silent=1` (§memos.segment-route), so no transcript reaches the :Session: while the :User: is quiet.
   - A :ChunkLength: changed while recording applies to the segment being recorded.
   - Its audio is kept in memory until the server stored it, not in IndexedDB, so nothing of a :Live: is left for §memos.recover.
   - The microphone ending (another app, a call) pauses the mic, as the mic switch does.

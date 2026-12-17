@@ -15,6 +15,8 @@ import { pickMimeType } from '@/lib/voice'
 
 const BITRATE = 48000
 const SILENCE_LEVEL = 0.05
+/** A segment with less speech than this is sent as silent: not transcribed (§live.recorder). */
+const MIN_VOICED_MS = 400
 const BEAT_MS = 60_000
 const RETRY_MS = [2000, 5000, 15000, 30000, 60000, 60000, 60000, 60000]
 /** A segment shorter than this is not sent (a cut right after a resume). */
@@ -84,6 +86,8 @@ let mimeType = ''
 let seg = 0
 let segStartedAt = 0
 let quietSince: number | null = null
+// The segment being recorded: how long the level was above silence, and whether it was measured.
+let voice = { ms: 0, measured: false, lastAt: 0 }
 let cutTimer: number | undefined
 let beatTimer: number | undefined
 let audioCtx: AudioContext | null = null
@@ -107,12 +111,12 @@ function level(): number | null {
 }
 
 /** Upload one segment, in order after the ones before, retried for about five minutes. */
-function upload(rec: string, n: number, blob: Blob, at: number, end: number) {
+function upload(rec: string, n: number, blob: Blob, at: number, end: number, silent: boolean) {
   uploads = uploads.then(async () => {
     for (let i = 0; ; i++) {
       if (snap.rec !== rec && snap.phase !== 'ending') return
       try {
-        await api.putMemoSegment(rec, n, blob, at, { end })
+        await api.putMemoSegment(rec, n, blob, at, { end, silent })
         if (snap.error?.startsWith('upload failed')) set({ error: null })
         return
       } catch (err) {
@@ -135,10 +139,12 @@ function startSegment() {
   const r = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: BITRATE })
   segStartedAt = at
   quietSince = null
+  const heard = (voice = { ms: 0, measured: false, lastAt: at })
   r.ondataavailable = (e) => e.data.size && chunks.push(e.data)
   r.onstop = () => {
     if (!chunks.length) return
-    void upload(rec, n, new Blob(chunks, { type: chunks[0].type || mimeType || 'audio/webm' }), at, Date.now())
+    const silent = heard.measured && heard.ms < MIN_VOICED_MS
+    void upload(rec, n, new Blob(chunks, { type: chunks[0].type || mimeType || 'audio/webm' }), at, Date.now(), silent)
   }
   r.start(1000)
   recorder = r
@@ -160,6 +166,11 @@ function cutCheck() {
   const l = level()
   if (l != null && l < SILENCE_LEVEL) quietSince ??= now
   else quietSince = null
+  if (l != null) {
+    voice.measured = true
+    if (l >= SILENCE_LEVEL) voice.ms += now - voice.lastAt
+  }
+  voice.lastAt = now
   const minMs = snap.chunkSec * 1000
   if (shouldCut({ now, startedAt: segStartedAt, quietSince, minMs, maxMs: minMs + CHUNK_GRACE_MS })) {
     endSegment()

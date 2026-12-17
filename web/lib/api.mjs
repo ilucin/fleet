@@ -1982,7 +1982,7 @@ export function createApi({
       const at = Number(url.searchParams.get('at'));
       const end = Number(url.searchParams.get('end'));
       const ms = (v) => (Number.isFinite(v) && v > 0 ? v : null);
-      return { status: 200, body: await memos.putSegment(decodeURIComponent(m[1]), Number(m[2]), req, { at: ms(at), end: ms(end) }) };
+      return { status: 200, body: await memos.putSegment(decodeURIComponent(m[1]), Number(m[2]), req, { at: ms(at), end: ms(end), silent: url.searchParams.get('silent') === '1' }) };
     }
     m = MEMO_FINISH_ROUTE.exec(url.pathname);
     if (m) {

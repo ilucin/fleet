@@ -141,3 +141,11 @@ test('a silent segment that echoes the previous one\'s last words is stored empt
   // seg1 repeats seg0's tail → empty; a one-word repeat (seg3 after seg2) is kept.
   assert.deepEqual(texts, ['Tools in order. Pa ajmo redom.', '', 'Da.', 'Da']);
 });
+
+test('a segment sent as silent is stored with an empty transcript, never transcribed (§memos.segment-route)', async () => {
+  const { memos, calls } = setup();
+  const r = await memos.putSegment(REC, 0, audioReq('quiet'), { silent: true });
+  assert.deepEqual(r, { stored: true, transcribed: true, chars: 0 });
+  assert.equal(calls.transcribe.length, 0);
+  assert.deepEqual((await memos.recording(REC)).segments.map((s) => s.text), ['']);
+});

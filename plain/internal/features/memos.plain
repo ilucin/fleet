@@ -53,6 +53,7 @@ exported_concepts:
   - It answers `{ stored: true, transcribed: true, chars }`, or `{ stored: true, transcribed: false, error }` when the transcription fails; the audio stays for a later try.
   - The audio is saved as `<audioDir>/<rec>/<nnn>.<ext>`, replacing an earlier upload of segment `<n>` and its transcript.
   - The first stored segment of a :MemoRecording: sets its `firstSegmentAt` to the time it arrived.
+  - With `?silent=1` (the recorder heard no speech) the segment is stored with an empty transcript and not sent to the :Transcriber:.
 
   ***acceptance tests***
   - `PUT /api/memos/recordings/20261205-143000-ab12/segments/0` with 2 MB of `audio/webm` creates `20261205-143000-ab12/000.webm` and `000.txt`, and answers `transcribed: true` with the transcript's length.

@@ -192,10 +192,11 @@ struct FleetClient {
     // MARK: Meetings (memo recordings: always this server, like /api/transcribe)
 
     /// One segment of a recording; answers once it is stored and transcribed.
-    func putMemoSegment(rec: String, n: Int, audio: Data, at: Int?, end: Int? = nil) async throws {
+    func putMemoSegment(rec: String, n: Int, audio: Data, at: Int?, end: Int? = nil, silent: Bool = false) async throws {
         var query: [String: String] = [:]
         if let at { query["at"] = String(at) }
         if let end { query["end"] = String(end) }
+        if silent { query["silent"] = "1" }
         let r = request("PUT", "/api/memos/recordings/\(rec.pathEscaped)/segments/\(n)", query: query,
                         body: audio, contentType: "audio/mp4", timeout: 120)
         _ = try await send(r)

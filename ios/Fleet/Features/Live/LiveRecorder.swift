@@ -59,6 +59,9 @@ final class LiveRecorder {
     private var seg = 0
     private var segStartedAt = Date()
     private var quietSince: Date?
+    /// The segment being recorded: how long its level was above silence (§live.recorder).
+    private var voiced: TimeInterval = 0
+    private var lastTick = Date()
     private var cutTimer: Timer?
     private var beatTimer: Timer?
     private var pollTask: Task<Void, Never>?
@@ -260,6 +263,8 @@ final class LiveRecorder {
         segURL = url
         segStartedAt = Date()
         quietSince = nil
+        voiced = 0
+        lastTick = segStartedAt
         return true
     }
 
@@ -274,13 +279,15 @@ final class LiveRecorder {
         level = 0
         let at = Int(segStartedAt.timeIntervalSince1970 * 1000)
         let end = Int(Date().timeIntervalSince1970 * 1000)
+        // No speech heard: sent as silent, so it is not transcribed (the model makes text up on silence).
+        let silent = voiced < Live.minVoiced
         guard seconds >= 0.4 else { try? FileManager.default.removeItem(at: url); return nil }
         let n = seg
         seg += 1
         enqueue { [weak self] in
             defer { try? FileManager.default.removeItem(at: url) }
             guard let self, let client = self.client, let data = try? Data(contentsOf: url) else { return }
-            await self.upload(rec: rec) { try await client.putMemoSegment(rec: rec, n: n, audio: data, at: at, end: end) }
+            await self.upload(rec: rec) { try await client.putMemoSegment(rec: rec, n: n, audio: data, at: at, end: end, silent: silent) }
         }
         return n
     }
@@ -292,7 +299,8 @@ final class LiveRecorder {
         let lin = src.level()
         level = level * 0.6 + lin * 0.4
         let now = Date()
-        if level < Meetings.silenceLevel { quietSince = quietSince ?? now } else { quietSince = nil }
+        if level < Meetings.silenceLevel { quietSince = quietSince ?? now } else { quietSince = nil; voiced += now.timeIntervalSince(lastTick) }
+        lastTick = now
         let min = TimeInterval(chunkSec)
         if Meetings.shouldCut(now: now, startedAt: segStartedAt, quietSince: quietSince, min: min, max: min + Live.chunkGrace) {
             endSegment()

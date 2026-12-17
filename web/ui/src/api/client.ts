@@ -423,8 +423,8 @@ export const api = {
   /** Text → spoken mp3 (the voice operator's replies). */
   memos: (o: Opts = {}) => request<MemosResponse>('/api/memos', o),
   memo: (id: string, o: Opts = {}) => request<Memo>(`/api/memos/${enc(id)}`, o),
-  putMemoSegment: (rec: string, n: number, audio: Blob, at?: number | null, o: Opts & { end?: number | null } = {}) => {
-    const q = [at ? `at=${Math.round(at)}` : '', o.end ? `end=${Math.round(o.end)}` : ''].filter(Boolean).join('&')
+  putMemoSegment: (rec: string, n: number, audio: Blob, at?: number | null, o: Opts & { end?: number | null; silent?: boolean } = {}) => {
+    const q = [at ? `at=${Math.round(at)}` : '', o.end ? `end=${Math.round(o.end)}` : '', o.silent ? 'silent=1' : ''].filter(Boolean).join('&')
     return request<MemoSegmentResponse>(`/api/memos/recordings/${enc(rec)}/segments/${n}${q ? `?${q}` : ''}`, { ...o, method: 'PUT', file: audio })
   },
   meetingRecording: (rec: string, o: Opts = {}) => request<MeetingRecording>(`/api/memos/recordings/${enc(rec)}`, o),
