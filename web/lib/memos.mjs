@@ -526,7 +526,15 @@ export function createMemos({ dir, audioDir, transcriber, ask = null, model = 'h
     retry,
     recording,
     // For lib/meetings.mjs.
-    store: { readMeta, updateMeta, segments, listMetas, setSummary },
+    store: {
+      readMeta,
+      updateMeta,
+      segments,
+      listMetas,
+      setSummary,
+      /** A Live voice's recording, gone with it (§live.end). */
+      removeRecording: (rec) => (validRecordingId(rec) ? fsp.rm(recDir(rec), { recursive: true, force: true }) : Promise.resolve()),
+    },
     setMeetings(m) {
       meetings = m;
     },

@@ -128,7 +128,6 @@ import type {
 } from './types'
 import type { GroupEdit } from '@/lib/groups'
 import type { MapView, TalkAgent, TalkEvent, TalkSession } from '@/lib/archTalk'
-import type { LiveToken } from '@/lib/live'
 import { confirmLoad } from '@/lib/loadConfirm'
 
 /** A failed request. `status` is the HTTP status, or 0 when the network is unreachable. */
@@ -450,13 +449,11 @@ export const api = {
     }
     return res.blob()
   },
-  /** Live voice (web/lib/live.mjs): a Realtime transcription token, and the session's talker. */
-  liveToken: (o: Opts = {}) => request<LiveToken>('/api/live/token', { ...o, method: 'POST', body: {} }),
-  liveStart: (host: string, id: string, o: Opts = {}) => request<{ model: string; effort: string }>(`/api/live/${enc(host)}/${enc(id)}/start`, { ...o, method: 'POST', body: {} }),
-  liveStop: (host: string, id: string, o: Opts = {}) => request<{ stopped: boolean }>(`/api/live/${enc(host)}/${enc(id)}/stop`, { ...o, method: 'POST', body: {}, keepalive: true }),
-  liveInterrupt: (host: string, id: string, o: Opts = {}) => request<{ interrupted: boolean }>(`/api/live/${enc(host)}/${enc(id)}/interrupt`, { ...o, method: 'POST', body: {} }),
-  liveLatency: (host: string, id: string, rec: Record<string, number | string | boolean | null>, o: Opts = {}) =>
-    request<{ ok: true }>(`/api/live/${enc(host)}/${enc(id)}/latency`, { ...o, method: 'POST', body: rec, keepalive: true }),
+  /** Live voice (web/lib/live.mjs): a meeting without the memo; segments and Answer use the memo and meeting routes. */
+  liveStart: (rec: string, session: MeetingSession, o: Opts = {}) => request<{ rec: string; session: MeetingSession }>(`/api/live/${enc(rec)}/start`, { ...o, method: 'POST', body: session }),
+  liveHold: (rec: string, hold: boolean, o: Opts = {}) => request<{ rec: string; hold: boolean }>(`/api/live/${enc(rec)}/hold`, { ...o, method: 'POST', body: { hold } }),
+  liveBeat: (rec: string, o: Opts = {}) => request<{ rec: string; ok: true }>(`/api/live/${enc(rec)}/beat`, { ...o, method: 'POST', body: {} }),
+  liveEnd: (rec: string, o: Opts = {}) => request<{ rec: string; ended: true }>(`/api/live/${enc(rec)}/end`, { ...o, method: 'POST', body: {}, keepalive: true }),
   operator: (o: Opts = {}) => request<OperatorStatus>('/api/operator', o),
   startOperator: (o: Opts = {}) => request<OperatorStatus>('/api/operator', { ...o, method: 'POST', body: {} }),
 

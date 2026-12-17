@@ -18,7 +18,7 @@ requires:
 
 - :ChunkLength: is how many seconds of speech a :Live: gathers before it sends them: 10 to 60 in steps of 5, 20 at first, kept on the device as `fleet.live.chunkSec`.
 
-- :LiveBar: is the bar that shows the :Live: of this device: on its :Session:'s screen above the message box, and at the top of every other screen of the :WebUi:.
+- :LiveBar: is the bar that shows the :Live: of this device: on its :Session:'s screen above the message box, and floating at the top of every other screen of the :WebUi:.
 
 ***functional specs***
 
@@ -52,7 +52,8 @@ requires:
 > spec: §live.prompts
 - The transcript and ask prompts of a :Live: are those of a meeting (§meet.transcript-push, §meet.ask-route) with `Fleet live` in place of `Fleet meeting` in their first line.
   - The session chat shows them as a meeting's (§meet.chat); the :LiveBrief: shows as `Live voice started`, the :LiveEndLine: as `Live voice ended`, both collapsed.
-  - A reply of the :Session: that is exactly `.` is not shown in the chat while a :Live: runs, nor read aloud.
+  - An ask prompt of a :Live: shows as `Answer`.
+  - A reply of a :Session: that is exactly `.` is never shown in the chat, nor read aloud.
 
 > spec: §live.hold
 - `POST …/hold` with `{ hold }` holds or releases the :Live: and answers `{ rec, hold }`; a `hold` other than `true` releases.

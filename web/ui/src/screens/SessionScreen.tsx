@@ -31,9 +31,9 @@ import { QueuePanel } from '@/components/session/QueuePanel'
 import { MeetingBar } from '@/components/MeetingBar'
 import { startMeetingFor, useCanStartMeeting } from '@/hooks/useMeetings'
 import { VoiceDock } from '@/components/session/VoiceDock'
-import { LiveDock } from '@/components/session/LiveDock'
+import { LiveBar } from '@/components/LiveBar'
 import { useLive } from '@/hooks/useLive'
-import { LIVE_SPEAK_KEY } from '@/lib/live'
+import { endLive, startLive } from '@/lib/liveRecorder'
 import { BackgroundPanel } from '@/components/BackgroundWork'
 import { FilePreview } from '@/components/session/FilePreview'
 import { OutboxBubbles } from '@/components/session/OutboxBubbles'
@@ -424,16 +424,23 @@ export function SessionScreen({
   const { speak } = speech
   useWakeLock(voiceMode && !gone)
 
-  // --- Live voice (hooks/useLive.ts) -----------------------------------------
-  // Opt-in (web.features.live): hands-free talk, a talker answers when a reply is due. On this
-  // screen only; leaving the session ends it. Its own speak switch, independent of the mic.
-  const [liveOn, setLiveOn] = useState(false)
-  const [liveSpeak, setLiveSpeak] = usePersistentState<boolean>(LIVE_SPEAK_KEY, true, parseBool)
-  const live = useLive({ host, id, speech, speakOn: liveSpeak })
+  // --- Live voice (lib/liveRecorder.ts) ---------------------------------------
+  // Opt-in (web.features.live): a meeting without the memo. One per device; it goes on while other
+  // screens are shown (components/LiveBar.tsx's LiveHost), only X or this button ends it.
+  const live = useLive()
+  const liveOn = live.phase !== 'idle' && live.session?.host === host && live.session?.id === id
   useWakeLock(liveOn && !gone)
-  const leaveLive = () => {
-    live.stop()
-    setLiveOn(false)
+  const beginLive = () => {
+    speech.unlock()
+    void startLive({ host, id, title: shownTitle }).catch((err) => toast.error('Could not start Live voice', { description: (err as Error)?.message }))
+  }
+  const toggleLive = () => {
+    if (liveOn) return void endLive()
+    if (live.phase === 'idle') return beginLive()
+    toast('Move Live voice here?', {
+      description: `It runs on ${live.session?.title || live.session?.id.slice(0, 8)}.`,
+      action: { label: 'Move', onClick: beginLive },
+    })
   }
 
   const voiceSend = (text: string, brief = false): boolean => {
@@ -722,14 +729,14 @@ export function SessionScreen({
               </span>
             </div>
           </div>
-          {settings.live && !embedded && !voiceMode && !lockedReason ? (
+          {settings.live && !embedded && !voiceMode && !lockedReason && !id.startsWith('pid-') ? (
             <Button
               variant="ghost"
               size="icon"
-              aria-label={liveOn ? 'Leave Live voice' : 'Live voice'}
+              aria-label={liveOn ? 'End Live voice' : 'Live voice'}
               aria-pressed={liveOn}
-              title={liveOn ? 'Leave Live voice' : 'Live voice: talk hands-free, the session answers when you pause for it'}
-              onClick={() => (liveOn ? leaveLive() : setLiveOn(true))}
+              title={liveOn ? 'End Live voice' : 'Live voice: talk hands-free; the session hears you every few seconds and works through subagents'}
+              onClick={toggleLive}
               className={cn('size-11 shrink-0 rounded-xl', liveOn && 'text-primary')}
             >
               <RadioIcon className="size-5" />
@@ -827,6 +834,7 @@ export function SessionScreen({
 
       <BackgroundPanel session={session} desktop={pane} />
       <MeetingBar host={host} id={id} gone={gone} desktop={pane} messages={chat?.messages ?? NO_MESSAGES} status={status} />
+      {liveOn ? <LiveBar desktop={pane} /> : null}
       <QueuePanel
         queue={queue}
         agent={harnessLabel(session?.harness)}
@@ -841,9 +849,7 @@ export function SessionScreen({
         onPause={(paused) => void queueAction(api.queuePause(host, id, paused))}
       />
       {talk?.banner}
-      {liveOn ? (
-        <LiveDock live={live} speakOn={liveSpeak} onSpeak={setLiveSpeak} canSpeak={speech.available} onExit={leaveLive} />
-      ) : voiceMode ? (
+      {voiceMode ? (
         <VoiceDock
           voice={voiceRec}
           speech={speech}

@@ -512,18 +512,8 @@ const memos = !featureOn(config.features, 'memos') ? null : createMemos({ ...con
 // Meetings: a memo recording a session listens to; the API hands itself over as the way to the session's queue.
 const meetings = memos ? createMeetings({ store: memos.store, log }) : null;
 memos?.setMeetings(meetings);
-// Live voice (opt-in, web.features.live): Realtime transcription tokens with the same OpenAI key,
-// and a talker per session run here by agent-talk; the API hands itself over as the way to the session.
-const live = createLive({
-  enabled: featureOn(config.features, 'live'),
-  getKey: transcribeKey,
-  claudeBin,
-  language: config.voice?.language ?? null,
-  model: config.live?.model ?? null,
-  effort: config.live?.effort ?? null,
-  latencyFile: path.join(fleetStateDir(process.env), 'live-latency.jsonl'),
-  log,
-});
+// Live voice (opt-in, web.features.live): a meeting without the memo, on the meetings above.
+const live = createLive({ enabled: featureOn(config.features, 'live'), meetings, log });
 // ghIdentities and usage as the config file has them now: a spawn sees a `fleet config set` (a new
 // identity, usage.enabled) at once, like the CLI, with no restart.
 const reloadSpawnSettings = createSpawnSettingsReloader({ config, log });

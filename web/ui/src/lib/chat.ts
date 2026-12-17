@@ -46,8 +46,11 @@ export function sameGroup(a: Message | undefined, b: Message | undefined): boole
   return Math.abs(tb - ta) <= GROUP_GAP_MS
 }
 
+/** A Live voice session's `.` reply (nothing to say, plain: §live.prompts): never shown. */
+const isLiveSilence = (m: Message) => m.kind === 'assistant' && typeof m.text === 'string' && m.text.trim() === '.'
+
 export function visibleMessages(messages: Message[] | null | undefined, hideInterim: boolean): Message[] {
-  const list = Array.isArray(messages) ? messages : []
+  const list = (Array.isArray(messages) ? messages : []).filter((m) => !isLiveSilence(m))
   return hideInterim ? list.filter((m) => !isInterim(m)) : list
 }
 

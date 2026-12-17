@@ -36,6 +36,7 @@ import { PrsScreen } from '@/screens/PrsScreen'
 import { ReviewScreen } from '@/screens/ReviewScreen'
 import { CodeScreen } from '@/screens/CodeScreen'
 import { SessionScreen } from '@/screens/SessionScreen'
+import { LiveHost } from '@/components/LiveBar'
 import { SettingsScreen } from '@/screens/SettingsScreen'
 import { SetupGate } from '@/screens/SetupScreen'
 import { TasksScreen } from '@/screens/TasksScreen'
@@ -152,6 +153,8 @@ function FleetApp() {
               <MemoRecorderHost />
               {/* Voice mode: another voice-mode session replied — tap to listen. */}
               <VoiceNotice />
+              {/* Live voice: its bar on every other screen; reads replies and sees Answer through. */}
+              <LiveHost desktop={desktop} />
             </Router>
             {/* A spawn on a host under heavy load asks first (lib/loadConfirm). */}
             <LoadConfirmHost />

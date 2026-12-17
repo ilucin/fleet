@@ -59,14 +59,11 @@ export const FEATURES = [
   {
     id: 'live',
     label: 'Live voice',
-    summary: 'Hands-free talk with a session: what you say is transcribed as you talk, a fast talker answers when you pause for it, and real work goes to the session.',
-    requires: ['OPENAI_SPEECH_TO_TEXT_API_KEY (live transcription runs on OpenAI Realtime)', 'claude on this host (the talker)'],
+    summary: 'Talk hands-free with a session: what you say reaches it as transcript every 10–60 seconds, it works through subagents and answers in the chat. A meeting without the memo.',
+    requires: ['Meetings switched on, with their speech-to-text key'],
     beta: true,
     optIn: true,
-    settings: [
-      { key: 'web.live.model', label: 'Talker model', kind: 'text', placeholder: 'claude-sonnet-5-5', hint: 'The model that decides when to speak and answers; the session itself keeps its own.' },
-      { key: 'web.live.effort', label: 'Talker effort', kind: 'text', placeholder: 'low', hint: 'low, medium, high, xhigh or max: higher thinks longer before it speaks.' },
-    ],
+    settings: [],
   },
   {
     id: 'brain',

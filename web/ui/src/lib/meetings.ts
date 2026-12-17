@@ -16,9 +16,11 @@ export interface MeetingPrompt {
   lines: string[]
   /** ask: the typed question. */
   question: string | null
+  /** A Live voice's prompt (`[Fleet live …]`), not a meeting's. */
+  live: boolean
 }
 
-const HEAD_RE = /^\[Fleet meeting (\S+) · (start|transcript|ask|end)(?: (\S+)–(\S+))?\]/
+const HEAD_RE = /^\[Fleet (meeting|live) (\S+) · (start|transcript|ask|end)(?: (\S+)–(\S+))?\]/
 
 /** A prompt Fleet typed into a meeting's session, or null for anything else. */
 export function parseMeetingPrompt(text: string | null | undefined): MeetingPrompt | null {
@@ -28,11 +30,14 @@ export function parseMeetingPrompt(text: string | null | undefined): MeetingProm
   const rest = text.slice(m[0].length).split('\n')
   const lines = rest.filter((l) => /^\[\d{2}:\d{2}:\d{2}\] /.test(l))
   const q = rest.find((l) => l.startsWith('Question: '))
-  return { kind: m[2] as MeetingPromptKind, rec: m[1], from: m[3] ?? null, to: m[4] ?? null, lines, question: q ? q.slice('Question: '.length) : null }
+  return { kind: m[3] as MeetingPromptKind, rec: m[2], from: m[4] ?? null, to: m[5] ?? null, lines, question: q ? q.slice('Question: '.length) : null, live: m[1] === 'live' }
 }
 
 /** The one-line label of a meeting prompt in the chat. */
 export function meetingPromptLabel(p: MeetingPrompt): string {
+  if (p.live && p.kind === 'start') return 'Live voice started'
+  if (p.live && p.kind === 'end') return 'Live voice ended'
+  if (p.live && p.kind === 'ask') return 'Answer'
   if (p.kind === 'start') return `Meeting started · ${p.rec}`
   if (p.kind === 'transcript') return `Transcript ${p.from ?? ''}–${p.to ?? ''}`
   if (p.kind === 'ask') return p.question ? `Ask · ${p.question}` : 'Ask'
@@ -68,7 +73,11 @@ interface ChatLike {
   queued?: boolean
 }
 
-const isAsk = (rec: string, m: ChatLike) => m.kind === 'user' && !m.queued && typeof m.text === 'string' && m.text.startsWith(`[Fleet meeting ${rec} · ask]`)
+const isAsk = (rec: string, m: ChatLike) =>
+  m.kind === 'user' && !m.queued && typeof m.text === 'string' && (m.text.startsWith(`[Fleet meeting ${rec} · ask]`) || m.text.startsWith(`[Fleet live ${rec} · ask]`))
+
+/** A Live session's "nothing to say" reply (§live.prompts): hidden, never read. */
+export const isSilentReply = (m: ChatLike) => m.kind === 'assistant' && typeof m.text === 'string' && m.text.trim() === '.'
 
 /** How many ask prompts of `rec` the session has had so far. */
 export function askCount(rec: string, messages: ChatLike[]): number {

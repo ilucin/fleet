@@ -147,8 +147,8 @@ const SPAWN_DIRS_ROUTE = /^\/api\/hosts\/([^/]+)\/spawn-dirs$/;
 const ARCH_ROUTE = /^\/api\/hosts\/([^/]+)\/architectures(?:\/([^/]+)\/(build|model|view))?$/;
 // Talking with an agent about a map (lib/arch-talk.mjs): …/talk (GET agents + conversations, POST start),
 // …/talk/:sid/(events|send|view|ack|interrupt|close).
-// Live voice (lib/live.mjs): /api/live/:host/:id/(start|turn|interrupt|stop|latency).
-const LIVE_ROUTE = /^\/api\/live\/([^/]+)\/([^/]+)\/(start|turn|interrupt|stop|latency)$/;
+// Live voice (lib/live.mjs): /api/live/:rec/(start|hold|beat|end).
+const LIVE_ROUTE = /^\/api\/live\/([^/]+)\/(start|hold|beat|end)$/;
 const ARCH_TALK_ROUTE = /^\/api\/hosts\/([^/]+)\/architectures\/([^/]+)\/talk(?:\/(t-[a-f0-9]{12})\/(events|send|view|ack|interrupt|close))?$/;
 const TALK_WAIT_MAX_MS = 25_000;
 const STACKS_ROUTE = /^\/api\/hosts\/([^/]+)\/stacks(\/sync|\/settings)?$/;
@@ -240,7 +240,7 @@ export const DEFAULT_QUICK_REPLIES = [
  *   speaker     lib/transcribe.mjs#createSpeaker (POST /api/speak, settings.speak; absent → off)
  *   memos       lib/memos.mjs#createMemos (/api/memos…, settings.memos; needs the transcriber's key)
  *   meetings    lib/meetings.mjs#createMeetings (…/recordings/:rec/session|ask; gets this API as its hostApi)
- *   live        lib/live.mjs#createLive (/api/live/…: Live voice; gets this API as its hostApi; absent → 501)
+ *   live        lib/live.mjs#createLive (/api/live/:rec/…: Live voice on top of meetings; absent → 501)
  *   operator    lib/operator.mjs instance (GET/POST /api/operator; absent → 501)
  *   files       lib/files.mjs instance (files/stat|raw|open|plain; absent → 501)
  *   completer   lib/complete.mjs instance (…/complete: composer autocomplete; absent → 501)
@@ -1805,7 +1805,7 @@ export function createApi({
       operator: [...(tts ? [] : ['OPENAI_TEXT_TO_SPEECH_API_KEY']), ...(stt ? [] : [sttKey])],
       dictation: stt ? [] : [sttKey],
       memos: stt ? [] : [sttKey],
-      live: live ? await live.missing() : ['the Live voice module on this server'],
+      live: live ? live.missing(stt ? [] : [sttKey]) : ['the Live voice module on this server'],
       brain: config.brain ? [] : ['web.brain.root'],
       focus: !config.focus?.host
         ? ['web.focus.host']
@@ -1942,26 +1942,14 @@ export function createApi({
     return { status: 200, body: { host: config.self, id, settings: view.settings, restart: !!restartSelf } };
   }
 
-  /**
-   * Live voice (lib/live.mjs): POST /api/live/token (a Realtime transcription token), POST
-   * /api/live/:host/:id/(start|turn|interrupt|stop|latency). A turn that calls the talker answers
-   * as a stream of JSON lines.
-   */
+  /** Live voice (lib/live.mjs): POST /api/live/:rec/(start|hold|beat|end). */
   async function handleLive(req, url) {
     if (!live) throw new HttpError('live voice is not available on this server', 501);
     if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
-    if (url.pathname === '/api/live/token') return { status: 200, body: await live.token() };
     const m = LIVE_ROUTE.exec(url.pathname);
     if (!m) throw new HttpError('not found', 404);
-    const [host, id, action] = [decodeURIComponent(m[1]), decodeURIComponent(m[2]), m[3]];
-    if (action === 'start') return { status: 200, body: await live.start(host, id) };
-    if (action === 'interrupt') return { status: 200, body: live.interrupt(host, id) };
-    if (action === 'stop') return { status: 200, body: live.stop(host, id) };
-    const body = await readJsonBody(req);
-    if (action === 'latency') return { status: 200, body: live.latency(host, id, body) };
-    const r = await live.turn(host, id, body ?? {});
-    if (!r.stream) return { status: 200, body: r };
-    return { status: 200, headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' }, stream: Readable.from(r.stream) };
+    const body = m[2] === 'start' || m[2] === 'hold' ? await readJsonBody(req) : null;
+    return { status: 200, body: await live.handle(decodeURIComponent(m[1]), m[2], body) };
   }
 
   async function handleMemos(req, url) {
@@ -2064,8 +2052,8 @@ export function createApi({
           features,
           speak: { enabled: Boolean(await speaker?.enabled()), voice: speaker?.voice ?? null },
           memos: { enabled: Boolean(memos && (await transcriber?.enabled())) },
-          // Live voice (lib/live.mjs): switched on here, with its talker model.
-          live: live?.enabled ? { enabled: true, model: live.model } : { enabled: false },
+          // Live voice (lib/live.mjs): switched on here, on top of memos.
+          live: { enabled: Boolean(live?.enabled && live.available && memos && (await transcriber?.enabled())) },
           operator: { enabled: Boolean(operator), hosts: config.operator?.hosts ?? [config.self] },
           notes: notes ? { enabled: true, name: notes.name ?? null } : { enabled: false },
           focus: { host: config.focus?.host ?? null },
@@ -2111,7 +2099,7 @@ export function createApi({
     }
 
     // Live voice: always this server (it runs the talker), whichever host the session is on.
-    if (url.pathname === '/api/live/token' || url.pathname.startsWith('/api/live/')) return handleLive(req, url);
+    if (url.pathname.startsWith('/api/live/')) return handleLive(req, url);
 
     // The voice operator (GET: is it running; POST: find or start it) — on the first host of
     // web.operator.hosts that answers: this server's own, or a peer's (proxied, ?local=1).
@@ -3988,7 +3976,6 @@ export function createApi({
     }
   }
   meetings?.setHostApi(callApi);
-  live?.setHostApi(callApi);
 
   return handleApi;
 }
