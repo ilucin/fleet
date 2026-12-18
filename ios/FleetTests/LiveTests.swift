@@ -13,6 +13,18 @@ final class LiveTests: XCTestCase {
                 questions: nil, answers: nil, declined: nil, queued: nil)
     }
 
+    func testCountsOnlyALouderVoiceAsSpeechWhileAReplyIsRead() {
+        XCTAssertEqual(Live.voiceLevel(reading: false), Meetings.silenceLevel)
+        XCTAssertEqual(Live.voiceLevel(reading: true), Live.bargeLevel)
+        XCTAssertGreaterThan(Live.bargeLevel, Meetings.silenceLevel)
+    }
+
+    func testSendNowWaitsForNewSpeechWhileTheLastAnswerIsAwaited() {
+        XCTAssertTrue(Live.maySend(answering: false, spokeSinceAsk: false))
+        XCTAssertFalse(Live.maySend(answering: true, spokeSinceAsk: false))
+        XCTAssertTrue(Live.maySend(answering: true, spokeSinceAsk: true))
+    }
+
     func testClampsTheChunkSliderTo10To60SecondsInStepsOf5() {
         XCTAssertEqual(Live.clampChunk(nil), Live.chunkDefault)
         XCTAssertEqual(Live.chunkDefault, 20)

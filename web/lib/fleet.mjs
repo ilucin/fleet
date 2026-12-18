@@ -24,6 +24,7 @@ export function createFleet({ cli, self = 'local', ttlMs = 2000, now = Date.now 
   if (!cli || typeof cli.list !== 'function') throw new TypeError('cli.list must be a function');
 
   let cached = null; // { at, value }
+  let lastOk = null; // { at, value }: the last discovery that worked
   let inFlight = null;
 
   async function discover() {
@@ -43,12 +44,24 @@ export function createFleet({ cli, self = 'local', ttlMs = 2000, now = Date.now 
     inFlight = discover()
       .then((value) => {
         cached = { at: now(), value };
+        if (value.ok) lastOk = cached;
         return value;
       })
       .finally(() => {
         inFlight = null;
       });
     return inFlight;
+  }
+
+  /**
+   * Like localHost, but when discovery fails (`fleet list` slow on a loaded machine) the last one
+   * that worked, if it is at most `maxAgeMs` old, marked `stale: true`: enough to know a session
+   * by id, never its status now.
+   */
+  async function localHostOrLast({ maxAgeMs, ...opts } = {}) {
+    const host = await localHost(opts);
+    if (host.ok || !lastOk || now() - lastOk.at > maxAgeMs) return host;
+    return { ...lastOk.value, stale: true, error: host.error };
   }
 
   /** Sessions of this host, or null if discovery failed. */
@@ -61,5 +74,5 @@ export function createFleet({ cli, self = 'local', ttlMs = 2000, now = Date.now 
     cached = null;
   }
 
-  return { localHost, localSessions, invalidate };
+  return { localHost, localHostOrLast, localSessions, invalidate };
 }

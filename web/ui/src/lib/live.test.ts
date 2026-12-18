@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { CHUNK_DEFAULT, CHUNK_GRACE_MS, LIVE_PAUSE_MS, clampChunk, mayRead, newReplies } from './live'
+import { BARGE_LEVEL, CHUNK_DEFAULT, CHUNK_GRACE_MS, LIVE_PAUSE_MS, SILENCE_LEVEL, clampChunk, mayRead, maySend, newReplies, voiceLevel } from './live'
 import { askAnswer, askCount, meetingPromptLabel, parseMeetingPrompt } from './meetings'
 import { shouldCut } from './segmentCut'
 
@@ -9,6 +9,18 @@ const user = (text: string) => ({ kind: 'user', text })
 const reply = (text: string, ts: number) => ({ kind: 'assistant', text, final: true, ts })
 
 describe('Live voice', () => {
+  it('counts only a louder voice as speech while a reply is read, so the speaker does not barge in', () => {
+    expect(voiceLevel(false)).toBe(SILENCE_LEVEL)
+    expect(voiceLevel(true)).toBe(BARGE_LEVEL)
+    expect(BARGE_LEVEL).toBeGreaterThan(SILENCE_LEVEL)
+  })
+
+  it('Send now waits for new speech while the last answer is awaited', () => {
+    expect(maySend({ answering: false, spokeSinceAsk: false })).toBe(true)
+    expect(maySend({ answering: true, spokeSinceAsk: false })).toBe(false)
+    expect(maySend({ answering: true, spokeSinceAsk: true })).toBe(true)
+  })
+
   it('clamps the chunk slider to 10–60 s in steps of 5', () => {
     expect(clampChunk(undefined)).toBe(CHUNK_DEFAULT)
     expect(clampChunk('7')).toBe(10)

@@ -54,8 +54,9 @@ requires:
 > spec: §meet.transcript-push
 - When a segment of a :Meeting: is transcribed, the segments from `sent` up to the first one not yet transcribed go to its :Session: as one :TranscriptPrompt:.
   - A segment whose transcript is empty adds no line; when no segment adds a line, no prompt is queued, but `sent` still moves past them.
-  - A later segment transcribed before an earlier one waits for it; a segment whose transcription failed (§memos.segment-route) holds the ones after it until a retry or the end.
+  - A later segment transcribed before an earlier one waits for it; a segment whose transcription failed (§memos.segment-route) holds the ones after it until a retry or the end, except in a Live (§live.prompts).
   - The prompt is added to the :Session:'s prompt queue, so it goes in only when the :Session: is idle (§queue.deliver).
+  - When the :Session:'s host does not take it (unreachable, or its discovery failed), it is tried again every 5 seconds for 3 minutes, and at every later segment; a :Session: that is gone (404) is not tried again.
   - At most one :TranscriptPrompt: of a :Meeting: waits in the prompt queue; new lines are added to the waiting one, and its `<to>` moves on.
   - A prompt is kept to 7000 characters; lines that do not fit start the next :TranscriptPrompt:, and an :AskPrompt: or :EndPrompt: is preceded by them.
 
@@ -75,6 +76,7 @@ requires:
   - A failed segment adds the line `[<%H:%M:%S start>] (not transcribed)`.
   - `text`, when given and not empty, adds the last line `Question: <text>`.
   - It replaces the waiting :TranscriptPrompt: of the :Meeting:, and goes first in the prompt queue, after a :MeetingBrief: that has not gone in yet.
+  - When the :Session:'s host does not take it, it is tried again every 5 seconds for 3 minutes, then dropped and logged; a :Session: that is gone (404) is not tried again.
   - A `<rec>` without a linked :Session: answers 409 `this recording has no session`.
 
   ***acceptance tests***

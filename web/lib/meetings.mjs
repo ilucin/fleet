@@ -14,6 +14,10 @@ import { HttpError } from './http.mjs';
 /** Under the queue's 8000-character limit for one prompt (util.mjs validateSendText). */
 export const PROMPT_BUDGET = 7000;
 const ASK_WAIT_MS = 60 * 1000;
+/** A transcript or ask that could not be queued (the session's host slow or unreachable) is tried again this often… */
+const RETRY_MS = 5 * 1000;
+/** …for this long; then it is dropped (logged). */
+const RETRY_FOR_MS = 3 * 60 * 1000;
 const SUMMARY_WAIT_MS = 10 * 60 * 1000;
 const SUMMARY_POLL_MS = 10 * 1000;
 /** A recording with a session counts as an active meeting while it was touched this recently. */
@@ -59,9 +63,10 @@ export function liveBrief(rec) {
     `- A message starting with \`${p}transcript\` brings what the user said since the last one, every 10–60 seconds (the user picks how often). It is machine speech-to-text with mistakes and no speaker names: read it from context.`,
     '- Do every piece of work — reading, research, changes — in a subagent or a background task, never in your own turn. Your own turn only plans, delegates and answers, so you stay free to hear the next chunk at once.',
     '- Subagents may change files and run the commands the user asks for.',
-    "- Be proactive: when something is worth the user's attention (a subagent's result, a fact, a risk, a question you need answered), say it unasked, in one or two short plain sentences in the user's language. Never repeat a remark.",
+    '- A transcript is cut at a pause, often in the middle of a thought, while the user keeps talking; your replies may be read aloud to them, so a reply to an unfinished thought interrupts them. The ask message below is where they want your answer.',
+    "- Worth saying unasked is what cannot wait until they finish: a subagent's result, a risk, or a question you need answered to go on; in one or two short plain sentences in the user's language, never a repeat.",
     '- When you have nothing to say, reply exactly `.` (a single dot): Fleet hides it.',
-    `- A message starting with \`${askHeader(rec, 'live')}\` means the user finished and wants your answer now: answer what was just said, briefly, in plain sentences that may be read aloud.`,
+    `- A message starting with \`${askHeader(rec, 'live')}\` means the user finished and wants your answer now: answer what was said since your last answer (its lines, and the transcripts before it), briefly, in plain sentences that may be read aloud. With no lines of its own it still asks for that answer.`,
     `- A message starting with \`${endHeader(rec, 'live')}\` ends Live voice: from then on, messages are ordinary messages again.`,
     'Reply `.` now.',
   ].join('\n');
@@ -113,7 +118,10 @@ export function chunkLines(lines, reserve = 120, budget = PROMPT_BUDGET) {
 }
 
 export const transcriptPrompt = (rec, lines, kind) => [transcriptHeader(rec, lines[0].start, lines[lines.length - 1].end, kind), ...lines.map(lineText)].join('\n');
-export const askPrompt = (rec, lines, question, kind) => [askHeader(rec, kind), ...lines.map(lineText), ...(question ? [`Question: ${question}`] : [])].join('\n');
+/** A Live's ask with nothing new since the last transcript says so (plain: §live.prompts). */
+export const LIVE_ASK_NOTHING_NEW = '(Nothing new since the last transcript: answer what the user said there.)';
+export const askPrompt = (rec, lines, question, kind) =>
+  [askHeader(rec, kind), ...lines.map(lineText), ...(question ? [`Question: ${question}`] : !lines.length && kind === 'live' ? [LIVE_ASK_NOTHING_NEW] : [])].join('\n');
 export const endPrompt = (rec, lines) => [endHeader(rec), ...lines.map(lineText)].join('\n');
 
 /**
@@ -122,7 +130,7 @@ export const endPrompt = (rec, lines) => [endHeader(rec), ...lines.map(lineText)
  *           setSummary(rec, text)
  *   hostApi (method, pathname, body?) → { status, body } — this server's API (set later, setHostApi)
  */
-export function createMeetings({ store, hostApi = null, now = Date.now, log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), askWaitMs = ASK_WAIT_MS, summaryWaitMs = SUMMARY_WAIT_MS, summaryPollMs = SUMMARY_POLL_MS }) {
+export function createMeetings({ store, hostApi = null, now = Date.now, log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), askWaitMs = ASK_WAIT_MS, summaryWaitMs = SUMMARY_WAIT_MS, summaryPollMs = SUMMARY_POLL_MS, retryMs = RETRY_MS, retryForMs = RETRY_FOR_MS, setTimer = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
   let api = hostApi;
   // One change of a meeting's prompts at a time (link, push, ask, end).
   const chains = new Map();
@@ -178,8 +186,10 @@ export function createMeetings({ store, hostApi = null, now = Date.now, log = ()
   /**
    * Lines of segments from `from`: transcribed ones in a row, and up to `through` the failed or
    * missing ones as `(not transcribed)`. → { lines, next }
+   * `live`: a Live's failed segment is `(not transcribed)` and its lost one (never stored, a later
+   * one is) is skipped at once, as no retry comes for either (§live.recorder).
    */
-  function collect(segs, from, through = -1) {
+  function collect(segs, from, through = -1, live = false) {
     const lines = [];
     let n = from;
     for (; ; n++) {
@@ -187,11 +197,32 @@ export function createMeetings({ store, hostApi = null, now = Date.now, log = ()
       if (s?.text != null) {
         const text = collapse(s.text);
         if (text) lines.push({ start: hms(s.at), end: hms(s.end), text });
-      } else if (n <= through) {
+      } else if (live && s && !s.stored) {
+        continue;
+      } else if (n <= through || (live && s?.error)) {
         lines.push({ start: hms(s?.at ?? now()), end: hms(s?.end ?? now()), text: '(not transcribed)' });
       } else break;
     }
     return { lines, next: n };
+  }
+
+  // A push that failed is tried again on a timer, not only when the next segment comes
+  // (§meet.transcript-push): rec → since when it fails.
+  const failing = new Map();
+  const retrying = new Set();
+  function retryPush(rec) {
+    if (!failing.has(rec)) failing.set(rec, now());
+    if (now() - failing.get(rec) >= retryForMs) {
+      failing.delete(rec);
+      log(`meetings: ${rec}: transcript not queued for ${Math.round(retryForMs / 1000)} s: left for the next segment`);
+      return;
+    }
+    if (retrying.has(rec)) return;
+    retrying.add(rec);
+    setTimer(() => {
+      retrying.delete(rec);
+      void push(rec).catch((err) => log(`meetings: ${rec}: retry: ${err?.message ?? err}`));
+    }, retryMs);
   }
 
   /** Give the session the segments transcribed since `sent`. */
@@ -199,16 +230,18 @@ export function createMeetings({ store, hostApi = null, now = Date.now, log = ()
     return locked(rec, async () => {
       const meta = await store.readMeta(rec);
       // A held Live gathers its lines until Answer or release (§live.hold).
-      if (!meta.session || meta.finishedAt || meta.endedAt || meta.hold) return;
-      const { lines, next } = collect(await store.segments(rec), meta.sent ?? 0);
-      if (next === (meta.sent ?? 0)) return;
+      if (!meta.session || meta.finishedAt || meta.endedAt || meta.hold) return void failing.delete(rec);
+      const { lines, next } = collect(await store.segments(rec), meta.sent ?? 0, -1, meta.kind === 'live');
+      if (next === (meta.sent ?? 0)) return void failing.delete(rec);
       try {
         if (lines.length) await enqueueTranscript(meta.session, rec, lines, meta.kind);
       } catch (err) {
-        // Gone, or its host unreachable: keep `sent`, the next segment tries again.
+        // Gone, or its host unreachable: keep `sent`, and try again shortly.
         log(`meetings: ${rec}: transcript to ${meta.session.host}/${meta.session.id}: ${err?.message ?? err}`);
+        if (err?.status !== 404) retryPush(rec);
         return;
       }
+      failing.delete(rec);
       await store.updateMeta(rec, (m) => ({ ...m, sent: next }));
     });
   }
@@ -262,22 +295,41 @@ export function createMeetings({ store, hostApi = null, now = Date.now, log = ()
   }
 
   async function queueAsk(rec, segment, question) {
-    // Wait for the segments up to the question (uploaded and transcribed, or failed), a minute at most.
+    // Wait for the segments up to the question (uploaded and transcribed, or failed), a minute at
+    // most; a Live's segment that was lost (a later one is stored) is not waited for.
     const deadline = now() + askWaitMs;
     for (;;) {
       const segs = await store.segments(rec);
       const meta = await store.readMeta(rec);
+      const live = meta.kind === 'live';
       let ready = true;
-      for (let n = meta.sent ?? 0; n <= segment; n++) if (segs[n]?.text == null && !segs[n]?.error) ready = false;
+      for (let n = meta.sent ?? 0; n <= segment; n++) {
+        const s = segs[n];
+        if (s?.text == null && !s?.error && !(live && s && !s.stored)) ready = false;
+      }
       if (ready || now() >= deadline) break;
       await sleep(1000);
     }
+    // Not queued (the session's host slow or unreachable): tried again, not dropped.
+    const until = now() + retryForMs;
+    for (;;) {
+      try {
+        return await queueAskNow(rec, segment, question);
+      } catch (err) {
+        if (err?.status === 404 || now() >= until) throw err;
+        log(`meetings: ${rec}: ask: ${err?.message ?? err} — retrying`);
+        await sleep(retryMs);
+      }
+    }
+  }
+
+  async function queueAskNow(rec, segment, question) {
     await locked(rec, async () => {
       const meta = await store.readMeta(rec);
       if (!meta.session || meta.endedAt) return;
       const session = meta.session;
       const kind = meta.kind;
-      const { lines, next } = collect(await store.segments(rec), meta.sent ?? 0, segment);
+      const { lines, next } = collect(await store.segments(rec), meta.sent ?? 0, segment, kind === 'live');
       const all = [...(await takeWaiting(session, rec, kind)), ...lines];
       const pieces = all.length ? chunkLines(all, 120 + question.length) : [[]];
       const texts = pieces.map((piece, i) => (i < pieces.length - 1 ? transcriptPrompt(rec, piece, kind) : askPrompt(rec, piece, question, kind)));

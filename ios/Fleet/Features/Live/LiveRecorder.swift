@@ -8,8 +8,8 @@ import UIKit
 /// latest), each uploaded at once to the memo segment route; the server gives them to the session as
 /// transcript prompts. Hold stops the server sending, Answer cuts the segment and asks, X uploads the
 /// last segment and ends it. It polls the session's chat itself, so replies are read aloud once the
-/// user is quiet (the mic paused meanwhile) and an Answer is seen through on any screen and in the
-/// background.
+/// user is quiet (the mic stays on: talking over a reply stops it) and an Answer is seen through on
+/// any screen and in the background.
 @MainActor @Observable
 final class LiveRecorder {
     enum Phase: Equatable { case idle, starting, running, ending }
@@ -20,7 +20,7 @@ final class LiveRecorder {
     /// The session's title when Live started (the list's current one is preferred).
     private(set) var title: String?
     private(set) var startedAt: Date?
-    /// The mic records (false: paused by the user, an interruption, or while a reply is read).
+    /// The mic records (false: paused by the user or an interruption).
     private(set) var micOn = false
     /// Paused by the user (the mic switch) or an interruption, not only for reading.
     private(set) var userPaused = false
@@ -28,6 +28,8 @@ final class LiveRecorder {
     private(set) var held = false
     /// Answer was tapped; waiting for the session's reply.
     private(set) var answering = false
+    /// The user spoke since the last Send now: a second one may go while the answer is awaited.
+    private(set) var spokeSinceAsk = false
     /// A reply is being read aloud.
     private(set) var reading = false
     private(set) var level: Float = 0
@@ -62,6 +64,9 @@ final class LiveRecorder {
     private var quietSince: Date?
     /// The segment being recorded: how long its level was above silence (§live.recorder).
     private var voiced: TimeInterval = 0
+    /// Speech since the last Send now, and how long the user has talked over a reading (barge-in).
+    private var askVoiced: TimeInterval = 0
+    private var loud: TimeInterval = 0
     private var lastTick = Date()
     private var cutTimer: Timer?
     private var beatTimer: Timer?
@@ -83,6 +88,7 @@ final class LiveRecorder {
                           answering: answering, held: held, micOn: micOn))
     }
     var showsAnswer: Bool { Live.showsAnswer(held: held, micOn: micOn) }
+    var maySend: Bool { Live.maySend(answering: answering, spokeSinceAsk: spokeSinceAsk) }
     /// A reply may be read aloud now: the user has been quiet for 1.5 s, or the mic is off (§live.read-aloud).
     var userQuiet: Bool { Live.mayRead(micOn: micOn, quietSince: quietSince, now: Date()) }
 
@@ -106,7 +112,7 @@ final class LiveRecorder {
         title = s.displayTitle
         startedAt = now
         phase = .starting
-        micOn = false; userPaused = false; held = false; answering = false; reading = false
+        micOn = false; userPaused = false; held = false; answering = false; spokeSinceAsk = false; reading = false
         error = nil
         seg = 0
         seen = []
@@ -180,15 +186,14 @@ final class LiveRecorder {
         stopTimers()
         phase = .idle
         rec = nil; session = nil; title = nil; startedAt = nil
-        micOn = false; userPaused = false; held = false; answering = false; reading = false
+        micOn = false; userPaused = false; held = false; answering = false; spokeSinceAsk = false; reading = false
         level = 0
         feed = nil
     }
 
     // MARK: Mic, Hold, Answer
 
-    /// The mic switch (§live.mic): `byUser` false = paused only while a reply is read. Paused, the
-    /// segment being recorded ends and is uploaded.
+    /// The mic switch (§live.mic), or an interruption. Paused, the segment being recorded ends and is uploaded.
     func pauseMic(byUser: Bool = true) {
         guard phase == .running else { return }
         if micOn { closeMic() }
@@ -227,7 +232,9 @@ final class LiveRecorder {
 
     /// Answer: cut the segment (and go on recording while the mic is on), then ask for an answer now.
     func answer() async {
-        guard let rec, phase == .running, let client else { return }
+        guard let rec, phase == .running, maySend, let client else { return }
+        askVoiced = 0
+        spokeSinceAsk = false
         var n = endSegment()
         if micOn, !startSegment() { pauseMic(byUser: true) }
         // A segment cut right after it began holds no audio: ask through the one before it.
@@ -256,7 +263,8 @@ final class LiveRecorder {
             // The Debug feed: no input is opened (the Simulator has none).
             try s.setCategory(.playback, mode: .spokenAudio)
         } else {
-            try s.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP])
+            // Voice chat: the input is echo-cancelled, so the mic stays on while a reply is read.
+            try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
         }
         try s.setActive(true)
     }
@@ -304,8 +312,21 @@ final class LiveRecorder {
         let lin = src.level()
         level = level * 0.6 + lin * 0.4
         let now = Date()
-        if level < Meetings.silenceLevel { quietSince = quietSince ?? now } else { quietSince = nil; voiced += now.timeIntervalSince(lastTick) }
+        let dt = now.timeIntervalSince(lastTick)
+        let speaking = level >= Live.voiceLevel(reading: reading)
+        if !speaking { quietSince = quietSince ?? now } else {
+            quietSince = nil
+            voiced += dt
+            askVoiced += dt
+            if !spokeSinceAsk, askVoiced >= Live.minVoiced { spokeSinceAsk = true }
+        }
         lastTick = now
+        // The user talks over the reading: it stops (§live.read-aloud).
+        loud = reading && speaking ? loud + dt : 0
+        if loud >= Live.bargeTime {
+            loud = 0
+            stopReading()
+        }
         let min = TimeInterval(chunkSec)
         if Meetings.shouldCut(now: now, startedAt: segStartedAt, quietSince: quietSince, min: min, max: min + Live.chunkGrace, pause: Live.pause) {
             endSegment()
@@ -381,13 +402,11 @@ final class LiveRecorder {
                     try? await Task.sleep(for: .milliseconds(200))
                 }
                 guard !Task.isCancelled, self.speakOn, self.phase == .running else { break }
-                // The mic is paused while a reply is read, so the speaker is not transcribed (§live.read-aloud).
-                let wasOn = self.micOn
-                if wasOn { self.pauseMic(byUser: false) }
+                // The mic stays on: the user talking over the reply stops it (§live.read-aloud).
+                self.loud = 0
                 self.reading = true
                 let outcome = await speaker.read(f.text, client: client)
                 self.reading = false
-                if wasOn { self.resumeMic(byUser: false) }
                 if outcome == .stopped { break }
             }
             self?.readTask = nil

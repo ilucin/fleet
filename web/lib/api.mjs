@@ -76,6 +76,8 @@ function spawnUsageOpts(body) {
 }
 
 const SESSION_ROUTE = /^\/api\/hosts\/([^/]+)\/sessions\/([^/]+)\/(peek|messages|send|keys|answer|kill|sleep|snooze|read|rename|autoname)$/;
+/** A failed discovery falls back to the last one that worked, this old at most, for routes that only need to know the session (§disc.web-session-id). */
+const STALE_SESSION_MS = 3 * 60 * 1000;
 const POST_ACTIONS = new Set(['send', 'keys', 'answer', 'kill', 'sleep', 'snooze', 'read', 'rename', 'autoname']);
 
 const GROUP_ID_RE = /^[A-Za-z0-9._:-]{1,120}$/;
@@ -471,12 +473,16 @@ export function createApi({
     return { reason, note };
   }
 
-  async function resolveLocalSession(id) {
-    const host = await fleet.localHost();
+  /**
+   * `staleOkMs`: discovery failed, the last that worked (at most this old) still names the
+   * session: for routes that only need to know which session it is (§disc.web-session-id).
+   */
+  async function resolveLocalSession(id, { staleOkMs = 0 } = {}) {
+    const host = staleOkMs && fleet.localHostOrLast ? await fleet.localHostOrLast({ maxAgeMs: staleOkMs }) : await fleet.localHost();
     if (!host.ok) throw new HttpError(`session discovery failed: ${host.error}`, 503);
     const session = findSession(host.sessions, id);
     if (!session) throw new HttpError(`unknown session: ${id}`, 404);
-    return session;
+    return host.stale ? { ...session, stale: true } : session;
   }
 
   async function localSessionAction({ action, id, url, req }) {
@@ -492,7 +498,9 @@ export function createApi({
 
     if (action === 'messages') {
       const limit = clampLines(url.searchParams.get('limit'), 60, 1, 500);
-      const session = await resolveLocalSession(id);
+      // The chat reads the transcript file: the session's id is enough, its status is then unknown.
+      const found = await resolveLocalSession(id, { staleOkMs: STALE_SESSION_MS });
+      const session = found.stale ? { ...found, status: 'unknown' } : found;
       const result = await transcripts.messages(session, limit);
       if (!result) throw new HttpError('transcript not found for this session', 404);
       const onScreen = await screenQuestion(session, result.messages);
@@ -2734,7 +2742,9 @@ export function createApi({
         local: async () => {
           if (!queue) throw new HttpError('the prompt queue is not available on this server', 501);
           const body = method === 'POST' || method === 'PUT' ? await readJsonBody(req) : null;
-          const session = await resolveLocalSession(id);
+          // Storing a prompt needs only to know the session; delivery checks its status itself
+          // (lib/queue.mjs), so a slow discovery does not lose it. Send now does need it.
+          const session = await resolveLocalSession(id, { staleOkMs: op === 'send' || op === 'pause' ? 0 : STALE_SESSION_MS });
           try {
             const r =
               op === 'get'

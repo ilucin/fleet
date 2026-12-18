@@ -366,6 +366,7 @@ exported_concepts:
   - A Codex :Session: without a session id goes by `pid-<pid>`.
   - No match answers 404 `unknown session: <id>`.
   - Failed discovery answers 503 `session discovery failed: <error>`.
+  - Except on the routes that only need to know which :Session: it is, the chat's messages and the prompt queue's (but `send` and `pause`): there the last discovery that worked, if at most 3 minutes old, names it; the messages then carry `status` `unknown`.
 
 > spec: §disc.list-json
 - `fleet list --json` prints a JSON array with one :ListRow: per :Session: of this :Host:, in discovery order.

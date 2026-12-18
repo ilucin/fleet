@@ -1,7 +1,7 @@
 // Live voice's bar (plain: §live.bar): full on its session's screen, compact at the top of every
 // other screen, and the host that keeps the Live going between screens — it polls the session's
-// chat, reads new replies aloud once the user is quiet, with the mic paused (§live.read-aloud), and
-// sees Answer through.
+// chat, reads new replies aloud once the user is quiet, with the mic on so talking over a reply
+// stops it (§live.read-aloud), and sees Answer through.
 import { useEffect, useRef } from 'react'
 import { Loader2Icon, MicIcon, MicOffIcon, PauseCircleIcon, SendIcon, Volume2Icon, VolumeOffIcon, XIcon } from 'lucide-react'
 import { useLocation } from 'wouter'
@@ -11,8 +11,8 @@ import { Button } from '@/components/ui/button'
 import { useLive } from '@/hooks/useLive'
 import { useNow } from '@/hooks/useNow'
 import { useSpeechPlayer } from '@/hooks/useSpeechPlayer'
-import { CHUNK_MAX, CHUNK_MIN, CHUNK_STEP, newReplies } from '@/lib/live'
-import { answerLive, answered, endLive, holdLive, pauseMic, resumeMic, setChunkSec, setReading, setSpeakOn, userQuiet, type LiveSnapshot } from '@/lib/liveRecorder'
+import { CHUNK_MAX, CHUNK_MIN, CHUNK_STEP, maySend, newReplies } from '@/lib/live'
+import { answerLive, answered, endLive, holdLive, pauseMic, resumeMic, setBargeIn, setChunkSec, setReading, setSpeakOn, userQuiet, type LiveSnapshot } from '@/lib/liveRecorder'
 import { askAnswer, askCount } from '@/lib/meetings'
 import { formatDuration } from '@/lib/memos'
 import { cn } from '@/lib/utils'
@@ -36,6 +36,7 @@ function liveStatus(l: LiveSnapshot): string {
 function HoldSend({ live }: { live: LiveSnapshot }) {
   const speech = useSpeechPlayer()
   const running = live.phase === 'running'
+  const canSend = maySend(live)
   return (
     <>
       <Button
@@ -54,12 +55,12 @@ function HoldSend({ live }: { live: LiveSnapshot }) {
       </Button>
       <Button
         size="sm"
-        disabled={!running}
+        disabled={!running || !canSend}
         onClick={() => {
           speech.unlock()
           void answerLive()
         }}
-        title="Send now: send what you said and get the answer now"
+        title={canSend ? 'Send now: send what you said and get the answer now' : 'Fleet is answering: say more to send again'}
       >
         <SendIcon />
         Send now
@@ -115,7 +116,7 @@ export function LiveBar({ compact = false, desktop = false }: { compact?: boolea
               disabled={live.phase !== 'running'}
               aria-label={live.micOn ? 'Pause the mic' : 'Turn the mic on'}
               title={live.micOn ? 'Pause the mic' : 'Turn the mic on'}
-              onClick={() => void (live.micOn ? pauseMic(true) : resumeMic(true))}
+              onClick={() => void (live.micOn ? pauseMic() : resumeMic())}
             >
               {live.micOn ? <MicIcon /> : <MicOffIcon />}
             </Button>
@@ -221,22 +222,25 @@ export function LiveHost({ desktop = false }: { desktop?: boolean }) {
       }
       if (reading.current) return
       reading.current = true
+      // Every reply is taken now: a stopped reading drops what waits.
+      fresh.forEach((f) => seen.current.add(f.key))
       try {
         for (const f of fresh) {
-          seen.current.add(f.key)
           if (stop || !liveRef.current.speakOn) break
           // A reply waits while the user talks; it is read once they have been quiet for 1.5 s.
           while (!stop && liveRef.current.speakOn && liveRef.current.phase === 'running' && !userQuiet()) await new Promise((r) => setTimeout(r, QUIET_CHECK_MS))
           if (stop || !liveRef.current.speakOn || liveRef.current.phase !== 'running') break
-          // The mic is paused while a reply is read, so the speaker is not transcribed (§live.read-aloud).
-          const wasOn = liveRef.current.micOn
-          if (wasOn) pauseMic(false)
+          // The mic stays on: the user talking over the reply stops it (§live.read-aloud).
+          setBargeIn(() => speechRef.current.stop())
           setReading(true)
-          await speechRef.current.speak(f.text, `live:${f.key}`)
+          const outcome = await speechRef.current.speak(f.text, `live:${f.key}`)
+          setBargeIn(null)
           setReading(false)
-          if (wasOn) await resumeMic(false)
+          if (outcome === 'stopped') break
         }
       } finally {
+        setBargeIn(null)
+        setReading(false)
         reading.current = false
       }
     }

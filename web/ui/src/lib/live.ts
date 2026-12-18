@@ -12,6 +12,27 @@ export const CHUNK_DEFAULT = 20
 export const CHUNK_GRACE_MS = 30_000
 /** The pause that ends a chunk, and the quiet a reply waits for before it is read (§live.read-aloud). */
 export const LIVE_PAUSE_MS = 1500
+/** Below this level the mic hears silence (§live.recorder). */
+export const SILENCE_LEVEL = 0.05
+/** A segment with less speech than this is sent as silent: not transcribed (§live.recorder). */
+export const MIN_VOICED_MS = 200
+/**
+ * While a reply is read the mic stays on (§live.read-aloud): only this level counts as the user's
+ * voice, so the speaker's own sound, mostly removed by echo cancellation, does not; the user
+ * talking over the reading for BARGE_MS stops it.
+ */
+export const BARGE_LEVEL = 0.2
+export const BARGE_MS = 400
+
+/** The level that counts as speech now. */
+export const voiceLevel = (reading: boolean) => (reading ? BARGE_LEVEL : SILENCE_LEVEL)
+
+/**
+ * Send now may go (§live.hold-answer): not while the answer to the last one is awaited and the
+ * user has said nothing since, so a second tap does not send an empty ask.
+ */
+export const maySend = ({ answering, spokeSinceAsk }: { answering: boolean; spokeSinceAsk: boolean }) => !answering || spokeSinceAsk
+
 /** The read-aloud switch (§live.read-aloud): off at first on the web. */
 export const LIVE_SPEAK_KEY = 'fleet.live.speak'
 

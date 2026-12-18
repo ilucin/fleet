@@ -16,6 +16,19 @@ enum Live {
     static let pause: TimeInterval = 1.5
     /// A segment with less speech than this is sent as silent: not transcribed.
     static let minVoiced: TimeInterval = 0.2
+    /// While a reply is read the mic stays on (§live.read-aloud): only this level counts as the
+    /// user's voice, so the speaker's own sound (mostly removed by the voice-chat echo cancelling)
+    /// does not; the user talking over the reading for `bargeTime` stops it.
+    static let bargeLevel: Float = 0.2
+    static let bargeTime: TimeInterval = 0.4
+
+    /// The level that counts as speech now.
+    static func voiceLevel(reading: Bool) -> Float { reading ? bargeLevel : Meetings.silenceLevel }
+
+    /// Send now may go (§live.hold-answer): not while the last answer is awaited and the user has
+    /// said nothing since, so a second tap does not send an empty ask.
+    static func maySend(answering: Bool, spokeSinceAsk: Bool) -> Bool { !answering || spokeSinceAsk }
+
     /// The read-aloud switch (§iosliv.read-aloud): on at first on iOS.
     static let speakKey = "fleet.live.speak"
     /// `…/beat` while a Live runs (§live.abandoned).

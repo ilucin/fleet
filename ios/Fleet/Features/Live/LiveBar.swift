@@ -167,8 +167,8 @@ private struct LiveSendNow: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .disabled(live.phase != .running)
-        .accessibilityHint("Send what you said and get the answer now")
+        .disabled(live.phase != .running || !live.maySend)
+        .accessibilityHint(live.maySend ? "Send what you said and get the answer now" : "Fleet is answering: say more to send again")
     }
 }
 

@@ -5,18 +5,16 @@
 // route and given to the session by the server (web/lib/meetings.mjs). Segments are kept only in
 // memory until the server stored them, so nothing of a Live is left for the memo recovery. Hold
 // stops the server sending, Answer cuts the segment and asks, X ends it and the server deletes it.
+// While a reply is read the mic stays on: the user talking over it stops the reading (barge-in).
 // It goes on while other screens are shown; the store is read through hooks/useLive.ts.
 import { api } from '@/api/client'
 import type { MeetingSession } from '@/api/types'
-import { CHUNK_GRACE_MS, CHUNK_KEY, LIVE_PAUSE_MS, LIVE_SPEAK_KEY, clampChunk, mayRead } from '@/lib/live'
+import { BARGE_MS, CHUNK_GRACE_MS, CHUNK_KEY, LIVE_PAUSE_MS, LIVE_SPEAK_KEY, MIN_VOICED_MS, clampChunk, mayRead, maySend, voiceLevel } from '@/lib/live'
 import { micError } from '@/lib/memoRecorder'
 import { CUT_CHECK_MS, shouldCut } from '@/lib/segmentCut'
 import { pickMimeType } from '@/lib/voice'
 
 const BITRATE = 48000
-const SILENCE_LEVEL = 0.05
-/** A segment with less speech than this is sent as silent: not transcribed (§live.recorder). */
-const MIN_VOICED_MS = 200
 const BEAT_MS = 60_000
 const RETRY_MS = [2000, 5000, 15000, 30000, 60000, 60000, 60000, 60000]
 /** A segment shorter than this is not sent (a cut right after a resume). */
@@ -31,7 +29,7 @@ export interface LiveSnapshot {
   rec: string | null
   session: LiveSession | null
   startedAt: number | null
-  /** The mic records (false: paused by the user, or while a reply is read). */
+  /** The mic records (false: paused by the user). */
   micOn: boolean
   /** Paused by the user (the mic switch), not only for reading. */
   userPaused: boolean
@@ -39,6 +37,8 @@ export interface LiveSnapshot {
   held: boolean
   /** Answer was tapped; waiting for the session's reply. */
   answering: boolean
+  /** The user spoke since the last Send now: a second one may go while the answer is awaited. */
+  spokeSinceAsk: boolean
   /** A reply is being read aloud. */
   reading: boolean
   chunkSec: number
@@ -63,7 +63,7 @@ const readSpeak = () => {
     return false
   }
 }
-let snap: LiveSnapshot = { phase: 'idle', rec: null, session: null, startedAt: null, micOn: false, userPaused: false, held: false, answering: false, reading: false, chunkSec: readChunk(), speakOn: readSpeak(), error: null }
+let snap: LiveSnapshot = { phase: 'idle', rec: null, session: null, startedAt: null, micOn: false, userPaused: false, held: false, answering: false, spokeSinceAsk: false, reading: false, chunkSec: readChunk(), speakOn: readSpeak(), error: null }
 
 function set(patch: Partial<LiveSnapshot>) {
   snap = { ...snap, ...patch }
@@ -93,6 +93,11 @@ let beatTimer: number | undefined
 let audioCtx: AudioContext | null = null
 let analyser: AnalyserNode | null = null
 let uploads: Promise<unknown> = Promise.resolve()
+// Barge-in: how long the user has talked over the reading without a break, and what stops it.
+let loudMs = 0
+let onBargeIn: (() => void) | null = null
+// Speech since the last Send now.
+let askVoiceMs = 0
 
 function newRecId(now: number): string {
   const d = new Date(now)
@@ -163,13 +168,25 @@ function cutCheck() {
   if (!recorder) return
   const now = Date.now()
   const l = level()
-  if (l != null && l < SILENCE_LEVEL) quietSince ??= now
+  const speech = voiceLevel(snap.reading)
+  const dt = now - voice.lastAt
+  if (l != null && l < speech) quietSince ??= now
   else quietSince = null
   if (l != null) {
     voice.measured = true
-    if (l >= SILENCE_LEVEL) voice.ms += now - voice.lastAt
+    if (l >= speech) {
+      voice.ms += dt
+      askVoiceMs += dt
+      if (!snap.spokeSinceAsk && askVoiceMs >= MIN_VOICED_MS) set({ spokeSinceAsk: true })
+    }
   }
   voice.lastAt = now
+  // The user talks over the reading: it stops (§live.read-aloud).
+  loudMs = snap.reading && l != null && l >= speech ? loudMs + dt : 0
+  if (loudMs >= BARGE_MS) {
+    loudMs = 0
+    onBargeIn?.()
+  }
   const minMs = snap.chunkSec * 1000
   if (shouldCut({ now, startedAt: segStartedAt, quietSince, minMs, maxMs: minMs + CHUNK_GRACE_MS, pauseMs: LIVE_PAUSE_MS })) {
     endSegment()
@@ -183,7 +200,7 @@ async function openMic(): Promise<void> {
   // The mic went away (another app, a call): pause, as the mic switch does (§live.recorder).
   media.getAudioTracks().forEach((t) =>
     t.addEventListener('ended', () => {
-      if (stream === media) pauseMic(true)
+      if (stream === media) pauseMic()
     }),
   )
   try {
@@ -215,7 +232,7 @@ export async function startLive(session: LiveSession): Promise<void> {
   if (snap.phase !== 'idle') await endLive()
   const startedAt = Date.now()
   const rec = newRecId(startedAt)
-  set({ phase: 'starting', rec, session, startedAt, micOn: false, userPaused: false, held: false, answering: false, reading: false, error: null })
+  set({ phase: 'starting', rec, session, startedAt, micOn: false, userPaused: false, held: false, answering: false, spokeSinceAsk: false, reading: false, error: null })
   try {
     mimeType = pickMimeType((t) => MediaRecorder.isTypeSupported(t))
     seg = 0
@@ -250,21 +267,19 @@ export async function endLive(): Promise<void> {
   } catch {
     /* gone already (ended for being idle): nothing to end */
   }
-  set({ phase: 'idle', rec: null, session: null, startedAt: null, micOn: false, userPaused: false, held: false, answering: false, reading: false, error: null })
+  set({ phase: 'idle', rec: null, session: null, startedAt: null, micOn: false, userPaused: false, held: false, answering: false, spokeSinceAsk: false, reading: false, error: null })
 }
 
-/** The mic switch (§live.mic): `byUser` false = paused only while a reply is read. */
-export function pauseMic(byUser = true): void {
+/** The mic switch (§live.mic). */
+export function pauseMic(): void {
   if (snap.phase !== 'running') return
   if (snap.micOn) closeMic()
-  set({ micOn: false, userPaused: byUser ? true : snap.userPaused })
+  set({ micOn: false, userPaused: true })
 }
 
-export async function resumeMic(byUser = true): Promise<void> {
+export async function resumeMic(): Promise<void> {
   if (snap.phase !== 'running' || snap.micOn) return
-  if (!byUser && snap.userPaused) return
-  if (byUser) set({ userPaused: false })
-  if (snap.reading && byUser) set({ reading: false })
+  set({ userPaused: false })
   try {
     await openMic()
     set({ micOn: true, userPaused: false })
@@ -287,13 +302,14 @@ export async function holdLive(): Promise<void> {
 /** Answer: cut the segment (and go on recording while the mic is on), then ask for an answer now. */
 export async function answerLive(): Promise<void> {
   const rec = snap.rec
-  if (!rec) return
+  if (!rec || !maySend(snap)) return
+  askVoiceMs = 0
   const short = Date.now() - segStartedAt < MIN_SEGMENT_MS
   let n = endSegment()
   if (n != null && snap.micOn) startSegment()
   // A segment cut right after it began may hold no audio: ask through the one before it.
   if (n == null || short) n = Math.max(0, seg - (n == null ? 1 : 2))
-  set({ held: false, answering: true })
+  set({ held: false, answering: true, spokeSinceAsk: false })
   // The cut segment's upload starts at its recorder's stop; the server waits for it (a minute at most).
   try {
     await api.askMeeting(rec, { segment: n })
@@ -306,7 +322,14 @@ export async function answerLive(): Promise<void> {
 export const userQuiet = (now = Date.now()) => mayRead({ micOn: snap.micOn && !!analyser, quietSince, now })
 
 export const answered = () => set({ answering: false })
-export const setReading = (reading: boolean) => set({ reading })
+export const setReading = (reading: boolean) => {
+  loudMs = 0
+  set({ reading })
+}
+/** What the user talking over a reading does (LiveHost: stop it). */
+export const setBargeIn = (fn: (() => void) | null) => {
+  onBargeIn = fn
+}
 
 export function setChunkSec(v: number): void {
   const chunkSec = clampChunk(v)

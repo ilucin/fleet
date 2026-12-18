@@ -1,5 +1,5 @@
 ---
-description: "Live voice in the iOS app: the web's Live voice (a meeting without the memo) recorded on the phone in segments of the chosen chunk length, its bar in the session's chat and its row in the session list, Hold and Send now, the mic switch, reading replies aloud with the mic paused, X, and the Debug audio feed."
+description: "Live voice in the iOS app: the web's Live voice (a meeting without the memo) recorded on the phone in segments of the chosen chunk length, its bar in the session's chat and its row in the session list, Hold and Send now, the mic switch, reading replies aloud with the mic on, X, and the Debug audio feed."
 key: iosliv
 import:
   - internal/fleet
@@ -41,7 +41,8 @@ requires:
 - While the :IosLive: runs, the session list starts with its row: `Live · <display title>`, the elapsed time, Hold, `Send now` and X; a tap opens the :Session:.
 
 > spec: §iosliv.read-aloud
-- The read-aloud switch is `fleet.live.speak`, on at first; while it is on, replies are read once the user has been quiet for 1.5 seconds and the mic paused as on the web (§live.read-aloud), through `POST /api/speak`, or the device's own voice when it fails.
+- The read-aloud switch is `fleet.live.speak`, on at first; while it is on, replies are read once the user has been quiet for 1.5 seconds, with the mic on and talking over a reply stopping it, as on the web (§live.read-aloud), through `POST /api/speak`, or the device's own voice when it fails.
+  - The audio session is in voice-chat mode while the :IosLive: records, so its input is echo-cancelled.
 
 > spec: §iosliv.chat
 - The :IosChat: shows the Live prompts as the web does (§live.prompts): transcript and ask prompts collapsed, `Live voice started`, `Live voice ended`, and no `.` reply.

@@ -23,7 +23,10 @@ function audioReq(body) {
 function fakeHost() {
   const q = [];
   let n = 0;
+  // `down`: the session's host answers 503, as a timed-out discovery does.
+  const state = { down: false };
   const api = async (method, pathname, body) => {
+    if (state.down) return { status: 503, body: { error: 'session discovery failed: fleet list timed out after 8s' } };
     const m = /^\/api\/hosts\/workstation\/sessions\/abc123\/queue(?:\/([^/?]+)(?:\/(move))?)?/.exec(pathname);
     if (!m) return { status: 404, body: { error: 'unknown session' } };
     const view = () => ({ items: q.map((it) => ({ ...it })) });
@@ -39,17 +42,23 @@ function fakeHost() {
     else q[i].text = body.text;
     return { status: 200, body: view() };
   };
-  return { api, q };
+  return { api, q, state };
 }
 
-function setup() {
+function setup({ fail = new Set() } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-live-'));
   let clock = T0;
   const now = () => clock;
-  const transcriber = { transcribeAudio: async (audio) => ({ text: `said ${audio}` }) };
+  const transcriber = {
+    transcribeAudio: async (audio) => {
+      if (fail.has(String(audio))) throw new Error('transcription timed out');
+      return { text: `said ${audio}` };
+    },
+  };
+  const timers = [];
   const memos = createMemos({ dir: path.join(root, 'memos'), audioDir: path.join(root, 'audio'), transcriber, now });
   const host = fakeHost();
-  const meetings = createMeetings({ store: memos.store, hostApi: host.api, now, sleep: async (ms) => void (clock += ms), askWaitMs: 3000 });
+  const meetings = createMeetings({ store: memos.store, hostApi: host.api, now, sleep: async (ms) => void (clock += ms), askWaitMs: 3000, setTimer: (fn, ms) => timers.push({ fn, ms }) });
   memos.setMeetings(meetings);
   const live = createLive({ enabled: true, meetings });
   after(() => live.closeAll());
@@ -57,7 +66,15 @@ function setup() {
     await memos.putSegment(REC, n, audioReq(`seg${n}`), { at: T0 + n * 20_000 });
     await new Promise((r) => setTimeout(r, 20));
   };
-  return { root, memos, meetings, live, host, put, texts: () => host.q.map((it) => it.text), tick: (ms) => (clock += ms) };
+  /** Run the retry timers set so far, after their wait. */
+  const fire = async () => {
+    for (const t of timers.splice(0)) {
+      clock += t.ms;
+      t.fn();
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  };
+  return { root, memos, meetings, live, host, put, fire, timers, texts: () => host.q.map((it) => it.text), tick: (ms) => (clock += ms) };
 }
 const cleanups = [];
 const after = (fn) => cleanups.push(fn);
@@ -150,4 +167,60 @@ test('a segment ends at its own `end` when the recorder sent one, not 30 s after
   await s.memos.putSegment(REC, 0, audioReq('seg0'), { at: T0, end: T0 + 12_000 });
   await new Promise((r) => setTimeout(r, 20));
   assert.match(s.texts()[1], /transcript 14:00:00–14:00:12\]/);
+});
+
+test('a transcript the session\'s host did not take is tried again on a timer, not only at the next segment', async () => {
+  const { live, host, put, fire, timers, texts } = setup();
+  await live.handle(REC, 'start', { host: 'workstation', id: 'abc123' });
+  host.state.down = true;
+  await put(0);
+  assert.equal(texts().length, 1, 'only the brief');
+  assert.equal(timers.length, 1);
+  await fire();
+  assert.equal(texts().length, 1, 'still down');
+  host.state.down = false;
+  await fire();
+  assert.equal(texts().length, 2);
+  assert.match(texts()[1], /said seg0$/);
+  assert.equal(timers.length, 0, 'no retry once it went in');
+});
+
+test('an ask the session\'s host did not take is tried again, not dropped', async () => {
+  const { live, meetings, host, put, texts } = setup();
+  await live.handle(REC, 'start', { host: 'workstation', id: 'abc123' });
+  await put(0);
+  // The host answers 503 three times, then takes it (the fake sleep moves the clock).
+  let polls = 0;
+  const api = host.api;
+  meetings.setHostApi(async (method, pathname, body) => (++polls <= 3 ? { status: 503, body: { error: 'session discovery failed: fleet list timed out after 8s' } } : api(method, pathname, body)));
+  await meetings.ask(REC, { segment: 0 });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(texts().at(-1), `[Fleet live ${REC} · ask]\n[14:00:00] said seg0`);
+});
+
+test('a Live ask with nothing new since the last transcript says so', async () => {
+  const { live, meetings, put, texts } = setup();
+  await live.handle(REC, 'start', { host: 'workstation', id: 'abc123' });
+  await put(0);
+  await meetings.ask(REC, { segment: 0 });
+  await new Promise((r) => setTimeout(r, 30));
+  await meetings.ask(REC, { segment: 0 });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(texts().includes(`[Fleet live ${REC} · ask]\n(Nothing new since the last transcript: answer what the user said there.)`));
+});
+
+test('a Live segment that failed or was lost does not hold the ones after it', async () => {
+  const { live, memos, put, texts } = setup({ fail: new Set(['seg1']) });
+  await live.handle(REC, 'start', { host: 'workstation', id: 'abc123' });
+  await put(0);
+  await put(1);
+  await put(2);
+  // Segment 3 never arrives (the recorder had no audio for it); 4 does.
+  await put(4);
+  const all = texts().slice(1).join('\n');
+  assert.match(all, /said seg0/);
+  assert.match(all, /\(not transcribed\)/);
+  assert.match(all, /said seg2/);
+  assert.match(all, /said seg4/);
+  assert.equal((await memos.store.readMeta(REC)).sent, 5);
 });

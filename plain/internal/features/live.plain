@@ -44,15 +44,18 @@ requires:
   - A message starting `[Fleet live <rec> · transcript` brings what the :User: said since the last one, about every :ChunkLength:; it is machine speech-to-text with mistakes, read from context.
   - Every piece of work, reading, research or change, goes to a subagent or a background task; its own turn only plans, delegates and answers, so it stays free to hear the next chunk.
   - Subagents may change files and run commands the :User: asked for.
-  - It is proactive: what is worth the :User:'s attention (a result of a subagent, a fact, a risk, a question it needs answered) it says unasked, in one or two short plain sentences in the :User:'s language, and never twice.
+  - A transcript is cut at a pause, often mid-thought while the :User: keeps talking, and its replies may be read aloud, so a reply to an unfinished thought interrupts them; the ask is where they want the answer.
+  - Worth saying unasked is only what cannot wait until the :User: finishes (a result of a subagent, a risk, a question it needs answered to go on), in one or two short plain sentences in the :User:'s language, and never twice.
   - When it has nothing to say it replies exactly `.`.
-  - A message starting `[Fleet live <rec> · ask]` means the :User: finished and wants its answer now; it answers what was said, briefly.
+  - A message starting `[Fleet live <rec> · ask]` means the :User: finished and wants its answer now; it answers what was said since its last answer, briefly, also when the ask brings no lines of its own.
   - A message starting `[Fleet live <rec> · end]` ends Live voice: it goes back to taking ordinary messages.
 
 > spec: §live.prompts
 - The transcript and ask prompts of a :Live: are those of a meeting (§meet.transcript-push, §meet.ask-route) with `Fleet live` in place of `Fleet meeting` in their first line.
   - The session chat shows them as a meeting's (§meet.chat); the :LiveBrief: shows as `Live voice started`, the :LiveEndLine: as `Live voice ended`, both collapsed.
   - An ask prompt of a :Live: shows as `Answer`.
+  - An ask prompt of a :Live: with no lines and no question ends with the line `(Nothing new since the last transcript: answer what the user said there.)`.
+  - A segment of a :Live: whose transcription failed adds `(not transcribed)` at once, and one that never reached the server while a later one did adds no line: neither holds the segments after it (§meet.transcript-push), as no retry comes for them.
   - A reply of a :Session: that is exactly `.` is never shown in the chat, nor read aloud.
 
 > spec: §live.hold
@@ -105,9 +108,10 @@ requires:
   - A paused :Live: keeps running: the :Session: keeps working and answering, and `…/beat` keeps it from ending.
 
 > spec: §live.hold-answer
-- The bar has a `Hold` button and a `Send now` button; `Send now` can be tapped whenever the :Live: runs, held or not, mic on or paused.
+- The bar has a `Hold` button and a `Send now` button; `Send now` can be tapped whenever the :Live: runs, held or not, mic on or paused, but for the wait below.
   - `Hold` holds the :Live: (`…/hold` `{ hold: true }`); recording goes on. While held it shows pressed (`Holding` on the web) and cannot be tapped: only `Send now` lets the hold go.
   - `Send now` ends the segment being recorded (and starts the next while the mic is on), then posts the ask route with that segment and no text; the :Live: is no longer held.
+  - While the answer to the last `Send now` is awaited, `Send now` is disabled until the :User: has spoken for 200 ms since, so a second tap sends no empty ask.
   - After `Send now` the status line reads `Fleet is answering…` until the :Session:'s next final reply after the ask prompt, as §meet.ask-turn finds it.
 
   ***acceptance tests***
@@ -121,12 +125,14 @@ requires:
   - The :LiveBrief: and the Live's other prompts are found in the chat also when the session shows them as pasted text; when the brief is no longer among the messages fetched, the replies after the first of this Live's prompts that is there are read.
   - A reply is read once, however often the chat is fetched again.
   - A reply is read only once the :User: has been quiet for 1.5 seconds; while they talk it waits, then is read. With the mic paused it is read at once.
-  - While a reply is read the mic is paused as the mic switch pauses it, and on again after the reading, unless the :User: paused it; talking during the reading does not stop it.
+  - While a reply is read the mic stays on, with echo cancellation; only a level four times the silence level counts as speech then, so the speaker's own sound is neither transcribed nor taken for the :User:.
+  - The :User: talking over the reading for 400 ms stops it and drops what waits; what they say is recorded and sent as any speech.
   - Tapping the status line while it reads `Reading the reply`, or switching the switch off, stops the reading and drops what waits.
 
   ***acceptance tests***
-  - On the phone, the :Session: answers `Zatvorili ste 12 bugova.`; segment 14 ends and is uploaded, the reply is read, and segment 15 starts recording when the reading ends.
+  - The :Session: answers `Zatvorili ste 12 bugova.` while the :User: is quiet; it is read with the mic on, and the segment being recorded is sent as silent.
   - The :Session:'s reply arrives while the :User: talks; it is read 1.5 seconds after they stop, not before.
+  - The :User: starts talking two seconds into a reading; it stops within half a second, and what they say reaches the :Session: in the next transcript.
 
 > spec: §live.one-per-device
 - A device runs at most one :Live: at a time, and keeps it while other screens are shown; the :LiveBar: shows on every screen.
