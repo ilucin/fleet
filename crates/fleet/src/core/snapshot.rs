@@ -59,6 +59,9 @@ pub const MAX_CLOSED: usize = 50;
 pub const REASONS: [&str; 5] = ["paused", "asleep", "relief", "closed", "auto"];
 /// How long a reason recorded for a live session waits for it to end (a close records first).
 const PENDING_REASON_SECS: i64 = 120;
+/// How long a restored pane keeps its session id while its agent has not come up
+/// ([`ClaudeSnap::restored_at`]): after that it ends like any vanished session (→ closed).
+pub const RESTORE_WAIT_SECS: i64 = 24 * 3600;
 /// Shortest session-id prefix a restore target may be.
 const MIN_ID_PREFIX: usize = 4;
 /// Flags replayed on resume without a value.
@@ -122,6 +125,13 @@ pub struct ClaudeSnap {
     /// reboot — `restore --all` (and so `restore.onBoot`) leaves it be.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub slept: bool,
+    /// Live entries only: a restore typed its resume line into this pane at this time, and
+    /// the agent has not been seen live since. The pane keeps the session (a record that
+    /// finds the pane without an agent leaves it there) until the agent shows up, the pane
+    /// is gone or runs another agent, or [`RESTORE_WAIT_SECS`] pass — so a reboot or crash
+    /// meanwhile leaves it dormant with its id, not as an empty shell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restored_at: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -911,14 +921,20 @@ pub fn step(
             for p in t.windows.iter_mut().flat_map(|w| w.panes.iter_mut()) {
                 if let Some(c) = p.claude.as_mut() {
                     c.gone_at = None;
+                    c.restored_at = None;
                 }
             }
-            stored.dormant.tmux.retain(|d| d.name != t.name);
+            if let Some(i) = stored.dormant.tmux.iter().position(|d| d.name == t.name) {
+                let old = stored.dormant.tmux.remove(i);
+                let lone = keep_ids(&mut t, old);
+                stored.dormant.iterm.extend(lone);
+            }
             stored.dormant.tmux.push(t);
         }
         for mut c in std::mem::take(&mut stored.iterm) {
             c.since = Some(since.clone());
             c.gone_at = None;
+            c.restored_at = None;
             stored
                 .dormant
                 .iterm
@@ -1077,6 +1093,119 @@ pub fn step(
     stored
 }
 
+/// A reboot replaces dormant tmux entry `old` with `t` of the same name. A Claude session
+/// `old` held that `t` lacks is never lost: it goes into `t`'s pane of the same window and pane
+/// index when that pane has no agent, else it is handed back as a lone dormant session.
+fn keep_ids(t: &mut TmuxSnap, old: TmuxSnap) -> Vec<ClaudeSnap> {
+    let have: HashSet<String> = t.claudes().map(|c| c.session_id.clone()).collect();
+    let mut lone = Vec::new();
+    for w in old.windows {
+        for p in w.panes {
+            let Some(c) = p.claude else { continue };
+            if have.contains(&c.session_id) {
+                continue;
+            }
+            let slot = t
+                .windows
+                .iter_mut()
+                .find(|tw| tw.index == w.index)
+                .and_then(|tw| tw.panes.iter_mut().find(|tp| tp.index == p.index))
+                .filter(|tp| tp.claude.is_none());
+            match slot {
+                Some(tp) => tp.claude = Some(c),
+                None => lone.push(ClaudeSnap {
+                    since: old.since.clone(),
+                    tmux_session: Some(old.name.clone()),
+                    slept: old.slept,
+                    ..c
+                }),
+            }
+        }
+    }
+    lone
+}
+
+/// After a restore typed its resume lines: each pane it typed into (`started`: pane id, the
+/// session typed there) keeps that session in the live list, stamped `restoredAt`, until the
+/// agent is seen live (see [`ClaudeSnap::restored_at`]). `layout` / `at` are tmux as it is
+/// now. A live entry of that name still lingering (`goneAt`) is left alone. Pure.
+fn mark_restored(
+    snap: &mut Snapshot,
+    layout: &[TmuxSnap],
+    at: &Positions,
+    started: Vec<(String, ClaudeSnap)>,
+    now: DateTime<Utc>,
+) {
+    for (pane, c) in started {
+        let Some(&(si, wi, pi)) = at.get(&pane) else {
+            continue;
+        };
+        let (lt, lw) = (&layout[si], &layout[si].windows[wi]);
+        let lp = &lw.panes[pi];
+        let ti = match snap.tmux.iter().position(|t| t.name == lt.name) {
+            Some(i) => i,
+            None => {
+                snap.tmux.push(lt.clone());
+                snap.tmux.len() - 1
+            }
+        };
+        let t = &mut snap.tmux[ti];
+        if t.gone_at.is_some() {
+            continue;
+        }
+        if !t.windows.iter().any(|w| w.index == lw.index) {
+            t.windows.push(WindowSnap {
+                panes: Vec::new(),
+                ..lw.clone()
+            });
+            t.windows.sort_by_key(|w| w.index);
+        }
+        let Some(w) = t.windows.iter_mut().find(|w| w.index == lw.index) else {
+            continue;
+        };
+        if !w.panes.iter().any(|p| p.index == lp.index) {
+            w.panes.push(lp.clone());
+            w.panes.sort_by_key(|p| p.index);
+        }
+        let Some(p) = w.panes.iter_mut().find(|p| p.index == lp.index) else {
+            continue;
+        };
+        if p.claude.is_none() {
+            p.claude = Some(ClaudeSnap {
+                restored_at: Some(iso(now)),
+                since: None,
+                gone_at: None,
+                closed_at: None,
+                tmux_session: None,
+                slept: false,
+                ..c
+            });
+        }
+    }
+}
+
+/// [`mark_restored`] on the snapshot file, against tmux as it is now. Never fails its caller.
+fn note_restored(started: Vec<(String, ClaudeSnap)>) {
+    if started.is_empty() {
+        return;
+    }
+    let (layout, at) = match tmux_layout() {
+        Ok(l) => l,
+        Err(e) => {
+            crate::core::hosts::debug(&format!("restore not noted: {e}"));
+            return;
+        }
+    };
+    let res = update(|snap| {
+        let before = snap.clone();
+        mark_restored(snap, &layout, &at, started, Utc::now());
+        Ok((*snap != before, ()))
+    });
+    if let Err(e) = res {
+        crate::core::hosts::debug(&format!("restore not noted: {e}"));
+    }
+}
+
 /// The live lists, plus what vanished from the stored ones less than [`GRACE_SECS`] ago
 /// (stamped `goneAt` the first time it is missed), plus — third — what has been gone longer
 /// and is now closed (`closedAt` = its `goneAt`). A vanished tmux session lingers whole; a
@@ -1114,45 +1243,58 @@ fn linger(
                     if live_ids.contains(&c.session_id) {
                         continue;
                     }
-                    let c = ClaudeSnap {
-                        tmux_session: Some(st.name.clone()),
-                        ..c.clone()
-                    };
-                    let gone = match fresh(&c.gone_at) {
-                        Ok(g) => g,
-                        Err(at) => {
-                            closed.push(Taken::Claude(ClaudeSnap {
-                                closed_at: Some(at),
-                                ..c
-                            }));
-                            continue;
-                        }
-                    };
-                    let c = ClaudeSnap {
-                        gone_at: Some(gone),
-                        ..c
-                    };
                     let slot = lt
                         .windows
                         .iter_mut()
                         .find(|lw| lw.index == w.index)
                         .and_then(|lw| lw.panes.iter_mut().find(|lp| lp.index == p.index))
                         .filter(|lp| lp.claude.is_none());
-                    match slot {
-                        Some(lp) => lp.claude = Some(c),
-                        None => orphans.push(c),
+                    // Restored, its agent not up yet, the pane still there with no agent in
+                    // it: the pane keeps the session as it is.
+                    let waiting = c
+                        .restored_at
+                        .as_deref()
+                        .and_then(|r| age(r, now))
+                        .is_some_and(|a| a <= RESTORE_WAIT_SECS);
+                    if waiting && let Some(lp) = slot {
+                        lp.claude = Some(c.clone());
+                        continue;
+                    }
+                    let c = ClaudeSnap {
+                        tmux_session: Some(st.name.clone()),
+                        restored_at: None,
+                        ..c.clone()
+                    };
+                    match fresh(&c.gone_at) {
+                        Err(at) => closed.push(Taken::Claude(ClaudeSnap {
+                            closed_at: Some(at),
+                            ..c
+                        })),
+                        Ok(gone) => {
+                            let c = ClaudeSnap {
+                                gone_at: Some(gone),
+                                ..c
+                            };
+                            match slot {
+                                Some(lp) => lp.claude = Some(c),
+                                None => orphans.push(c),
+                            }
+                        }
                     }
                 }
             }
             continue;
         }
-        // Its Claude sessions alive elsewhere are not part of it any more.
+        // Its Claude sessions alive elsewhere are not part of it any more; the rest end with it.
         for p in st.windows.iter_mut().flat_map(|w| w.panes.iter_mut()) {
             if p.claude
                 .as_ref()
                 .is_some_and(|c| live_ids.contains(&c.session_id))
             {
                 p.claude = None;
+            }
+            if let Some(c) = p.claude.as_mut() {
+                c.restored_at = None;
             }
         }
         match fresh(&st.gone_at) {
@@ -1738,6 +1880,9 @@ pub struct Launched {
     pub session_id: String,
     pub title: Option<String>,
     pub line: String,
+    /// The tmux pane id it was typed into (`%12`; dry: a placeholder).
+    #[serde(skip)]
+    pub pane: String,
 }
 
 /// What [`restore`] did. `fleet restore <target> --json` prints these.
@@ -2056,6 +2201,7 @@ fn rebuild(
             session_id: c.session_id.clone(),
             title: c.title.clone(),
             line,
+            pane,
         });
     }
     Ok(launched)
@@ -2447,6 +2593,19 @@ fn restore_from(snap: &Snapshot, pool: Pool, target: &Target, launcher: &str) ->
         Ok((launched, windows, panes, renamed)) => {
             if !dry {
                 rejoin_runs(&entry, &name, &launched);
+                let claudes: Vec<&ClaudeSnap> = match &entry {
+                    Taken::Tmux(t) => t.claudes().collect(),
+                    Taken::Claude(c) => vec![c],
+                };
+                note_restored(
+                    launched
+                        .iter()
+                        .filter_map(|l| {
+                            let c = claudes.iter().find(|c| c.session_id == l.session_id)?;
+                            Some((l.pane.clone(), (*c).clone()))
+                        })
+                        .collect(),
+                );
             }
             Ok(Restored {
                 kind,
@@ -2530,6 +2689,7 @@ fn reopen_in(
         session_id: c.session_id.clone(),
         title: c.title.clone(),
         line,
+        pane,
     }])
 }
 
@@ -3783,5 +3943,217 @@ garbage";
         assert_eq!(back["closed"]["later"], true);
         assert_eq!(back["closed"]["claude"][0]["k"], 1);
         assert_eq!(back["closed"]["claude"][0]["tmuxSession"], "api");
+    }
+
+    // §recov.restore-awaits: a restore whose agent never comes up keeps its session id.
+
+    /// Boot `b1` holds `api` (session `a1`) dormant from boot `b0`; a restore takes it out
+    /// of `dormant` and types `--resume a1` into pane `%5` of the new `api` at `t`.
+    fn restored_api(t: i64) -> Snapshot {
+        let s = step(
+            Snapshot::default(),
+            live(vec![tmux("api", &["a1"])], vec![]),
+            Some("b0"),
+            "h",
+            at(0),
+            WEEK,
+        );
+        let mut s = step(s, Live::default(), Some("b1"), "h", at(100), WEEK);
+        assert_eq!(dormant_ids(&s), HashSet::from(["a1".to_string()]));
+        s.dormant.tmux.clear(); // what `take` does
+        let layout = vec![tmux("api", &[])];
+        let pos = Positions::from([("%5".to_string(), (0, 0, 0))]);
+        mark_restored(
+            &mut s,
+            &layout,
+            &pos,
+            vec![("%5".into(), claude("a1"))],
+            at(t),
+        );
+        s
+    }
+
+    fn pane_claude(s: &Snapshot, name: &str) -> Option<ClaudeSnap> {
+        s.tmux
+            .iter()
+            .find(|t| t.name == name)
+            .and_then(|t| t.windows[0].panes[0].claude.clone())
+    }
+
+    #[test]
+    fn a_restore_whose_agent_never_came_up_is_dormant_again_after_a_reboot() {
+        let s = restored_api(110);
+        assert!(
+            dormant_views(&s).is_empty(),
+            "restore --all has nothing to start"
+        );
+        // The shell hangs: every record finds the pane without an agent, for hours.
+        let s = step(
+            s,
+            live(vec![tmux("api", &[])], vec![]),
+            Some("b1"),
+            "h",
+            at(200),
+            WEEK,
+        );
+        let s = step(
+            s,
+            live(vec![tmux("api", &[])], vec![]),
+            Some("b1"),
+            "h",
+            at(7200),
+            WEEK,
+        );
+        let c = pane_claude(&s, "api").expect("the pane keeps the session");
+        assert_eq!(c.session_id, "a1");
+        assert!(c.restored_at.is_some() && c.gone_at.is_none());
+        assert!(closed_views(&s).is_empty());
+        assert!(dormant_views(&s).is_empty());
+        // Force restart.
+        let s = step(s, Live::default(), Some("b2"), "h", at(7300), WEEK);
+        assert_eq!(dormant_ids(&s), HashSet::from(["a1".to_string()]));
+        let d = s.dormant.tmux.iter().find(|t| t.name == "api").unwrap();
+        let c = d.claudes().next().unwrap();
+        assert!(c.restored_at.is_none());
+        assert_eq!(
+            resume_line("claude", "/tmp", c).unwrap(),
+            "cd '/tmp' && claude --resume a1"
+        );
+    }
+
+    #[test]
+    fn a_restored_agent_seen_live_once_then_quit_ends_as_usual() {
+        let s = restored_api(110);
+        let s = step(
+            s,
+            live(vec![tmux("api", &["a1"])], vec![]),
+            Some("b1"),
+            "h",
+            at(200),
+            WEEK,
+        );
+        assert!(pane_claude(&s, "api").unwrap().restored_at.is_none());
+        // The user quits claude and keeps working in the shell.
+        let s = step(
+            s,
+            live(vec![tmux("api", &[])], vec![]),
+            Some("b1"),
+            "h",
+            at(300),
+            WEEK,
+        );
+        assert!(pane_claude(&s, "api").unwrap().gone_at.is_some());
+        let s = step(
+            s,
+            live(vec![tmux("api", &[])], vec![]),
+            Some("b1"),
+            "h",
+            at(300 + GRACE_SECS + 5),
+            WEEK,
+        );
+        assert!(pane_claude(&s, "api").is_none());
+        assert_eq!(s.closed.claude.len(), 1);
+        let s = step(s, Live::default(), Some("b2"), "h", at(9000), WEEK);
+        assert!(
+            dormant_ids(&s).is_empty(),
+            "not resurrected by the next reboot"
+        );
+    }
+
+    #[test]
+    fn a_restored_pane_that_runs_another_agent_lets_the_session_go() {
+        let s = restored_api(110);
+        let s = step(
+            s,
+            live(vec![tmux("api", &["b9"])], vec![]),
+            Some("b1"),
+            "h",
+            at(200),
+            WEEK,
+        );
+        assert_eq!(pane_claude(&s, "api").unwrap().session_id, "b9");
+        let gone: Vec<&ClaudeSnap> = s.iterm.iter().filter(|c| c.gone_at.is_some()).collect();
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].session_id, "a1");
+        assert!(gone[0].restored_at.is_none());
+    }
+
+    #[test]
+    fn a_restored_pane_waits_at_most_restore_wait_secs() {
+        let s = restored_api(110);
+        let late = 110 + RESTORE_WAIT_SECS + 60;
+        let s = step(
+            s,
+            live(vec![tmux("api", &[])], vec![]),
+            Some("b1"),
+            "h",
+            at(late),
+            WEEK,
+        );
+        let c = pane_claude(&s, "api").unwrap();
+        assert!(c.gone_at.is_some() && c.restored_at.is_none());
+        let s = step(
+            s,
+            live(vec![tmux("api", &[])], vec![]),
+            Some("b1"),
+            "h",
+            at(late + GRACE_SECS + 5),
+            WEEK,
+        );
+        assert_eq!(
+            closed_views(&s).len(),
+            1,
+            "still restorable from the closed list"
+        );
+        assert!(dormant_ids(&s).is_empty());
+    }
+
+    #[test]
+    fn a_restored_session_killed_with_its_tmux_session_closes_whole() {
+        let s = restored_api(110);
+        let s = step(s, Live::default(), Some("b1"), "h", at(200), WEEK);
+        let s = step(
+            s,
+            Live::default(),
+            Some("b1"),
+            "h",
+            at(200 + GRACE_SECS + 5),
+            WEEK,
+        );
+        assert_eq!(s.closed.tmux.len(), 1);
+        assert!(s.closed.tmux[0].claudes().all(|c| c.restored_at.is_none()));
+    }
+
+    #[test]
+    fn a_reboot_never_overwrites_a_dormant_id_with_a_claude_less_pane() {
+        // `api` is dormant with `a1`; the user starts a plain `api` by hand, then reboots.
+        let s = step(
+            Snapshot::default(),
+            live(vec![tmux("api", &["a1"])], vec![]),
+            Some("b0"),
+            "h",
+            at(0),
+            WEEK,
+        );
+        let s = step(
+            s,
+            live(vec![tmux("api", &[])], vec![]),
+            Some("b1"),
+            "h",
+            at(100),
+            WEEK,
+        );
+        assert_eq!(dormant_ids(&s), HashSet::from(["a1".to_string()]));
+        let s = step(s, Live::default(), Some("b2"), "h", at(200), WEEK);
+        assert_eq!(s.dormant.tmux.len(), 1);
+        assert_eq!(s.dormant.tmux[0].claudes().next().unwrap().session_id, "a1");
+        assert!(s.dormant.iterm.is_empty());
+        // No pane at that position: it stays dormant on its own.
+        let mut other = tmux("api", &[]);
+        other.windows[0].index = 7;
+        let s = step(s, live(vec![other], vec![]), Some("b2"), "h", at(300), WEEK);
+        let s = step(s, Live::default(), Some("b3"), "h", at(400), WEEK);
+        assert_eq!(dormant_ids(&s), HashSet::from(["a1".to_string()]));
+        assert_eq!(s.dormant.iterm[0].tmux_session.as_deref(), Some("api"));
     }
 }

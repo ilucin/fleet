@@ -674,7 +674,11 @@ What a restore does:
 - **A Claude session that was not in tmux** (iTerm, unknown) comes back in a *new tmux session*
   named after its title (sanitised, made unique) — tmux is the backend a restore can drive
   reliably, and `fleet enter` / the web UI attach to it from anywhere.
-- On success the entry stops being dormant. `-n` prints every tmux command and launch line and
+- On success the entry stops being dormant, but each pane a resume line was typed into keeps its
+  session id (`restoredAt` in the snapshot) until the agent is seen running: if it never comes up
+  (a hung shell, a failed launch), a later reboot or crash leaves it dormant again with the same
+  id. That lasts until the agent shows up, the pane closes or runs another agent, or 24 hours
+  pass; then it ends like any closed session (recently closed). `-n` prints every tmux command and launch line and
   changes nothing. Ambiguous targets are exit 2 with the candidates, unknown ones exit 3 — a
   restore starts agents, so it never guesses.
 

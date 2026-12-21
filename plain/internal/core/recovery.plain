@@ -15,7 +15,7 @@ requires:
   - `sessionId`, `name`, `cwd`, `title` (its display title when recorded), `flags` (its :ReplayFlags:).
   - `harness`: present only for `codex` and `pi`; absent means `claude`.
   - `ghIdentity` and `jobRun` when it had them; a resume keeps both.
-  - `since`, `goneAt`, `closedAt`, `tmuxSession`, `slept`: set by the rules below.
+  - `since`, `goneAt`, `closedAt`, `tmuxSession`, `slept`, `restoredAt`: set by the rules below.
 
 - :TmuxSnap: is one :TmuxSession: with its layout: `name`, `windows: [{ index, name, layout, active, autoName, panes: [{ index, cwd, active, claude: ClaudeSnap | null }] }]`, plus `since`, `goneAt`, `closedAt`, `slept`.
   - `layout` is tmux's `#{window_layout}`; `autoName` means tmux named the window itself.
@@ -67,7 +67,8 @@ requires:
 > spec: §recov.reboot
 - A record that finds a stored `bootId` other than the current :BootId: moves the stored live `tmux` and `iterm` lists into `dormant`, then stores the current :BootId:.
   - Each moved entry gets `since` = the stored `updatedAt`, and its `goneAt` is cleared.
-  - It replaces a :DormantEntry: of the same tmux name or session id.
+  - It replaces a :DormantEntry: of the same tmux name or session id, but never drops a session id: an agent :Session: of the replaced :TmuxSnap: that the new one lacks goes into the new one's pane of the same window and pane index when that pane has no agent, else it stays dormant as a lone :ClaudeSnap: with that `tmuxSession`.
+  - `restoredAt` is cleared.
   - A lone :ClaudeSnap: whose session also sits in a dormant :TmuxSnap: is dropped: it comes back with that :TmuxSnap:.
   - With no readable :BootId:, nothing ever becomes dormant.
   - A reader that does not record (`fleet list`'s text footer, `fleet tmux list`, the `watch` header) applies a pending reboot in memory.
@@ -166,6 +167,17 @@ requires:
 - A successful restore removes the entry from `dormant` (or `closed`); a failed one puts it back.
   - Without `--json` it prints its warnings, then `restored <from>[ as <session>] (<w> windows, <p> panes, <n> Claude sessions resumed)` and `attach: fleet enter <session>`.
   - Without `--json`, a single target that fails exits with its own code (2, 3, 127 when tmux is missing, else 1).
+
+> spec: §recov.restore-awaits
+- After a restore types a resume line into a pane, the live `tmux` list of the :RecoverySnapshot: keeps that :ClaudeSnap: in that pane with `restoredAt` = now, until its agent :Session: is seen live.
+  - A record that finds the pane without an agent leaves the :ClaudeSnap: there unchanged: not gone, not closed, not dormant, so `fleet restore --all` does not start it again.
+  - Once the agent :Session: is seen live, `restoredAt` is gone and it ends like any agent :Session: (§recov.linger): quitting it later does not bring it back.
+  - The wait also ends when the pane is gone, when it runs another agent :Session:, or 24 hours after `restoredAt`; the :ClaudeSnap: then lingers and closes as §recov.linger says, `restoredAt` cleared.
+  - A reboot during the wait makes it a :DormantEntry: with the same session id (§recov.reboot).
+
+  ***acceptance tests***
+  - The :User: restores dormant `api` (session `a1`) after a reboot, but its shell hangs and `claude` never starts. Every `fleet list` for hours shows `api` with no agent; `fleet restore` lists nothing. The machine is force-restarted: `fleet restore` lists `api` again, and `fleet restore api` types `claude --resume a1`.
+  - Had `claude` started in `api` and the :User: then quit it and kept working in the shell, `a1` would show under `fleet restore --closed` after 5 minutes, and the next reboot would not make it dormant.
 
 > spec: §recov.restore-all
 - `fleet restore --all` restores every :DormantEntry: except the :SleptEntry: items; a failure is reported and the rest still go, and any failure exits 1.
