@@ -405,6 +405,7 @@ mod tests {
         for m in [
             "claude-opus-5-5",
             "claude-sonnet-5-5",
+            "claude-opus-5-6",
             "claude-opus-6",
             "claude-fable-5-1",
             "claude-fable-5-2",

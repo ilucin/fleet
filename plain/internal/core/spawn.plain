@@ -136,7 +136,7 @@ exported_concepts:
 - `fleet harness list [--json] [--no-models]` lists the three :Harness: items of :ThisHost:.
   - `--json`: `[{ id, label, command, installed, models: [{ id, label }], efforts, defaultModel, defaultEffort }]`.
   - `label`: `Claude Code`, `Codex`, `pi`; `command`: its :HarnessLauncher:; `installed`: the launcher's first word resolves to an executable.
-  - `models`: Claude's built-in list (`""` Default, `claude-fable-5-2` Fable 5.2, `claude-fable-5-1` Fable 5.1, `claude-opus-5-5` Opus 5.5, `claude-sonnet-5-5` Sonnet 5.5, `claude-haiku-5-5` Haiku 5.5); Codex's from its `models_cache.json`; pi's from `pi --list-models`.
+  - `models`: Claude's built-in list (`""` Default, `claude-fable-5-2` Fable 5.2, `claude-opus-5-6` Opus 5.6, `claude-opus-5-5` Opus 5.5, `claude-sonnet-5-5` Sonnet 5.5, `claude-haiku-5-5` Haiku 5.5); Codex's from its `models_cache.json`; pi's from `pi --list-models`.
   - `models` is empty with `--no-models` or when the :Harness: is not installed.
   - `efforts`: `claude` `low, medium, high, xhigh, max`; `codex` the levels its model cache lists, else `minimal, low, medium, high, xhigh`; `pi` `off, minimal, low, medium, high, xhigh, max`.
   - `defaultModel` and `defaultEffort`: the :HarnessDefault:, `null` when unset.
@@ -229,7 +229,7 @@ exported_concepts:
 > spec: §spawn.web-models
 - :Config: `web.models` is Claude's model list in the :NewSessionForm:: `[{ id, label }]` or bare ids.
   - `id` is a :ModelId: or `""`; a missing label is the id, or `Default` for `""`.
-  - Unset, the list is `""` Default, `claude-fable-5-2` Fable 5.2, `claude-fable-5-1` Fable 5.1, `claude-opus-5-5` Opus 5.5, `claude-sonnet-5-5` Sonnet 5.5, `claude-haiku-5-5` Haiku 5.5 (the same list as `fleet harness list`).
+  - Unset, the list is `""` Default, `claude-fable-5-2` Fable 5.2, `claude-opus-5-6` Opus 5.6, `claude-opus-5-5` Opus 5.5, `claude-sonnet-5-5` Sonnet 5.5, `claude-haiku-5-5` Haiku 5.5 (the same list as `fleet harness list`).
   - Any other shape is a :Config: error.
 
 > spec: §spawn.harness-defaults-route

@@ -228,7 +228,7 @@ pub fn claude_models() -> Vec<ModelOption> {
     vec![
         opt("", "Default"),
         opt("claude-fable-5-2", "Fable 5.2"),
-        opt("claude-fable-5-1", "Fable 5.1"),
+        opt("claude-opus-5-6", "Opus 5.6"),
         opt("claude-opus-5-5", "Opus 5.5"),
         opt("claude-sonnet-5-5", "Sonnet 5.5"),
         opt("claude-haiku-5-5", "Haiku 5.5"),
