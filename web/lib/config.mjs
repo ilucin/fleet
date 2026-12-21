@@ -143,6 +143,7 @@ export const DEFAULT_MODELS = [
   { id: 'claude-fable-5-2', label: 'Fable 5.2' },
   { id: 'claude-opus-5-6', label: 'Opus 5.6' },
   { id: 'claude-opus-5-5', label: 'Opus 5.5' },
+  { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6' },
   { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
   { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
 ];
