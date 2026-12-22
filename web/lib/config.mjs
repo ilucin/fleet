@@ -1015,19 +1015,26 @@ export function normalizeConfig(
   if (env.FLEET_WEB_PRODUCTIVE != null && env.FLEET_WEB_PRODUCTIVE !== '' && /^(0|false|off|no)$/i.test(env.FLEET_WEB_PRODUCTIVE)) productive.enabled = false;
 
   // productiveChat: Productive chat connections (lib/productive-chat.mjs). One host runs the bridge
-  // (`productiveChat.host`) as the Productive agent whose runtime token it holds (`keychain`: a
-  // Keychain service, default PRODUCTIVE_AGENT_RUNTIME_TOKEN; or `tokenFile`), long-polling `url`
-  // (the Productive API, default https://api.productive.io). FLEET_WEB_PRODUCTIVE_CHAT=0 turns it off here.
+  // (`productiveChat.host`) as the Productive agent whose runtime token it holds (`fleet
+  // productive-chat login`; or `keychain`: a Keychain service, default PRODUCTIVE_AGENT_RUNTIME_TOKEN;
+  // or `tokenFile`), on `url` (the Productive API, default https://api.productive.io) and `realtime`
+  // (its realtime service, for the wakes; default https://realtime.productive.io with the default
+  // `url`, else none; false: none, the api's long-poll only). FLEET_WEB_PRODUCTIVE_CHAT=0 turns it off here.
   const pcr = raw.productiveChat == null ? {} : raw.productiveChat;
-  if (!isObject(pcr)) throw new Error('config.productiveChat must be an object { host, url, keychain, tokenFile, spawn }');
+  if (!isObject(pcr)) throw new Error('config.productiveChat must be an object { host, url, realtime, keychain, tokenFile, spawn }');
   if (pcr.host != null && (typeof pcr.host !== 'string' || !pcr.host.trim())) throw new Error('config.productiveChat.host must be a host name');
   if (pcr.url != null && (typeof pcr.url !== 'string' || !/^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(pcr.url.trim()))) throw new Error('config.productiveChat.url must be an http(s) URL (the Productive API, like https://api.productive.io)');
+  if (pcr.realtime != null && pcr.realtime !== false && (typeof pcr.realtime !== 'string' || !/^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(pcr.realtime.trim()))) {
+    throw new Error('config.productiveChat.realtime must be an http(s) URL (the Productive realtime service, like https://realtime.productive.io), or false');
+  }
   for (const k of ['keychain', 'tokenFile']) {
     if (pcr[k] != null && (typeof pcr[k] !== 'string' || !pcr[k].trim())) throw new Error(`config.productiveChat.${k} must be a non-empty string`);
   }
+  const pcUrl = pcr.url == null ? 'https://api.productive.io' : pcr.url.trim().replace(/\/+$/, '');
   const productiveChat = {
     host: pcr.host == null ? null : pcr.host.trim(),
-    url: pcr.url == null ? 'https://api.productive.io' : pcr.url.trim().replace(/\/+$/, ''),
+    url: pcUrl,
+    realtime: pcr.realtime === false ? null : typeof pcr.realtime === 'string' ? pcr.realtime.trim().replace(/\/+$/, '') : pcUrl === 'https://api.productive.io' ? 'https://realtime.productive.io' : null,
     keychain: pcr.tokenFile ? (pcr.keychain?.trim() ?? null) : (pcr.keychain?.trim() ?? 'PRODUCTIVE_AGENT_RUNTIME_TOKEN'),
     tokenFile: pcr.tokenFile ? expandHome(pcr.tokenFile.trim(), home) : null,
     spawn: productiveChatSpawn(pcr.spawn),

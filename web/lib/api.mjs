@@ -1440,7 +1440,7 @@ export function createApi({
   /**
    * Productive chat connections (lib/productive-chat.mjs), on the `productiveChat.host` server,
    * routed like the Productive ones: GET status, POST reply (to the bridge of the session's host),
-   * POST links/:id/unlink and …/keep.
+   * POST login (the device grant, on the bridge), POST links/:id/unlink and …/keep.
    */
   async function handleProductiveChat(req, url, action, id = null) {
     return handleFollow(req, url, action, id, {
@@ -1450,6 +1450,7 @@ export function createApi({
         if (!productiveChat) return { status: 409, body: { error: 'Productive chat connections are off on this server (FLEET_WEB_PRODUCTIVE_CHAT)' } };
         try {
           if (act === 'status') return { status: 200, body: await productiveChat.status() };
+          if (act === 'login') return { status: 200, body: await productiveChat.login({ agent: body?.agent ?? null }) };
           if (act === 'unlink' || act === 'keep') {
             if (!validChatLinkId(linkId)) throw new HttpError('connection must look like cl-xxxxxx', 400);
             return { status: 200, body: act === 'unlink' ? await productiveChat.unlink(linkId) : await productiveChat.setKeep(linkId, body?.keep ?? null) };
@@ -2258,6 +2259,11 @@ export function createApi({
     if (url.pathname === '/api/productive-chat/reply') {
       if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
       return handleProductiveChat(req, url, 'reply');
+    }
+
+    if (url.pathname === '/api/productive-chat/login') {
+      if (req.method !== 'POST') throw new HttpError('method not allowed', 405);
+      return handleProductiveChat(req, url, 'login');
     }
 
     const pcu = PRODUCTIVE_CHAT_LINK_ROUTE.exec(url.pathname);

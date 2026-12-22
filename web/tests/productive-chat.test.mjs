@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { normalizeConfig, productiveChatSpawn } from '../lib/config.mjs';
-import { allowedToStart, blockedText, createProductiveChatBridge, createRuntimeApi, eventMessage, historyMessages, messagesPrompt } from '../lib/productive-chat.mjs';
+import { allowedToStart, blockedText, createProductiveChatBridge, createRuntimeApi, eventMessage, historyMessages, messagesPrompt, wakeReason } from '../lib/productive-chat.mjs';
 
 const AGENT = { id: '123', name: 'Fleet', organization_id: '456', manager_id: '789', personal: true };
 const SID = 'aaaaaaaa-0000-0000-0000-000000000001';
@@ -66,7 +66,41 @@ function fakeRuntime() {
   };
 }
 
-function setup({ spawnCfg = {}, keep = 0 } = {}) {
+/** The transport, as the bridge sees it: records acks and statuses; `socket` says whether status goes over it. */
+function fakeTransport({ socket = false } = {}) {
+  const acks = [];
+  const nacks = [];
+  const statuses = [];
+  let failAcks = false;
+  return {
+    acks,
+    nacks,
+    statuses,
+    failAcks: (v) => (failAcks = v),
+    transport: {
+      start() {},
+      async stop() {},
+      restart() {},
+      async ack(ids) {
+        if (failAcks) throw new Error('socket down');
+        acks.push(...ids);
+        return ids.length;
+      },
+      async nack(id) {
+        nacks.push(id);
+        return socket;
+      },
+      status(chatId, state) {
+        if (!socket) return false;
+        statuses.push(`${chatId}:${state}`);
+        return true;
+      },
+      view: () => ({ transport: socket ? 'socket' : 'api', connected: socket ? true : null, lastPollAt: null, error: null }),
+    },
+  };
+}
+
+function setup({ spawnCfg = {}, keep = 0, socket = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-pchat-'));
   const pr = fakeRuntime();
   let t = 1_000_000;
@@ -77,10 +111,12 @@ function setup({ spawnCfg = {}, keep = 0 } = {}) {
   const restored = [];
   const slept = [];
   const settings = { spawn: spawnCfg };
+  const tr = fakeTransport({ socket });
   const bridge = createProductiveChatBridge({
     settings,
     self: 'shed',
     runtime: pr.runtime,
+    transport: tr.transport,
     listSessions: async () => sessions.map((s) => ({ ...s })),
     send: async (s, text) => {
       sent.push({ session: s.session_id, text });
@@ -114,7 +150,7 @@ function setup({ spawnCfg = {}, keep = 0 } = {}) {
     await bridge.tick();
     await bridge._settle();
   };
-  return { bridge, pr, sessions, asleep, sent, spawned, restored, slept, settings, dir, tick, advance: (ms) => (t += ms), idle: () => sessions.forEach((s) => (s.status = 'idle')) };
+  return { bridge, pr, tr, sessions, asleep, sent, spawned, restored, slept, settings, dir, tick, advance: (ms) => (t += ms), idle: () => sessions.forEach((s) => (s.status = 'idle')) };
 }
 
 test('eventMessage keeps a chat.message, nothing else', () => {
@@ -225,7 +261,10 @@ test('reply posts into the connected chat as the agent; errors name what is wron
   const r = await s.bridge.reply({ pane: '%1', body: '  Done: @[Person:12:Ana Horvat]  ' });
   assert.equal(r.ok, true);
   assert.equal(r.chatId, '41');
-  assert.deepEqual(s.pr.posted, [{ id: r.message, body: 'Done: @[Person:12:Ana Horvat]', chat_id: '41' }]);
+  assert.equal(s.pr.posted.length, 1);
+  const { client_message_id: cmid, ...posted } = s.pr.posted[0];
+  assert.deepEqual(posted, { id: r.message, body: 'Done: @[Person:12:Ana Horvat]', chat_id: '41' });
+  assert.match(cmid, /^fleet-cl-[0-9a-f]{6}-[0-9a-f]{16}$/); // idempotent on retry (D2)
   // The posted message, should it ever come back as an event, is not typed in.
   await s.bridge._take([wakeEvent({ chat: '41', msg: r.message, sender: { id: '55', name: 'x' } })]);
   assert.equal((await s.bridge.status()).links[0].pending, 0);
@@ -339,6 +378,92 @@ test('messagesPrompt keeps the newest that fit and says how many were left out',
   assert.match(p, /message 9:/);
 });
 
+test('reasons: participating (and the old engaged), follows; an unknown one wakes like any', () => {
+  assert.equal(wakeReason('engaged'), 'participating');
+  assert.equal(wakeReason('participating'), 'participating');
+  assert.equal(wakeReason('follows'), 'follows');
+  assert.equal(wakeReason('task_assigned'), 'task_assigned');
+  assert.equal(wakeReason(null), 'participating');
+  assert.equal(wakeReason('<b>'), 'participating');
+  const m = eventMessage({ ...wakeEvent({ reason: 'follows' }), missed: { count: 3, first_message_id: 870 } });
+  assert.equal(m.reason, 'follows');
+  assert.deepEqual(m.missed, { count: 3, firstId: '870' });
+  const l = { id: 'cl-abcdef', chatId: '7', chatType: 'channel', chatName: 'general', me: { id: '123', name: 'Fleet' } };
+  assert.match(messagesPrompt(l, [{ ...m, reason: 'brand_new' }]), /Ana Horvat \(person 12\) wrote \(/);
+  // A merged wake whose messages could not be read says so.
+  assert.match(messagesPrompt(l, [m]), /- \(3 earlier messages from message 870 on not shown here: they are in the chat\)\n- Ana Horvat/);
+});
+
+test('acks: a wake is acked once typed into its session, not when taken; dropped ones at once', async () => {
+  const s = setup();
+  const first = wakeEvent({ chat: '7', type: 'dm', reason: 'direct' });
+  await s.bridge._take([first, { id: 'odd-1', type: 'chat.reaction' }, wakeEvent({ sender: { id: '123', name: 'Fleet', agent: true } })]);
+  // The reaction and the agent's own message: dropped, acked now; the DM: held.
+  assert.equal(s.tr.acks.length, 2);
+  assert.ok(!s.tr.acks.includes(first.id));
+  await s.tick(); // the session starts: still not typed in
+  assert.ok(!s.tr.acks.includes(first.id));
+  await s.tick(); // the intro goes in
+  assert.ok(s.tr.acks.includes(first.id));
+  // A wake while it works waits, unacked, and is acked with the delivery.
+  const next = wakeEvent({ chat: '7', type: 'dm', reason: 'direct', body: 'and one more' });
+  await s.bridge._take([next]);
+  await s.bridge._take([next]); // redelivered meanwhile: dropped, still held
+  assert.ok(!s.tr.acks.includes(next.id));
+  s.idle();
+  s.advance(10_000);
+  await s.tick();
+  assert.equal(s.sent.length, 2);
+  assert.equal(s.tr.acks.filter((x) => x === next.id).length, 1);
+  // Seen and handed off already: comes again (the ack was lost) → acked again, not typed in.
+  await s.bridge._take([next]);
+  assert.equal(s.tr.acks.filter((x) => x === next.id).length, 2);
+  assert.equal(s.sent.length, 2);
+});
+
+test('acks: a failed ack is kept (in the state file) and sent again later', async () => {
+  const s = setup();
+  s.tr.failAcks(true);
+  await s.bridge._take([{ id: 'odd-2', type: 'chat.reaction' }]);
+  assert.deepEqual(s.tr.acks, []);
+  assert.deepEqual(s.bridge._state().acks, ['odd-2']);
+  assert.equal((await s.bridge.status()).acksWaiting, 1);
+  s.tr.failAcks(false);
+  await s.tick(); // too soon
+  assert.deepEqual(s.tr.acks, []);
+  s.advance(11_000);
+  await s.tick();
+  assert.deepEqual(s.tr.acks, ['odd-2']);
+  assert.deepEqual(s.bridge._state().acks, []);
+});
+
+test('acks: disconnecting drops what waits and acks it; the same message under a new id is one message', async () => {
+  const s = setup();
+  const a = wakeEvent({ chat: '41', msg: '950' });
+  await s.bridge._take([a]);
+  const merged = wakeEvent({ chat: '41', msg: '950', id: 'merged-1' });
+  await s.bridge._take([merged]);
+  const st = s.bridge._state();
+  assert.deepEqual(st.links[0].first.events, [a.id, 'merged-1']);
+  await s.bridge.unlink(st.links[0].id);
+  assert.deepEqual(s.tr.acks.slice().sort(), [a.id, 'merged-1'].sort());
+});
+
+test('working status goes over the socket when it is up: thinking, working, idle', async () => {
+  const s = setup({ socket: true });
+  await s.bridge._take([wakeEvent({ chat: '41' })]);
+  await s.tick();
+  await s.tick(); // intro → thinking
+  await s.tick(); // busy → working
+  s.idle();
+  await s.tick();
+  assert.deepEqual(s.tr.statuses, ['41:thinking', '41:working', '41:idle']);
+  assert.deepEqual(s.pr.typing, [], 'no typing calls to the api');
+  const st = await s.bridge.status();
+  assert.equal(st.transport, 'socket');
+  assert.equal(st.connected, true);
+});
+
 /** A fetch that answers like Productive's runtime endpoints. */
 function fakeFetch() {
   const reqs = [];
@@ -407,6 +532,11 @@ test('config: productiveChat', () => {
   assert.equal(c.productiveChat.enabled, true);
   assert.equal(c.productiveChat.url, 'http://localhost:3000');
   assert.equal(c.productiveChat.keychain, 'PRODUCTIVE_AGENT_RUNTIME_TOKEN');
+  assert.equal(c.productiveChat.realtime, null, 'a non-default api: no realtime unless set');
+  assert.equal(normalizeConfig({ ...base, productiveChat: { host: 'shed' } }, { env: {} }).productiveChat.realtime, 'https://realtime.productive.io');
+  assert.equal(normalizeConfig({ ...base, productiveChat: { host: 'shed', realtime: false } }, { env: {} }).productiveChat.realtime, null);
+  assert.equal(normalizeConfig({ ...base, productiveChat: { host: 'shed', url: 'http://localhost:3000', realtime: 'http://localhost:4220/' } }, { env: {} }).productiveChat.realtime, 'http://localhost:4220');
+  assert.throws(() => normalizeConfig({ ...base, productiveChat: { realtime: 'ws://x' } }, { env: {} }), /config.productiveChat.realtime must be an http\(s\) URL/);
   assert.deepEqual(c.productiveChat.spawn, { dir: '~/work', model: null, harness: null, task: null, keep: 1440, from: ['12'], max: null });
   assert.equal(normalizeConfig({ ...base, productiveChat: { host: 'shed' } }, { env: { FLEET_WEB_PRODUCTIVE_CHAT: '0' } }).productiveChat.enabled, false);
   assert.equal(normalizeConfig({ ...base, productiveChat: { host: 'other' } }, { env: {} }).productiveChat.enabled, false);

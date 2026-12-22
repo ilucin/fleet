@@ -2,10 +2,12 @@
 //! run on an external runtime (Fleet), and talks in one chat (a DM, a channel or a thread) as it.
 //!
 //! The bridge lives in the web server of the `productiveChat.host` machine
-//! (`web/lib/productive-chat.mjs`): it long-polls Productive for the agent's wakes, starts or
-//! wakes the chat's session and types the messages in. These commands are its client: they ask
-//! this machine's web server, which proxies to that host. The session answers with
-//! `fleet productive-chat reply`, which posts as the agent (the token never leaves the server).
+//! (`web/lib/productive-chat.mjs`): it holds a socket to Productive's realtime service (or
+//! long-polls) for the agent's wakes, starts or wakes the chat's session and types the messages
+//! in. These commands are its client: they ask this machine's web server, which proxies to that
+//! host. `login` runs the device grant there, so the runtime token lands on the bridge's host.
+//! The session answers with `fleet productive-chat reply`, which posts as the agent (the token
+//! never leaves the server).
 
 use std::io::Read;
 
@@ -74,7 +76,7 @@ pub fn list(json: bool) -> Result<()> {
     }
     let poll = match v["error"].as_str() {
         Some(e) => format!("{} ({e})", "failing".red()),
-        None => "polling".green().to_string(),
+        None => transport_text(&v).green().to_string(),
     };
     println!(
         "Productive chat bridge on {} as the agent {} (person {}): {poll}",
@@ -101,6 +103,89 @@ pub fn list(json: bool) -> Result<()> {
         println!("{}", link_line(l));
     }
     Ok(())
+}
+
+/// How the bridge gets its wakes, for `list`.
+fn transport_text(v: &Value) -> String {
+    match v["transport"].as_str() {
+        Some("socket") if v["connected"].as_bool() == Some(true) => {
+            "connected (realtime socket)".into()
+        }
+        Some("socket") => "connecting (realtime socket)".into(),
+        Some("http") => "polling (realtime HTTP fallback)".into(),
+        Some("api") => "polling (api)".into(),
+        _ => "polling".into(),
+    }
+}
+
+/// `fleet productive-chat login [--agent <id>] [--no-wait]`: the device grant, on the bridge.
+pub fn login(agent: Option<&str>, no_wait: bool, json: bool) -> Result<()> {
+    let mut body = json!({});
+    if let Some(a) = agent {
+        body["agent"] = json!(a);
+    }
+    let (status, v) = request("POST", "/api/productive-chat/login", Some(&body))?;
+    ok_or_err(&status, &v)?;
+    if !json || no_wait {
+        if json {
+            println!("{}", serde_json::to_string_pretty(&v)?);
+            return Ok(());
+        }
+        let uri = v["verificationUriComplete"]
+            .as_str()
+            .or(v["verificationUri"].as_str())
+            .unwrap_or("?");
+        println!("Open {uri}");
+        println!(
+            "and approve the code {} in Productive, picking the agent Fleet runs.",
+            v["userCode"].as_str().unwrap_or("?").bold()
+        );
+        if no_wait {
+            println!("`fleet productive-chat` shows when it is approved.");
+            return Ok(());
+        }
+        println!("Waiting for the approval…");
+    }
+    let started = std::time::Instant::now();
+    let last = loop {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let (status, s) = request("GET", "/api/productive-chat", None)?;
+        ok_or_err(&status, &s)?;
+        let l = s["deviceLogin"].clone();
+        if l["state"].as_str() != Some("pending") || started.elapsed().as_secs() > 15 * 60 {
+            break l;
+        }
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&last)?);
+    }
+    match last["state"].as_str() {
+        Some("approved") => {
+            if !json {
+                println!(
+                    "Connected as the agent {} (person {}); the runtime token is in {}.",
+                    last["agent"]["name"].as_str().unwrap_or("?"),
+                    last["agent"]["id"].as_str().unwrap_or("?"),
+                    last["storedIn"]
+                        .as_str()
+                        .unwrap_or("the bridge's token file")
+                );
+            }
+            Ok(())
+        }
+        Some("denied") => Err(Error::Other("the login was denied in Productive".into())),
+        Some("expired") => Err(Error::Other(
+            "the code expired before it was approved: run `fleet productive-chat login` again"
+                .into(),
+        )),
+        Some("pending") => Err(Error::Other("still not approved; giving up waiting".into())),
+        _ => Err(Error::Other(format!(
+            "the login failed: {}",
+            last["error"]
+                .as_str()
+                .unwrap_or("the bridge lost it (restarted?)")
+        ))),
+    }
 }
 
 /// `fleet productive-chat reply <text | -> [--file <path>] [--link <cl-…>] [--session <target>]`.
@@ -225,6 +310,25 @@ mod tests {
         let bash = json!({ "tool_name": "Bash", "session_id": "s-linked" });
         assert!(guard_decision(&bash, links).is_none());
         assert!(guard_decision(&ask("s-linked"), || None).is_none());
+    }
+
+    #[test]
+    fn the_status_line_says_how_wakes_arrive() {
+        let t = |v: Value| transport_text(&v);
+        assert_eq!(
+            t(json!({ "transport": "socket", "connected": true })),
+            "connected (realtime socket)"
+        );
+        assert_eq!(
+            t(json!({ "transport": "socket", "connected": false })),
+            "connecting (realtime socket)"
+        );
+        assert_eq!(
+            t(json!({ "transport": "http" })),
+            "polling (realtime HTTP fallback)"
+        );
+        assert_eq!(t(json!({ "transport": "api" })), "polling (api)");
+        assert_eq!(t(json!({})), "polling");
     }
 
     #[test]

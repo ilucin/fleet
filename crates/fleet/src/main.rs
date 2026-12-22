@@ -914,8 +914,20 @@ enum ProductiveCmd {
 
 #[derive(Subcommand)]
 enum ProductiveChatCmd {
-    /// The bridge (polling?) and the active connections
+    /// The bridge (connected?) and the active connections
     List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Connect the bridge to a Productive agent: approve a code in Productive (device login),
+    /// the runtime token it brings is stored on the bridge's host
+    Login {
+        /// The agent to connect (its person id; default: chosen when approving)
+        #[arg(long, value_name = "ID")]
+        agent: Option<String>,
+        /// Print the code and return, without waiting for the approval
+        #[arg(long)]
+        no_wait: bool,
         #[arg(long)]
         json: bool,
     },
@@ -2068,6 +2080,11 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
         Commands::ProductiveChat { cmd } => {
             match cmd.unwrap_or(ProductiveChatCmd::List { json: false }) {
                 ProductiveChatCmd::List { json } => productive_chat_cmd::list(json)?,
+                ProductiveChatCmd::Login {
+                    agent,
+                    no_wait,
+                    json,
+                } => productive_chat_cmd::login(agent.as_deref(), no_wait, json)?,
                 ProductiveChatCmd::Reply {
                     text,
                     file,
@@ -2157,7 +2174,14 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 blocks,
                 anyway,
                 json,
-            } => slack_cmd::reply(&link, &text, thread.as_deref(), blocks.as_deref(), anyway, json)?,
+            } => slack_cmd::reply(
+                &link,
+                &text,
+                thread.as_deref(),
+                blocks.as_deref(),
+                anyway,
+                json,
+            )?,
             SlackCmd::React {
                 link,
                 ts,
