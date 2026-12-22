@@ -170,7 +170,7 @@ export function connectSocketIo({ url, path = '/socket.io/', namespace = '/', au
     }
   });
   ws.addEventListener('close', () => finish('transport close'));
-  ws.addEventListener('error', (ev) => fail(new SocketIoError('transport', ev?.message ?? ev?.error?.message ?? 'websocket error')));
+  ws.addEventListener('error', (ev) => fail(new SocketIoError('transport', ev?.message || ev?.error?.message || 'websocket error')));
 
   return {
     get connected() {

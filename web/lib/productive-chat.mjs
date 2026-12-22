@@ -489,6 +489,8 @@ export function createProductiveChatBridge({ settings = {}, self = null, version
   async function status() {
     await load();
     const t = wire.view();
+    // Who the token runs, once it has been exchanged (no exchange of its own: the JWT is cached).
+    if (!me && (t.connected || t.lastPollAt)) me = await runtime.agent().catch(() => null);
     return {
       enabled: true,
       host: self,
