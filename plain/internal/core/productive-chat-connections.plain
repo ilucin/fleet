@@ -1,5 +1,5 @@
 ---
-description: "Productive chat connections: Fleet as the external runtime of a Productive chat agent. The bridge long-polls the agent's wakes and acks them, a wake starts a session per chat, messages go in batched once it is idle, it answers with `fleet productive-chat reply` as the agent, the thinking indicator, sleep and wake, the blocked notice, the guard, the routes and the CLI."
+description: "Productive chat connections: Fleet as the external runtime of a Productive chat agent (contract v1). The bridge holds the realtime socket (falling back to long-polls), acks a wake once it is handed to a session, a wake starts a session per chat, messages go in batched once it is idle, merged wakes bring their missed messages, it answers with `fleet productive-chat reply` as the agent, working status, the device login, sleep and wake, the blocked notice, the guard, the routes and the CLI."
 key: pchat
 import:
   - internal/fleet
@@ -9,27 +9,32 @@ requires:
 
 ***definitions***
 
-- :ChatAgent: is the Productive chat agent whose runtime token the Productive chat :Bridge: holds: an agent Productive runs on an external runtime (Productive's external agent runtime contract, v0).
-  - The token comes from the file `productiveChat.tokenFile` when set, else the Keychain service `productiveChat.keychain` (default `PRODUCTIVE_AGENT_RUNTIME_TOKEN`); at least 16 characters.
+- :ChatAgent: is the Productive chat agent whose runtime token the Productive chat :Bridge: holds: an agent Productive runs on an external runtime (Productive's external agent runtime contract, v1).
+  - The token comes from the file `productiveChat.tokenFile` when set; else from `<fleet state>/productive-chat-token` (written by §pchat.login) when it exists; else from the Keychain service `productiveChat.keychain` (default `PRODUCTIVE_AGENT_RUNTIME_TOKEN`). At least 16 characters; a file its group or others may read is ignored.
   - `me`: `{ id, name, organizationId, managerId, personal }`, from the token exchange; `id` is the agent's person id.
 
-- :ChatWake: is one event Productive queued for the :ChatAgent:: `{ id, type, created_at, reason, chat, message, sender }`; only `chat.message` is taken.
-  - `reason` is `direct`, `mention` or `engaged`; `chat` is `{ id, type (dm | channel | thread), name, root_chat_id, thread_of }`; `message` is `{ id, body, created_at }`; `sender` is `{ id, name, agent }`.
+- :ChatWake: is one event Productive queued for the :ChatAgent:: `{ id, type, version, created_at, reason, chat, message, sender, missed? }`; only `chat.message` is taken.
+  - `reason` is `direct`, `mention`, `participating` or `follows`; the first contract's `engaged` is read as `participating`, and an unknown reason (a lowercase word) is kept and wakes like any other.
+  - `chat` is `{ id, type (dm | channel | thread), name, root_chat_id, thread_of }`; `message` is `{ id, body, created_at }`; `sender` is `{ id, name, agent }`.
+  - `missed` (`{ count, first_message_id }`) marks a wake Productive merged from several messages of one chat: `message` is the newest, `count` earlier ones from `first_message_id` on came with it.
 
 - :ChatConnection: is a :Connection: of Productive chat (`cl-` id), following one chat: a DM, a channel or a thread, each its own chat id.
   - `chatId`, `chatType`, `chatName`, `rootChatId`, `threadOf` (`{ chatId, messageId }` for a thread), `me`.
-  - `pending`: the messages not typed in yet; `posted`: the ids of the messages the :Bridge: posted for it (the last 50); `engaged`: something went in.
+  - `pending`: the messages not typed in yet, each with the :ChatWake: ids it came under (`events`); `posted`: the ids of the messages the :Bridge: posted for it (the last 50); `handed`: the ids of the messages typed in (the last 100); `engaged`: something went in.
   - `startedBy`, `lastEventAt`, `lastDeliveredAt`, `heldSince`, `wakeTries`, `blocked`, `typing`.
 
-- :ChatState: is the Productive chat :Bridge:'s file `<fleet state>/productive-chat-links.json`, mode `0600`, shaped `{ since, links, ended, seen }`.
-  - `since`: when the :Bridge: first ran; `ended`: the last 20; `seen`: the :ChatWake: ids taken (the last 500).
+- :ChatState: is the Productive chat :Bridge:'s file `<fleet state>/productive-chat-links.json`, mode `0600`, shaped `{ since, clientId, links, ended, seen, acks }`.
+  - `since`: when the :Bridge: first ran; `clientId`: this runtime's connection id, `fleet-<12 hex>`, made at the first run; `ended`: the last 20; `seen`: the :ChatWake: ids taken (the last 500); `acks`: :ChatWake: ids to ack whose ack has not gone through yet.
+
+- :ChatTransport: is how the Productive chat :Bridge: receives :ChatWake: items: `socket` (the realtime service's socket), `http` (its HTTP fallback) or `api` (the api's long-poll).
 
 ***functional specs***
 
 > spec: §pchat.config
-- :Config: `productiveChat` is `{ host, url, keychain, tokenFile, spawn }`; another shape fails with `config.productiveChat must be an object { host, url, keychain, tokenFile, spawn }`.
+- :Config: `productiveChat` is `{ host, url, realtime, keychain, tokenFile, spawn }`; another shape fails with `config.productiveChat must be an object { host, url, realtime, keychain, tokenFile, spawn }`.
   - `host`: a :Host: name (`config.productiveChat.host must be a host name`); unset means no Productive chat :Bridge:. There is no :BridgeMap:: one :Bridge: per :ChatAgent:, since two pollers with one token split its events.
   - `url`: the Productive API, `http(s)` (`config.productiveChat.url must be an http(s) URL (the Productive API, like https://api.productive.io)`), default `https://api.productive.io`, a trailing `/` dropped.
+  - `realtime`: Productive's realtime service, `http(s)`, a trailing `/` dropped (`config.productiveChat.realtime must be an http(s) URL (the Productive realtime service, like https://realtime.productive.io), or false`); unset is `https://realtime.productive.io` when `url` is the default and none otherwise; `false` is none. With none, the :ChatTransport: is always `api`.
   - `keychain`, `tokenFile`: non-blank strings (`config.productiveChat.<key> must be a non-empty string`).
   - `FLEET_WEB_PRODUCTIVE_CHAT` set to `0`, `false`, `off` or `no` turns the :Bridge: off on that :WebServer:.
   - `spawn` is read live (§slack.live-settings), like `productive.spawn`.
@@ -41,23 +46,61 @@ requires:
 
 > spec: §pchat.runtime
 - The :Bridge: calls `<url>/api/v2/agent_runtime/<path>` with `Authorization: Bearer <runtime token>`, plain JSON.
-  - `POST agent_runtime/token` exchanges the token for a JWT and the :ChatAgent:; it is exchanged again 5 minutes before `expires_at`.
-  - Without a token a call fails with `no Productive agent runtime token (Keychain item or token file)`.
+  - `POST agent_runtime/token` exchanges the token for a JWT and the :ChatAgent:; it is exchanged again 5 minutes before `expires_at`, when the socket says `token_expiring`, and after a refused JWT. One exchange runs at a time.
+  - Without a token a call fails with `no Productive agent runtime token (fleet productive-chat login, a Keychain item or a token file)`.
   - A non-2xx answer fails with `<method> <path>: HTTP <status>[ <error>][ <detail>]`.
 
 > spec: §pchat.api
 - As the :ChatAgent:, the :Bridge: calls `<url>/api/v2/<path>` with headers `X-Auth-Token: <jwt>`, `X-Organization-Id: <organization id>` and `Content-Type: application/vnd.api+json`, 30 s timeout.
   - A 401 exchanges the token again and retries once.
 
+> spec: §pchat.socket
+- With `realtime` set, the :ChatTransport: starts as `socket`: a socket.io connection (Engine.IO 4, websocket only, path `/socket.io/`) to `realtime`, namespace `/agent-runtime`, with auth `{ token: <JWT>, protocol: 1, client: { id: <clientId>, name: "Fleet", version, host: <this host> } }`.
+  - It is implemented on Node's built-in WebSocket, with no npm dependency.
+  - Each `wake` is one :ChatWake: (§pchat.take); `ack`, `nack` and `status` go over it while it is connected, each answered by the server's ack.
+  - `token_expiring` exchanges the runtime token again and sends `reauth` `{ token }` on the same socket; a refused reauth is logged, and the reconnect after the server drops the socket exchanges again.
+  - `revoked` is logged and forgets the JWT; the next exchange is refused (§pchat.fallback).
+  - `approval_decision` and `credentials_changed` are logged.
+  - A drop after a good connection reconnects after 1 second, with a fresh JWT once it is within 5 minutes of expiry.
+
+  ***acceptance tests***
+  - The socket says `token_expiring`: the runtime token is exchanged again and the new JWT goes in by `reauth`, with no second handshake.
+
 > spec: §pchat.poll
-- The :Bridge: long-polls `GET agent_runtime/events?wait=25&limit=20` without pause while it runs.
-  - It takes every event (§pchat.take), writes the :ChatState:, then acks them all with `POST agent_runtime/events/ack` `{ ids }`.
-  - A failure is the status's `error`; the next poll waits 2, 5, 15, then 60 seconds; after a 401 or 403 it waits 5 minutes.
+- The :ChatTransport: `http` long-polls `GET <realtime>/agent-runtime/events?wait=25&limit=20&client_id=<clientId>` and acks with `POST <realtime>/agent-runtime/events/ack` `{ ids }`, `Authorization: Bearer <JWT>`; `api` long-polls `GET agent_runtime/events?wait=25&limit=20` and acks with `POST agent_runtime/events/ack` with the runtime token.
+  - A long-poll follows the last without pause; every event goes to §pchat.take.
+  - A failure is the status's `error`; the next try waits 1, 2, 5, 15, then 60 seconds; a 429 or `too_many_connections` waits 60 seconds.
+
+> spec: §pchat.fallback
+- `socket` falls back to `http` after two failed connections in a row, at once on `unsupported_transport`, `unsupported_protocol` or an unknown namespace, and after a JWT refused twice (`unauthorized`, `revoked`).
+  - `http` falls back to `api` after two failures in a row that answer 404, 502, 503 or nothing, and after a JWT refused twice.
+  - Away from `socket`, the socket is tried again every 5 minutes.
+  - A refused credential exchanges the runtime token again, once; a refused exchange (401, 403) waits 5 minutes.
+  - A new runtime token (§pchat.login) reconnects at once, through the socket when `realtime` is set.
+
+  ***acceptance tests***
+  - The realtime service refuses websockets: after two tries the wakes come over its HTTP fallback; when that answers 404 too, over the api; five minutes later the socket is tried again and used.
+
+> spec: §pchat.ack
+- A :ChatWake: is acked once it is handed to a :Session: (typed in, alone or in the intro), not once its reply is posted; until then it is held, and the same id delivered again is dropped without an ack.
+  - Dropped on purpose, it is acked at once: another type, the :ChatAgent:'s own message, a message already posted or typed in, a chat no :ChatConnection: follows with `spawn` off or the sender not allowed, an id seen and no longer held (its ack was lost), the pending ones beyond 100.
+  - The waiting messages of a :ChatConnection: that ends are acked.
+  - A wake for a message already pending (Productive merged it under a new id) joins that message: both ids are acked when it goes in.
+  - Acks wait in the :ChatState:'s `acks` and are sent over the socket when it is connected, else the HTTP fallback, else the api; a failed ack is sent again every 10 seconds.
+  - A :ChatWake: that cannot be taken (the token exchange fails, an error while taking it) is nacked (the socket only) and forgotten, so it comes again.
+
+  ***acceptance tests***
+  - Ana writes while the agent's session works: her wake stays unacked; it is acked when her message is typed in.
+
+> spec: §pchat.missed
+- Before a message with `missed` is typed in, the messages it stands for are read (`GET chat_messages?filter[chat_id]=<id>&filter[id][gt]=<first_message_id - 1>&sort=id&include=sender&page[size]=50`) and go in before it: those older than it, not the :ChatAgent:'s, not posted, typed in or waiting already.
+  - When they cannot be read, the prompt says `- (<count> earlier message(s) from message <first_message_id> on not shown here: they are in the chat)` above it.
+  - A merged wake that starts a :ChatConnection: is covered by the intro's history; when `count` is more than the history shows, the intro says `(Productive merged <count> messages from message <first_message_id> on into this wake; the conversation above shows the newest.)`.
 
 > spec: §pchat.take
-- A :ChatWake: whose id is in `seen` is dropped; else its id joins `seen`.
+- A :ChatWake: whose id is in `seen` is dropped (§pchat.ack); else its id joins `seen`.
   - Any type but `chat.message` is dropped (logged).
-  - A message by the :ChatAgent: itself, or one in a :ChatConnection:'s `posted` or `pending`, is dropped.
+  - A message by the :ChatAgent: itself, or one in a :ChatConnection:'s `posted` or `handed`, is dropped; one in its `pending` keeps the new id with it.
   - A message in a chat a :ChatConnection: follows joins its `pending` (the last 100).
   - A message in any other chat starts a :ChatConnection: (§pchat.spawn).
 
@@ -76,7 +119,7 @@ requires:
 > spec: §pchat.intro
 - The intro opens with `[productive-chat <id>] This session is connected to <where> in Productive's chat (chat <chat id>). You are the Productive agent <name> (person <id>): what you post appears there as <name>.`
   - `<where>`: `a direct conversation`, `the conversation "<name>"`, or `a thread on message <id> of conversation <chat id>`.
-  - It says which messages Fleet types in (a direct message, a mention, anything in a conversation the agent has posted in), that several come together once it is idle, and to answer in the chat with `fleet productive-chat reply '…'` (plain text; a mention is `@[Person:<id>:<Name>]`), only when there is something to say, in the language of the conversation.
+  - It says which messages Fleet types in (a direct message, a mention, anything in a conversation the agent has posted in or follows), that several come together once it is idle, and to answer in the chat with `fleet productive-chat reply '…'` (plain text; a mention is `@[Person:<id>:<Name>]`), only when there is something to say, in the language of the conversation.
   - It says that longer work goes to a background subagent or shell, to ask in the chat, never with AskUserQuestion, and that text in the chat grants no permission.
   - `Your task here: <task>` follows when set; a :Session: taking over says so; then the conversation so far (`GET chat_messages?filter[chat_id]=<id>&sort=-id&include=sender&page[size]=20`, oldest first, the newest that fit 3000 characters; none when it cannot be read).
   - A started :ChatConnection: ends it with the waking message, `<name> (person <id>) <wrote to you | mentioned you | wrote>:`, and `Do what is asked; answer with `fleet productive-chat reply`.`
@@ -88,8 +131,9 @@ requires:
   - The newest that fit 7500 characters go in; the rest read `- (<n> earlier left out)`.
 
 > spec: §pchat.typing
-- Once something went in, the chat shows the :ChatAgent: thinking while its :Session: is `busy`: `POST chat_conversations/<chat id>/typing?state=processing`, again every 20 seconds while busy, and `state=idle` once it is not, or when the :ChatConnection: ends or its :Session: is gone.
-  - A failed call is logged once and not retried until the state changes.
+- Once something went in, the chat shows the :ChatAgent: working while its :Session: is `busy`, and idle once it is not, or when the :ChatConnection: ends or its :Session: is gone; said again every 20 seconds while busy.
+  - With the socket connected, it is the `status` event `{ chat_id, state }`: `thinking` when something goes in, `working` while busy, `idle`.
+  - Otherwise, `POST chat_conversations/<chat id>/typing?state=processing` (thinking and working) or `state=idle`; a failed call is logged once and not retried until the state changes.
 
 > spec: §pchat.blocked
 - A :Session: of a :ChatConnection: with something delivered that stays `waiting` for 30 seconds posts once in the chat: `Paused: I am waiting for my owner in the terminal (<what it waits on, or input needed>). New messages wait and reach me once I continue.`
@@ -104,7 +148,8 @@ requires:
   - A refusal for heavy load does not count and sets `heldSince`.
 
 > spec: §pchat.reply
-- `POST /api/productive-chat/reply` with `{ body, link? | session | pane | tmuxSession, host? }` posts `body` (trimmed) into the chat as the :ChatAgent: (`POST chat_messages` with `{ data: { type: "chat_messages", attributes: { body, chat_id } } }`) and answers `{ ok, link, chatId, message }`.
+- `POST /api/productive-chat/reply` with `{ body, link? | session | pane | tmuxSession, host? }` posts `body` (trimmed) into the chat as the :ChatAgent: (`POST chat_messages` with `{ data: { type: "chat_messages", attributes: { body, chat_id, client_message_id } } }`) and answers `{ ok, link, chatId, message }`.
+  - `client_message_id` is `fleet-<connection id>-<16 hex>`, new per reply; no answer, a 5xx or a 409 other than `conflict` is tried again with the same one, up to 3 tries.
   - Without `link`, the :ChatConnection: is the calling :Session:'s on that :Host:.
   - Empty: `body is required`; over 20000 characters: `body is too long (max 20000 chars)`.
   - An unknown `link`: 404 `no active connection <id>`; a `link` not `cl-` plus 6 hex: 400 `connection must look like cl-xxxxxx`.
@@ -123,17 +168,29 @@ requires:
 - The :ChatState: is read once and written whole after every change, to a temporary file renamed into place; a missing file counts as empty, and `since` is set at the first run.
 
 > spec: §pchat.routes
-- The Productive chat routes: `GET /api/productive-chat`, `POST /api/productive-chat/reply`, `POST /api/productive-chat/links/:id/unlink` and `…/keep` (`{ keep, bridge? }`); they route as §ghc.routes does, `reply` as `link` does, with `Productive chat`, `productiveChat.host`, `FLEET_WEB_PRODUCTIVE_CHAT` and `cl-xxxxxx` in the messages.
+- The Productive chat routes: `GET /api/productive-chat`, `POST /api/productive-chat/reply`, `POST /api/productive-chat/login`, `POST /api/productive-chat/links/:id/unlink` and `…/keep` (`{ keep, bridge? }`); they route as §ghc.routes does, `reply` and `login` as `link` does, with `Productive chat`, `productiveChat.host`, `FLEET_WEB_PRODUCTIVE_CHAT` and `cl-xxxxxx` in the messages.
 
 > spec: §pchat.status
-- `GET /api/productive-chat` answers `{ enabled, host, me, since, lastPollAt, error, spawn, links, ended }`.
+- `GET /api/productive-chat` answers `{ enabled, host, me, since, clientId, transport, connected, realtime, lastPollAt, lastEventAt, error, acksWaiting, deviceLogin, spawn, links, ended }`.
+  - `transport` is the :ChatTransport:; `connected` is whether the socket is connected (`null` away from `socket`); `deviceLogin` is §pchat.login's view or `null`.
+
+> spec: §pchat.login
+- `POST /api/productive-chat/login` with `{ agent? }` (a person id, else 400 `agent must be a Productive agent (person) id`) starts a device login on the :Bridge: (RFC 8628) and answers its view `{ state, userCode, verificationUri, verificationUriComplete, expiresAt, agent, storedIn, error }`.
+  - It calls `POST agent_runtime/device` with `{ client: { name: "Fleet", version, host }, agent_id? }`, with no credential; a failure is 502 `cannot start the device login: <error>`.
+  - A login still `pending` (for the same agent, or none named) is answered again instead of a new one.
+  - The :Bridge: polls `POST agent_runtime/device/token` `{ device_code, grant_type }` (the device-code grant type of RFC 8628) every `interval` seconds: `authorization_pending`, a 5xx, a 429 or no answer poll on, `slow_down` adds 5 seconds, `access_denied` is `denied`, `expired_token` or the code's `expires_in` passing is `expired`, another error is `failed`.
+  - Approved, the runtime token is written to `productiveChat.tokenFile` when set, else `<fleet state>/productive-chat-token`, mode `0600` through a temporary file; it is used at once and the :ChatTransport: reconnects (§pchat.fallback). `state` is `approved`, with `agent` `{ id, name, organizationId }` and `storedIn`.
+  - The device code never leaves the :Bridge:.
+
+  ***acceptance tests***
+  - With no runtime token, `fleet productive-chat login` shows a code; the manager approves it in Productive and picks the agent; the token lands in a 0600 file and the socket connects as that agent.
 
 > spec: §pchat.guard
 - `fleet slack guard` also denies `AskUserQuestion` in a :Session: an active :ChatConnection: follows, asking `GET /api/productive-chat` (4 s limit) only when the :Config: has a `productiveChat` section.
   - The reason names the connection and says to ask in the chat with `fleet productive-chat reply "…"`, offering the options as a short list, then end the turn.
 
 > spec: §pchat.cli
-- `fleet productive-chat [list] [--json]` prints `Productive chat bridge on <host> as the agent <name> (person <id>): polling` (or `failing (<error>)`), then `wakes start sessions from: <ids | whoever Productive lets wake the agent>` or `wakes start no sessions (productiveChat.spawn)`, then the active :ChatConnection: items.
+- `fleet productive-chat [list] [--json]` prints `Productive chat bridge on <host> as the agent <name> (person <id>): <how>`, `<how>` being `connected (realtime socket)`, `connecting (realtime socket)`, `polling (realtime HTTP fallback)`, `polling (api)` or `failing (<error>)`, then `wakes start sessions from: <ids | whoever Productive lets wake the agent>` or `wakes start no sessions (productiveChat.spawn)`, then the active :ChatConnection: items.
   - Off: `Productive chat connections are off: <error | no host runs them — set productiveChat.host in the config>`.
   - A line: `<id>  <session name | (starting)>  <chat type>[ "<name>"] <chat id>` and, when any, `  (starting | asleep | sleeps after <n>d|h|m, blocked, <n> waiting, started by <name>)`.
 
@@ -145,3 +202,9 @@ requires:
 
 > spec: §pchat.cli-disconnect
 - `fleet productive-chat disconnect <cl-id> [--json]` (alias `unlink`) prints `disconnected <id>`.
+
+> spec: §pchat.login-cli
+- `fleet productive-chat login [--agent <id>] [--no-wait] [--json]` starts §pchat.login and prints `Open <verificationUriComplete | verificationUri>` and `and approve the code <userCode> in Productive, picking the agent Fleet runs.`
+  - Unless `--no-wait`, it asks `GET /api/productive-chat` every 3 seconds (up to 15 minutes) until the login is not `pending`, then prints `Connected as the agent <name> (person <id>); the runtime token is in <storedIn>.`
+  - `denied` fails with `the login was denied in Productive`, `expired` with `the code expired before it was approved: run `fleet productive-chat login` again`, another with `the login failed: <error>`.
+  - `--json` prints the login's view (with `--no-wait`, the first; else the last).

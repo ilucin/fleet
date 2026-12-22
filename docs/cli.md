@@ -353,34 +353,43 @@ within a few seconds; the rest needs a restart of the web server.
 ### Productive chat connections
 
 A session is a Productive chat agent: an agent Productive runs on an external runtime, with Fleet as
-that runtime. Productive queues the agent's wakes (a direct message to it, a mention, anything in a
-conversation it has posted in; only from the people Productive lets start it); the bridge pulls
-them and types them into a session, one per chat (a DM, a channel or a thread), and the session
-answers with `fleet productive-chat reply`, which posts as the agent.
+that runtime (Productive's external agent runtime contract, v1). Productive queues the agent's wakes
+(a direct message to it, a mention, anything in a conversation it has posted in or follows; only
+from the people it is shared with); the bridge receives them and types them into a session, one per
+chat (a DM, a channel or a thread), and the session answers with `fleet productive-chat reply`, which
+posts as the agent.
 
 | Command | What |
 |---|---|
-| `fleet productive-chat [list] [--json]` | the bridge (its agent, polling or failing, who may start sessions) and the active connections |
+| `fleet productive-chat [list] [--json]` | the bridge (its agent, how wakes arrive or why it fails, who may start sessions) and the active connections |
+| `fleet productive-chat login [--agent <id>] [--no-wait] [--json]` | connect the bridge to an agent without copying a token: shows a code to approve in Productive (where the agent's manager picks the agent), waits, and stores the runtime token on the bridge's host (mode 0600) |
 | `fleet productive-chat reply <text \| -> [--file <path>] [--link <cl-xxxxxx>] [--session <target>] [--json]` | post a message in the connected chat (default: this session's connection) as the agent. Plain text; `@[Person:<id>:<Name>]` mentions someone. `-` or no text: read stdin |
 | `fleet productive-chat disconnect <cl-xxxxxx>` | end a connection now; a later message in that chat starts a new one |
 
 How it works ([spec](../plain/internal/core/productive-chat-connections.plain)): one host's web
-server (`productiveChat.host`) long-polls Productive (`GET /api/v2/agent_runtime/events`, outbound
-only: no webhook, no public URL), keeps what came in its state file and acks it. A message in a chat
-no session follows starts a session there (named `chat-<chat id>`), with the conversation so far and
-the message as its first prompt; later messages wait until it is idle and go in together. While it
-works, the chat shows the agent as thinking. An idle session sleeps after its keep and the next
-message wakes it; one waiting on its owner in the terminal for a while says so in the chat, once.
-`fleet slack guard` also denies AskUserQuestion in a session connected to a chat.
+server (`productiveChat.host`) connects out to Productive's realtime service (a socket; no webhook,
+no public URL) and gets each wake the moment it is queued. When the socket cannot connect it
+long-polls the realtime service's HTTP fallback, and when that is missing too, the api's own
+long-poll; it tries the socket again every 5 minutes. The agent's JWT is renewed on the live socket
+before it expires. A wake is acked only once it is typed into a session, so one that arrives while
+the session works is delivered again after a restart; duplicates are dropped by id. A message in a
+chat no session follows starts a session there (named `chat-<chat id>`), with the conversation so
+far and the message as its first prompt; later messages wait until it is idle and go in together,
+with the messages Productive merged into one wake read from the chat. While it works, the chat
+shows the agent's working status. An idle session sleeps after its keep and the next message wakes
+it; one waiting on its owner in the terminal for a while says so in the chat, once. `fleet slack
+guard` also denies AskUserQuestion in a session connected to a chat.
 
 Config (`fleet config set productiveChat '{"host":"<host>","spawn":{"dir":"~/work","model":"opus","keep":"1d"}}'`):
-`url` the Productive API (default `https://api.productive.io`); the agent's runtime token (`prt_…`,
-made in Productive by the agent's manager) in a Keychain item (`productiveChat.keychain`, its
+`url` the Productive API (default `https://api.productive.io`); `realtime` its realtime service
+(default `https://realtime.productive.io` with the default `url`, else none; `false`: the api's
+long-poll only); the agent's runtime token (`prt_…`) from `fleet productive-chat login`, or made in
+Productive by the agent's manager and kept in a Keychain item (`productiveChat.keychain`, its
 service name, default `PRODUCTIVE_AGENT_RUNTIME_TOKEN`) or a file (`productiveChat.tokenFile`,
-mode 0600); `spawn` unset starts sessions with the defaults, `false` starts none,
-`spawn.from` (person ids, or `"anyone"`) narrows who may start one below what Productive allows.
-One host per agent: two bridges with one token would split its events. `productiveChat.spawn`
-applies within a few seconds; the rest needs a restart of the web server.
+mode 0600; a login writes there when it is set); `spawn` unset starts sessions with the defaults,
+`false` starts none, `spawn.from` (person ids, or `"anyone"`) narrows who may start one below what
+Productive allows. Several bridges with one agent split its wakes (each goes to one of them).
+`productiveChat.spawn` applies within a few seconds; the rest needs a restart of the web server.
 
 ### Briefs
 

@@ -251,15 +251,21 @@ boundaries: [crates/*, crates/fleet/src/*, web/*, "!web/tests", "!web/bin", "!we
   - evidence: web/lib/productive.mjs
   - tags: nocontract
 
-- :Bridges: calls :Api: — the wakes of a Productive chat agent (long-poll, ack) and its chat messages and thinking indicator
+- :Bridges: calls :Api: — a Productive chat agent's token exchange and device login, its chat messages and history, the typing indicator, and its wakes by long-poll when the realtime service is out of reach
   - via: Productive external agent runtime API and REST API
   - contract: none
   - evidence: web/lib/productive-chat.mjs
   - tags: nocontract
 
+- :Bridges: calls :Realtime: — a Productive chat agent's wakes, acks and working status, over the `/agent-runtime` socket or its HTTP fallback
+  - via: socket.io (websocket) and HTTP, with the agent's runtime JWT
+  - contract: none
+  - evidence: web/lib/agent-runtime.mjs, web/lib/socketio.mjs
+  - tags: nocontract
+
 - :Bridges: uses :WebSessions: — types what happens in a connected thread, pull request or task into its session
 
-- :Cli: calls :WebApi: — `fleet slack`, `fleet github`, `fleet productive` and `fleet productive-chat` (connect, reply) through this machine's server
+- :Cli: calls :WebApi: — `fleet slack`, `fleet github`, `fleet productive` and `fleet productive-chat` (connect, reply, login) through this machine's server
   - via: HTTP to loopback (curl)
   - contract: none
   - evidence: crates/fleet/src/cli/slack.rs

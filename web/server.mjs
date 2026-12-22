@@ -52,7 +52,7 @@ import { SHARED_APP, SHARED_TOKEN_NAMES, createSharedRouter } from './lib/slack-
 import { createVerandaBridge, createVerandaClient } from './lib/veranda.mjs';
 import { createGithubBridge } from './lib/github.mjs';
 import { createProductiveApi, createProductiveBridge } from './lib/productive.mjs';
-import { createProductiveChatBridge, createRuntimeApi } from './lib/productive-chat.mjs';
+import { createProductiveChatBridge, createRuntimeApi, createRuntimeTokenStore } from './lib/productive-chat.mjs';
 import { fetchPeerHost, proxyToPeer, setPeerConnects, setPeerProxies, setPeerTokens, streamToPeer } from './lib/peers.mjs';
 import { createRelay } from './lib/relay.mjs';
 import { createDormant } from './lib/dormant.mjs';
@@ -540,15 +540,21 @@ const productive = config.productive.enabled
     })
   : null;
 // Productive chat connections: the bridge runs on the `productiveChat.host` server only, as the
-// Productive agent whose runtime token this host holds; it long-polls Productive (outbound only).
+// Productive agent whose runtime token this host holds; it connects out to Productive (a socket,
+// else a long-poll), never in.
+const productiveChatToken = createRuntimeTokenStore({
+  file: config.productiveChat.tokenFile,
+  loginFile: path.join(fleetStateDir(process.env), 'productive-chat-token'),
+  secret: createSecret({ file: config.productiveChat.tokenFile, service: config.productiveChat.keychain, run, minLength: 16, log }),
+  loginSecret: createSecret({ file: path.join(fleetStateDir(process.env), 'productive-chat-token'), minLength: 16, log }),
+});
 const productiveChat = config.productiveChat.enabled
   ? createProductiveChatBridge({
       settings: config.productiveChat,
       self: config.self,
-      runtime: createRuntimeApi({
-        base: config.productiveChat.url,
-        token: createSecret({ file: config.productiveChat.tokenFile, service: config.productiveChat.keychain, run, minLength: 16, log }),
-      }),
+      version: VERSION,
+      runtime: createRuntimeApi({ base: config.productiveChat.url, token: productiveChatToken.get }),
+      saveToken: productiveChatToken.save,
       listSessions: linkedSessions,
       send: sendToLinked,
       spawn: async (body) => {
@@ -1026,7 +1032,7 @@ servers[0].listen(config.port, addresses[0], () => {
   if (productiveChat) {
     productiveChat.start();
     const sp = config.productiveChat.spawn;
-    log(`[fleet-web] productive chat connections on (long-polling ${config.productiveChat.url} as the agent of this host's runtime token; wakes start sessions: ${sp ? (sp.from.length ? sp.from.join(', ') : 'whoever Productive lets wake the agent') : 'off'})`);
+    log(`[fleet-web] productive chat connections on (${config.productiveChat.realtime ? `the socket of ${config.productiveChat.realtime}, falling back to long-polls` : `long-polling ${config.productiveChat.url}`} as the agent of this host's runtime token; wakes start sessions: ${sp ? (sp.from.length ? sp.from.join(', ') : 'whoever Productive lets wake the agent') : 'off'})`);
   } else if (config.productiveChat.host) {
     log(`[fleet-web] productive chat connections: served by ${config.productiveChat.host}`);
   }
