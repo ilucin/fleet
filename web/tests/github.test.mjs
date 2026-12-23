@@ -529,6 +529,29 @@ test('an idle session sleeps after keep; the next event resumes it and is delive
   assert.deepEqual(s.gh.reactions, [`repos/${REPO}/issues/comments/300/reactions`]);
 });
 
+test('a slept session resumed by hand gets a full keep before it sleeps again', async () => {
+  const s = setup({ spawnCfg: { from: ['alex'], keep: 60 } });
+  await s.bridge.tick();
+  const pr = s.gh.pr(10, { requested: true });
+  pr.requests.push({ id: 'R1', at: s.at(1000), actor: 'alex' });
+  s.gh.notify(10, 'review_requested');
+  await s.tick();
+  await s.tick();
+  s.idle();
+  s.advance(61 * 60_000);
+  await s.tick();
+  assert.deepEqual(s.slept, [SID]);
+  // Restored by hand, not by the bridge: it stays idle until typed into.
+  s.sessions.push({ session_id: SID, tmux_session: 'back', name: 'back', status: 'idle' });
+  await s.tick();
+  await s.tick();
+  assert.deepEqual(s.slept, [SID], 'not put back to sleep right away');
+  assert.equal((await s.bridge.status()).links[0].asleep, false);
+  s.advance(61 * 60_000);
+  await s.tick();
+  assert.deepEqual(s.slept, [SID, SID], 'sleeps again after a full keep');
+});
+
 test('a session on another host that cannot be restored: two counted tries, then a new session on the bridge host takes over', async () => {
   const s = setup({ restoreFails: true });
   await s.bridge.tick();

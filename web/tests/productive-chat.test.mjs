@@ -289,6 +289,26 @@ test('an idle session sleeps after keep; the next message wakes it and goes in',
   assert.match(s.sent.at(-1).text, /are you there\?/);
 });
 
+test('a slept session resumed by hand gets a full keep before it sleeps again', async () => {
+  const s = setup({ keep: 60 });
+  await s.bridge._take([wakeEvent({ chat: '41' })]);
+  await s.tick();
+  await s.tick();
+  s.idle();
+  s.advance(61 * 60_000);
+  await s.tick();
+  assert.deepEqual(s.slept, [SID]);
+  // Restored by hand, not by the bridge: it stays idle until typed into.
+  s.sessions.push(...s.asleep.splice(0));
+  s.idle();
+  await s.tick();
+  await s.tick();
+  assert.deepEqual(s.slept, [SID], 'not put back to sleep right away');
+  s.advance(61 * 60_000);
+  await s.tick();
+  assert.deepEqual(s.slept, [SID, SID], 'sleeps again after a full keep');
+});
+
 test('a connection whose session cannot be restored is taken over by a new session with the history', async () => {
   const s = setup();
   await s.bridge._take([wakeEvent({ chat: '41' })]);
