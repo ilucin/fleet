@@ -1094,7 +1094,10 @@ export function createGithubBridge({ settings = {}, self = null, gh, listSession
           const name = s.name ?? s.title;
           if (name && name !== l.sessionName) l.sessionName = name;
           l.wakeTries = 0;
-          if (l.asleep) l.asleep = false;
+          if (l.asleep) {
+            l.asleep = false;
+            l.lastActive = now();
+          }
         }
         // Its host answered without it: asleep (slept, closed, relief, a reboot) until an event wakes it.
         if (!s && !l.asleep) {

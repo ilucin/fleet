@@ -99,7 +99,7 @@ exported_concepts:
 
 > spec: §slack.sleep
 - A :Bridge: puts the :Session: of an active :Connection: to sleep once it has been `idle` for its :ConnectionKeep: with nothing waiting for it.
-  - Idle time counts from the last activity: a delivery, a post through the :Connection:, or seeing the :Session: `busy` or `waiting`.
+  - Idle time counts from the last activity: a delivery, a post through the :Connection:, seeing the :Session: `busy` or `waiting`, or seeing it listed again while the :Connection: is `asleep` (a :Session: resumed by hand gets a full :ConnectionKeep:).
   - A :ConnectionKeep: of forever, a :Connection: already asleep or waking, or one with something to deliver is never put to sleep.
   - Sleep runs `fleet sleep <session id> --if-idle --reason asleep` on the :Session:'s :Host:: the :FleetCli: on :ThisHost:, else `POST /api/hosts/:host/sessions/:id/sleep` with `{ ifIdle: true, reason: "asleep" }` on that :Peer:.
   - The note says what wakes it: `Slack: a mention wakes it`, `GitHub: the next review event wakes it`, `Productive: the next comment wakes it`.

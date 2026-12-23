@@ -137,6 +137,7 @@ function setup({ spawnCfg = { from: ['alex@example.com'], keep: 24 * 60 }, start
   // Another host's sessions (a peer); null: it does not answer.
   const remote = { laptop: [] };
   const asleep = [];
+  const slept = [];
   const on = (host) => (!host || host === 'shed' ? sessions : remote[host]);
   const bridge = createProductiveBridge({
     settings: { org: '109', spawn: spawnCfg, ...(person ? { person: true } : {}) },
@@ -154,7 +155,11 @@ function setup({ spawnCfg = { from: ['alex@example.com'], keep: 24 * 60 }, start
       sessions.push({ session_id: SID, tmux_session: body.name, name: body.name, status: 'idle', handle: '%1' });
       return { name: body.name, tmuxSession: body.name };
     },
-    sleep: async () => {},
+    sleep: async (id) => {
+      slept.push(id);
+      const i = sessions.findIndex((x) => x.session_id === id);
+      if (i >= 0) asleep.push(...sessions.splice(i, 1));
+    },
     // A session that is asleep (`asleep`, set by the test) comes back; anything else is not dormant.
     restore: async (args) => {
       restored.push(args);
@@ -176,6 +181,8 @@ function setup({ spawnCfg = { from: ['alex@example.com'], keep: 24 * 60 }, start
     sent,
     spawned,
     restored,
+    asleep,
+    slept,
     advance: (ms) => {
       t += ms;
     },
@@ -206,6 +213,22 @@ async function linked(opts) {
   s.idle();
   return s;
 }
+
+test('a slept session resumed by hand gets a full keep before it sleeps again', async () => {
+  const s = await linked({ spawnCfg: { from: ['alex@example.com'], keep: 60 } });
+  s.advance(61 * 60_000);
+  await s.tick();
+  assert.deepEqual(s.slept, [SID]);
+  // Restored by hand, not by the bridge: it stays idle until typed into.
+  s.sessions.push(...s.asleep.splice(0));
+  s.idle();
+  await s.tick();
+  await s.tick();
+  assert.deepEqual(s.slept, [SID], 'not put back to sleep right away');
+  s.advance(61 * 60_000);
+  await s.tick();
+  assert.deepEqual(s.slept, [SID, SID], 'sleeps again after a full keep');
+});
 
 test('parseTaskRef: task URLs (any org, suffix) and bare ids; anything else is null', () => {
   assert.equal(parseTaskRef('https://app.productive.io/109-productive/tasks/21406702'), '21406702');
