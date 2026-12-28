@@ -12,6 +12,8 @@ import { sanitizeText } from './untrusted.mjs';
 
 export const STEWARD_NAME = 'inbox-steward';
 export const FIRST_PROMPT = 'You keep the inbox. Read CLAUDE.md, then ./api GET /inbox, and wait for digests.';
+/** §stew.bot: what is not allowed is refused, never asked: it reads other people's text. */
+export const STEWARD_COMMAND = 'claude --permission-mode dontAsk';
 /** §stew.tools */
 export const STEWARD_TOOLS = [
   'mcp__claude_ai_Slack__slack_search_public_and_private',
@@ -84,6 +86,8 @@ with \`[user]\`). You never talk to anyone else.
   - the same thing twice: \`./api POST /inbox/items/<id>/merge '{"into":<id>,"by":"steward"}'\`
   - the day's meetings: \`./api PUT /inbox/calendar '{"date":"YYYY-MM-DD","events":[{"start":<ms>,"end":<ms>,"title":"…"}]}'\`
   - history: \`./api GET '/inbox/changes?item=<id>'\`
+- Run one plain \`./api …\` per call, piped to \`jq\` at most. Other commands, loops, variables and
+  \`$(…)\` are refused, and so is every route outside \`/inbox\`.
 
 ## How you keep it
 - A thing that plainly asks the user to act (a direct question, a request, a review, a promise the
@@ -212,7 +216,7 @@ export function createSteward({ dir, config, settings, state, save = () => {}, f
     await fs.mkdir(path.join(dir, '.claude'), { recursive: true });
     await writeIfChanged(path.join(dir, 'CLAUDE.md'), stewardBrief(settings));
     await writeIfChanged(path.join(dir, '.claude', 'settings.json'), `${JSON.stringify(stewardSettings(), null, 2)}\n`);
-    await writeIfChanged(path.join(dir, 'api'), apiScript(apiBase(config), config.authKeychain, config.authTokenFile ?? null), 0o755);
+    await writeIfChanged(path.join(dir, 'api'), apiScript(apiBase(config), config.authKeychain, config.authTokenFile ?? null, { only: '/inbox' }), 0o755);
     real = await fs.realpath(dir).catch(() => dir);
   }
 
@@ -250,8 +254,8 @@ export function createSteward({ dir, config, settings, state, save = () => {}, f
   }
 
   /** §stew.bot: the recipe Fleet keeps running (an always-on bot). */
-  const recipe = () => ({ on: { always: {} }, dir, prompt: FIRST_PROMPT, harness: 'claude', model: settings.stewardModel, sessionName: STEWARD_NAME });
-  const sameRecipe = (b) => Boolean(b && b.on?.always && b.dir === dir && b.prompt?.inline === FIRST_PROMPT && b.harness === 'claude' && (b.model ?? null) === settings.stewardModel && b.sessionName === STEWARD_NAME);
+  const recipe = () => ({ on: { always: {} }, dir, prompt: FIRST_PROMPT, command: STEWARD_COMMAND, harness: 'claude', model: settings.stewardModel, sessionName: STEWARD_NAME });
+  const sameRecipe = (b) => Boolean(b && b.on?.always && b.dir === dir && b.prompt?.inline === FIRST_PROMPT && b.command === STEWARD_COMMAND && b.harness === 'claude' && (b.model ?? null) === settings.stewardModel && b.sessionName === STEWARD_NAME);
 
   /** §stew.bot: the workspace written, the bot's recipe in the config as the settings say. */
   async function ensure() {

@@ -5,12 +5,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 import {
   createSteward,
   digestDue,
   digestText,
   FIRST_PROMPT,
+  STEWARD_COMMAND,
   slackEventText,
   stewardBrief,
   stewardSettings,
@@ -76,6 +78,28 @@ test('§stew.digest-when: work time 10 min, outside 60, refresh at once, nothing
   assert.equal(digestDue({ pending: 1, lastDigestAt: TUE(20), now: TUE(20, 1), settings: s, backlog: true }), true, 'a cut digest: the rest at once');
 });
 
+test('§stew.workspace: the api helper reaches only /inbox', async () => {
+  const { s, dir } = rig({ live: false });
+  await s.ensure();
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'curl'), '#!/bin/sh\ncat >/dev/null\nfor a; do last="$a"; done\necho "$last"\n', { mode: 0o755 });
+  const api = (...args) => spawnSync(path.join(dir, 'api'), args, { cwd: dir, encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin` } });
+  for (const ok of ['/inbox', '/inbox/items', '/inbox/items/12/move', '/inbox/changes?item=12', '/inbox?day=2026-12-08']) {
+    const r = api('GET', ok);
+    assert.equal(r.status, 0, `${ok}: ${r.stderr}`);
+    assert.equal(r.stdout.trim(), `http://127.0.0.1:7777/api${ok}`);
+  }
+  for (const bad of ['/fleet', '/hosts/workstation/spawn', '/inboxes', '/inbox/../hosts', '/inbox/%2e%2e/hosts', '/inbox//hosts', '/inbox/\\..', '@evil', '/inbox/{a,b}', '/inbox/a b', '/inbox/a\n/b']) {
+    const r = api('POST', bad, '{}');
+    assert.equal(r.status, 3, bad);
+    assert.equal(r.stdout, '', bad);
+  }
+  assert.equal(api('-K/etc/x', '/inbox').status, 3);
+  assert.equal(api('POST', '/inbox/items', '@/etc/passwd').status, 3);
+  assert.equal(api('POST', '/inbox/items', '{"title":"a & b"}').status, 0);
+});
+
 function rig({ now = TUE(10), live = true, status = 'idle', listFails = null, bot: botOver = undefined, runFails = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-steward-'));
   const clock = { t: now };
@@ -102,7 +126,7 @@ function rig({ now = TUE(10), live = true, status = 'idle', listFails = null, bo
       },
       set: async (recipe) => {
         sets.push(recipe);
-        jobs.list = [{ name: STEWARD_NAME, enabled: recipe.enabled ?? true, dir: recipe.dir, on: recipe.on, harness: recipe.harness, model: recipe.model, prompt: { inline: recipe.prompt }, sessionName: recipe.sessionName, runs: [], live: [] }];
+        jobs.list = [{ name: STEWARD_NAME, enabled: recipe.enabled ?? true, dir: recipe.dir, on: recipe.on, command: recipe.command, harness: recipe.harness, model: recipe.model, prompt: { inline: recipe.prompt }, sessionName: recipe.sessionName, runs: [], live: [] }];
       },
       run: async () => {
         runs.push(clock.t);
@@ -145,7 +169,8 @@ test('§stew.identify: the bot\'s own session is the steward, never one it spawn
 test('§stew.bot: the workspace and an always-on bot recipe, rewritten only when it differs; a paused bot stays paused', async () => {
   const { s, sets, dir, jobs } = rig({ live: false });
   await s.tick();
-  assert.deepEqual(sets, [{ on: { always: {} }, dir, prompt: FIRST_PROMPT, harness: 'claude', model: 'opus', sessionName: STEWARD_NAME }]);
+  assert.deepEqual(sets, [{ on: { always: {} }, dir, prompt: FIRST_PROMPT, command: STEWARD_COMMAND, harness: 'claude', model: 'opus', sessionName: STEWARD_NAME }]);
+  assert.equal(STEWARD_COMMAND, 'claude --permission-mode dontAsk');
   assert.ok(fs.existsSync(path.join(dir, 'CLAUDE.md')));
   assert.equal(fs.statSync(path.join(dir, 'api')).mode & 0o777, 0o755);
   await s.tick();
@@ -163,7 +188,7 @@ test('§stew.bot: the workspace and an always-on bot recipe, rewritten only when
 test('§stew.response: a failed start of the bot, or a CLI that cannot list bots, is a failed steward', async () => {
   const failed = rig({ live: false, bot: { name: STEWARD_NAME, enabled: true, on: { always: {} }, dir: 'x', runs: [{ outcome: 'failed', reason: 'spawn is off on this host' }] } });
   failed.jobs.list[0].dir = failed.dir;
-  Object.assign(failed.jobs.list[0], { harness: 'claude', model: 'opus', prompt: { inline: FIRST_PROMPT }, sessionName: STEWARD_NAME });
+  Object.assign(failed.jobs.list[0], { command: STEWARD_COMMAND, harness: 'claude', model: 'opus', prompt: { inline: FIRST_PROMPT }, sessionName: STEWARD_NAME });
   await failed.s.tick();
   assert.equal(failed.sets.length, 0);
   assert.deepEqual([(await failed.s.response()).state, (await failed.s.response()).error], ['failed', 'spawn is off on this host']);

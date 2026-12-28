@@ -10,7 +10,7 @@ requires:
 ***definitions***
 
 - :StewardWorkspace: is the directory `${XDG_STATE_HOME:-~/.local/state}/fleet/inbox-steward` of the :InboxHost:, in which the steward runs.
-  - `CLAUDE.md`: its brief; `.claude/settings.json`: what it may and may not run; `api`: its helper for the :HttpApi:, the same as the operator's (§op.api-helper).
+  - `CLAUDE.md`: its brief; `.claude/settings.json`: what it may and may not run; `api`: its helper for the Inbox routes of the :HttpApi:, made as the operator's (§op.api-helper).
   - The :User:'s own additions go in `CLAUDE.local.md` and `.claude/settings.local.json`, which Fleet never writes.
 
 - :Steward: is the session of the bot `inbox-steward`: the one agent that keeps the :Ledger: of the Inbox, by digests and by what the :User: tells it.
@@ -24,7 +24,9 @@ requires:
 
 > spec: §stew.workspace
 - The :InboxHost:'s :WebServer: writes the :StewardWorkspace: at start and after each pass; a file is rewritten only when its content changed.
-  - `api` is the helper of §op.api-helper, mode `0755`.
+  - `api` is the helper of §op.api-helper, mode `0755`, that calls only `/inbox` and the paths under it.
+    - Any other path, and a path with `..`, `//`, `%`, a backslash or a character outside letters, digits and `/?=&_.,:-`, is refused with exit status 3 before the token is read.
+    - So is a method other than `GET`, `POST`, `PATCH`, `PUT` and `DELETE`, and a body that starts with `@`, which curl reads as a file name.
   - `.claude/settings.json` allows `Bash(./api:*)`, `Bash(date:*)` and `Bash(jq:*)` and the read-only Slack, Gmail and Google Calendar connector tools of §stew.tools without a prompt.
   - It denies `Edit`, `Write`, `WebFetch`, `WebSearch`, `Task`, `NotebookEdit` and every connector tool that sends, drafts, reacts, labels, trashes, creates, updates or deletes.
 
@@ -42,11 +44,13 @@ requires:
   - It gives each item a horizon, an effort and minutes, and keeps `today` in the order it would work in.
   - It answers the :User:'s messages in two or three plain sentences, in `language`, after making the changes they ask for.
   - It writes titles, whys and notes in `language`, and never sends, drafts or reacts anywhere.
+  - It runs one plain `./api` command per call, piped to `jq` at most.
   - The :User:'s `slackRules` and `scanRules`, when set, follow as their own rules, which win.
 
 > spec: §stew.bot
-- After each pass, the :InboxHost:'s :WebServer: keeps the bot `inbox-steward` in its :Config: as `{ on: { always: {} }, dir: <StewardWorkspace>, prompt, harness: "claude", model: <stewardModel>, sessionName: "inbox-steward" }`; the bots tick keeps its one session live (§bots.always).
+- After each pass, the :InboxHost:'s :WebServer: keeps the bot `inbox-steward` in its :Config: as `{ on: { always: {} }, dir: <StewardWorkspace>, prompt, command: "claude --permission-mode dontAsk", harness: "claude", model: <stewardModel>, sessionName: "inbox-steward" }`; the bots tick keeps its one session live (§bots.always).
   - `prompt` is `You keep the inbox. Read CLAUDE.md, then ./api GET /inbox, and wait for digests.`
+  - With that `command`, whatever `claude` launcher the :Config: names, a tool or command §stew.workspace does not allow is refused without a prompt.
   - It writes the recipe only when it differs; a paused bot stays paused.
   - A new `stewardModel` is used from the :Steward:'s next start.
   - A :Host: whose :WebServer: does not run the Inbox removes that bot when its `dir` is this host's :StewardWorkspace:, and ends its live sessions.
