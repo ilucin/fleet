@@ -417,8 +417,8 @@ function SettingsForm({ view, onSaved }: { view: HostLoadView; onSaved: (v: Host
       {view.defaults.relief != null ? (
         <label className="flex items-center gap-2 text-sm">
           <span className="min-w-0 flex-1">
-            Pause sessions while critical
-            <span className="block text-xs text-dimmer">Heaviest first (with what they left running), an idle one before a working one of about the same weight, until it recovers; never the operator, a resident bot, a stack lead or one waiting on you. Once it has recovered they come back by themselves, one at a time.</span>
+            Pause sessions while memory is critical
+            <span className="block text-xs text-dimmer">Heaviest first (with what they left running), an idle one before a working one (subagents and background shells count as work) of about the same weight, until it recovers; a busy CPU alone pauses none. Never the operator, a resident bot, a stack lead or one waiting on you. Once it has recovered they come back by themselves, one at a time.</span>
           </span>
           <Switch checked={form.relief !== false} onCheckedChange={(relief) => setForm({ ...form, relief })} />
         </label>
@@ -437,7 +437,7 @@ function SettingsForm({ view, onSaved }: { view: HostLoadView; onSaved: (v: Host
             'Only sessions from',
             form.reliefMinMb ?? view.defaults.reliefMinMb,
             (reliefMinMb) => setForm({ ...form, reliefMinMb: Math.round(reliefMinMb) }),
-            `MB when memory is short: a lighter one frees nothing worth its context (default ${view.defaults.reliefMinMb}; 0: any)`,
+            `MB: a lighter one frees nothing worth its context (default ${view.defaults.reliefMinMb}; 0: any)`,
             '50',
           )
         : null}

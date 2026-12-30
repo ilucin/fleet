@@ -50,16 +50,13 @@ test('planRelief: never the protected ones, nor one without a session id', () =>
   assert.deepEqual(r.pick.map((p) => p.id), ['ok']);
 });
 
-test('planRelief: a busy session only after reliefBusySeconds; CPU: the busiest one, one per round', () => {
+test('planRelief: a busy session only after reliefBusySeconds', () => {
   const sessions = [row('w1', 'busy'), row('w2', 'busy'), row('q', 'waiting')];
   const u = use([['w1', 500, 90], ['w2', 3000, 10]]);
   const early = planRelief({ verdict: crit(MEM), settings: S, sessions, use: u, now: 60 * 1000 });
   assert.equal(early.pick.length, 0, 'not yet');
   assert.match(early.why, /working/);
   assert.deepEqual(planRelief({ verdict: crit(MEM), settings: S, sessions, use: u, now: 180 * 1000 }).pick.map((p) => p.id), ['w2'], 'memory: the heaviest');
-  const cpu = { pressure: 'normal', freePct: 50, perCore: 6 };
-  const withIdle = [...sessions, row('i', 'idle')];
-  assert.deepEqual(planRelief({ verdict: crit(cpu), settings: S, sessions: withIdle, use: [...u, { id: 'i', rssMb: 5000, cpu: 0 }], now: 180 * 1000 }).pick.map((p) => p.id), ['w1'], 'CPU: the busiest; an idle one uses none');
   assert.equal(planRelief({ verdict: crit(MEM), settings: { ...S, reliefBusySeconds: 0 }, sessions, use: u, now: 1e9 }).pick.length, 0, '0: never busy ones');
 });
 
@@ -253,9 +250,24 @@ test('createRelief: an outgrown outside process goes first and alone; sessions w
   assert.deepEqual([restarted, slept], [['watchman'], ['x']], 'cooldown: the session this time');
 });
 
+test('§load.relief-sessions: only the CPU critical: no session goes, however long it lasts', () => {
+  const cpu = { pressure: 'normal', freePct: 60, perCore: 6 };
+  const r = planRelief({ verdict: crit(cpu), settings: S, sessions: [row('i', 'idle'), row('w', 'busy')], use: use([['i', 5000, 570], ['w', 5000, 570]]), now: 1e9 });
+  assert.deepEqual(r, { pick: [], why: 'cpu only' });
+});
+
+test('§load.relief-sessions: an idle session with subagents or background shells counts as working', () => {
+  const pick = (background, now) => planRelief({ verdict: crit(MEM), settings: S, sessions: [row('s', 'idle', { background })], use: use([['s', 5000]]), totalMb: 16384, now }).pick.map((p) => p.status);
+  for (const b of [{ agents: [{ id: 'a' }], shells: 0, waiting: [] }, { agents: [], shells: 1, waiting: [] }, { agents: [], shells: 0, waiting: [{ id: 'a' }] }]) {
+    assert.deepEqual(pick(b, 60 * 1000), [], 'not before reliefBusySeconds');
+    assert.deepEqual(pick(b, 180 * 1000), ['busy']);
+  }
+  for (const b of [null, undefined, { agents: [], shells: 0, waiting: [] }]) assert.deepEqual(pick(b, 0), ['idle']);
+});
+
 test('createRelief: a restored session that was working is told to go on; an idle one is not', async () => {
   let tm = 200 * 1000; // critical long enough for a working one
-  let sessions = [row('w', 'busy'), row('i', 'idle')];
+  let sessions = [row('w', 'idle', { background: { agents: [{ id: 'a' }], shells: 0, waiting: [] } }), row('i', 'idle')];
   const told = [];
   const r = createRelief({
     settings: () => S,
@@ -303,7 +315,9 @@ test('createRelief: orphaned browsers go before anything, all at once; sessions 
   orphans = [];
   t += RELIEF_EVERY_MS;
   await r.check(crit({ pressure: 'normal', freePct: 50, perCore: 6 }));
-  assert.deepEqual([killed.length, slept], [1, ['x']], 'none left: the sessions this time');
+  assert.deepEqual([killed.length, slept], [1, []], 'none left, but only the CPU is critical: no session goes');
+  await r.check(crit(MEM));
+  assert.deepEqual([killed.length, slept], [1, ['x']], 'memory: the sessions this time');
 });
 
 test('createRelief: reliefBrowserMinutes 0 leaves browsers be', async () => {

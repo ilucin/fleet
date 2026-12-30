@@ -1,11 +1,13 @@
 // Load relief (plain/internal/core/host-load.plain): while this host is `critical`, the web
 // server deactivates sessions (`fleet sleep`: the agent ends, the session stays resumable from
 // Inactive; what it left running in the background goes too) until it recovers, so a shed that
-// runs out of memory comes back by itself instead of freezing. The heaviest go first — memory
-// (footprint, with what the kernel compressed) when memory is short, CPU when only the load is —
-// and a light one is never touched: it frees nothing worth its lost context. An idle one is
-// preferred to a working one of about the same weight; a working one only once the host has been
-// critical for `reliefBusySeconds`. Unhurried: a round, then RELIEF_EVERY_MS to see what it freed.
+// runs out of memory comes back by itself instead of freezing. Only when memory is short: a busy CPU
+// slows the machine but does not take it down, so it costs no session its work. The heaviest go first
+// (footprint, with what the kernel compressed), and a light one is never touched: it frees nothing
+// worth its lost context. An idle one is preferred to a working one of about the same weight; a
+// working one only once the host has been critical for `reliefBusySeconds`. One whose main thread is
+// idle while its subagents or background shells run is working: they die with it.
+// Unhurried: a round, then RELIEF_EVERY_MS to see what it freed.
 // Before anything, orphaned automation browsers go: a headless or remote-debugging Chrome whose
 // launcher died (a crashed script, an ended session) at least `reliefBrowserMinutes` ago. No
 // session owns them, so they would never count against one, and nothing else would stop them.
@@ -28,8 +30,6 @@ import path from 'node:path';
 export const RELIEF_EVERY_MS = 2 * 60 * 1000;
 /** At most this many sessions per round (memory: as many as it takes to get back to `hot`). */
 export const RELIEF_MAX_PER_ROUND = 3;
-/** CPU-only critical: a session below this (% of one core) does not count as heavy. */
-export const RELIEF_MIN_CPU = 25;
 /** An idle session counts this much heavier than a working one of the same weight. */
 const IDLE_BONUS = 2;
 /** One relief brought back is left alone this long (no restore → critical → deactivate loop). */
@@ -68,6 +68,12 @@ export function planProcess({ verdict, settings: s, matched = [], acted = new Ma
   return list[0] ?? null;
 }
 
+/** `busy` too for an idle main thread with subagents or background shells running. */
+function workStatus(r) {
+  const b = r.background;
+  return r.status === 'idle' && (b?.agents?.length || b?.waiting?.length || b?.shells > 0) ? 'busy' : r.status;
+}
+
 /** Is the critical verdict about memory (deactivating heavy sessions frees it) or only CPU? */
 export function memoryBound(sample, s) {
   if (!sample) return false;
@@ -89,10 +95,9 @@ export function memoryBound(sample, s) {
 export function planRelief({ verdict, settings: s, sessions = [], use = [], protect = () => false, totalMb = 0, now = Date.now() }) {
   if (!s?.enabled || !s.relief) return { pick: [], why: 'off' };
   if (!verdict || verdict.override || verdict.state !== 'critical' || verdict.level !== 'critical') return { pick: [], why: 'not critical' };
+  if (!memoryBound(verdict.sample, s)) return { pick: [], why: 'cpu only' };
   const byId = new Map(use.map((u) => [u.id, u]));
-  const memory = memoryBound(verdict.sample, s);
-  const weight = (r) => (memory ? r.rssMb : r.cpu);
-  const min = memory ? (s.reliefMinMb ?? 0) : RELIEF_MIN_CPU;
+  const min = s.reliefMinMb ?? 0;
   const waited = now - (verdict.since ?? now);
   const busyOk = s.reliefBusySeconds > 0 && waited >= s.reliefBusySeconds * 1000;
   const rows = sessions
@@ -100,17 +105,16 @@ export function planRelief({ verdict, settings: s, sessions = [], use = [], prot
     .filter((r) => r.status === 'idle' || r.status === 'busy')
     .map((r) => {
       const u = byId.get(r.session_id);
-      return { id: r.session_id, name: r.name || r.title || r.tmux_session || r.session_id, status: r.status, rssMb: u?.rssMb ?? 0, cpu: u?.cpu ?? 0, pids: u?.pids ?? [], session: r };
+      return { id: r.session_id, name: r.name || r.title || r.tmux_session || r.session_id, status: workStatus(r), rssMb: u?.rssMb ?? 0, cpu: u?.cpu ?? 0, pids: u?.pids ?? [], session: r };
     })
-    .filter((r) => weight(r) >= min);
+    .filter((r) => r.rssMb >= min);
   const candidates = rows
     .filter((r) => r.status === 'idle' || busyOk)
-    .sort((a, b) => weight(b) * (b.status === 'idle' ? IDLE_BONUS : 1) - weight(a) * (a.status === 'idle' ? IDLE_BONUS : 1));
+    .sort((a, b) => b.rssMb * (b.status === 'idle' ? IDLE_BONUS : 1) - a.rssMb * (a.status === 'idle' ? IDLE_BONUS : 1));
   if (!candidates.length) {
     if (rows.length) return { pick: [], why: 'only working sessions are heavy; they wait' };
-    return { pick: [], why: memory ? `no session uses ${min} MB or more` : `no session uses ${min}% CPU or more` };
+    return { pick: [], why: `no session uses ${min} MB or more` };
   }
-  if (!memory) return { pick: [candidates[0]], why: 'CPU' };
   // Enough to get free memory back above the `hot` line (one at least, a few at most); at most
   // one working session per round, it loses the turn it was on.
   const free = verdict.sample?.freePct;
@@ -260,7 +264,7 @@ export function createRelief({ settings, listSessions, readUse, sleepSession, re
       if (!sessions.length) return [];
       const { pick, why } = planRelief({ verdict, settings: s, sessions, use, protect, totalMb, now: now() });
       if (!pick.length) {
-        if (why !== 'not critical' && why !== 'off') log(`[load] relief: nothing deactivated (${why})`);
+        if (!['not critical', 'off', 'cpu only'].includes(why)) log(`[load] relief: nothing deactivated (${why})`);
         return [];
       }
       last = now();

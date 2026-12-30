@@ -175,17 +175,20 @@ import:
 - A critical verdict is memory-bound when its sample has macOS pressure `critical`, `freePct` below `memory.critical`, or PSI `full` at or above `psi.critical`; otherwise it is CPU-only.
 
 > spec: §load.relief-sessions
-- A relief round with nothing else to do deactivates the heaviest :Session: items with `fleet sleep`, then ends what each left running.
-  - Weight is the :SessionWeight: memory when memory-bound, its CPU when CPU-only; an `idle` :Session: counts double.
-  - A :Session: below `reliefMinMb` MB (memory-bound) or 25 % CPU (CPU-only) is never picked.
+- When the critical is memory-bound, a relief round with nothing else to do deactivates the heaviest :Session: items with `fleet sleep`, then ends what each left running.
+  - A CPU-only critical deactivates no :Session:.
+  - An `idle` :Session: whose `background` has running or waiting subagents or background shells counts and is recorded as `busy`.
+  - Weight is the memory of the :SessionWeight:; an `idle` :Session: counts double.
+  - A :Session: below `reliefMinMb` MB is never picked.
   - Only `idle` :Session: items are picked until the verdict has been `critical` for `reliefBusySeconds`; then `busy` ones too, unless that is 0.
-  - CPU-only: one :Session: per round.
-  - Memory-bound: as many as it takes to free `(memory.hot − freePct) %` of the machine's memory, at least one and at most three, and at most one `busy` one.
+  - A round picks as many as it takes to free `(memory.hot − freePct) %` of the machine's memory, at least one and at most three, and at most one `busy` one.
   - Every process of its :SessionWeight: but the agent gets `SIGTERM` after the sleep; an iTerm :Session:'s tab is closed.
   - Each one is added to the :ReliefRecord: and recorded as `{ at, id, name, status, rssMb, cpu }`.
 
   ***acceptance tests***
   - Memory-bound critical at 3 % free on a 64 GB machine (memory.hot 10): idle sessions of 2.5 GB and 1.2 GB and a busy one of 4 GB, critical for 60 s. Relief deactivates the 2.5 GB one, then the 1.2 GB one; the busy one is left (before 180 s), and a 200 MB idle one is never picked.
+  - The same machine, with an idle session of 5 GB that runs three subagents: it is left before 180 s; deactivated after that, it is recorded as `busy` and gets the go-on prompt once restored (§load.restore).
+  - CPU-only critical at 6 × cores with 60 % memory free: no session is deactivated, however long it lasts.
 
 > spec: §load.relief-protected
 - Relief never deactivates the voice operator's :Session:, a resident bot's :Session: (`on.slack`), a stack's lead, a `waiting` :Session:, one without a session id or with a `pid-` id, or one relief restored in the last 15 minutes.

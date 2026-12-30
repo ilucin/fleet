@@ -37,7 +37,8 @@ export const DEFAULTS = {
   /** Hold new sessions while this many on the host are working (0: no cap). A rough backstop for
    * what the load average sees only minutes later (a stack starting siblings at once). */
   maxBusy: 10,
-  /** While critical, deactivate sessions until the host recovers (lib/relief.mjs). */
+  /** While critical, make room until the host recovers; sessions are deactivated only when memory is
+   * what is short (lib/relief.mjs). */
   relief: true,
   /** …a busy one only once it has been critical this long (0: never). */
   reliefBusySeconds: 180,
