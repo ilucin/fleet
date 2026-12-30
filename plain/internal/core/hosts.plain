@@ -157,11 +157,22 @@ exported_concepts:
 > spec: §hosts.fleet-merge
 - `GET /api/fleet` returns `{ self, hosts }`: :ThisHost:'s entry first, then one entry per :Peer: in :Config: order.
   - Each :Peer: entry comes from that :Peer:'s `GET /api/fleet?local=1`, with a 6-second limit; every :Session: row's `host` is the :Peer:'s name in this :Config:.
-  - A :Peer: that fails gives `{ "name", "ok": false, "error": "unreachable: <reason>", "sessions": [] }`, and the other entries are still returned.
+  - A :Peer: that fails, with no entry to keep (§hosts.hold), gives `{ "name", "ok": false, "error": "unreachable: <reason>", "sessions": [] }`, and the other entries are still returned.
   - `GET /api/fleet?local=1` returns only :ThisHost:'s entry.
 
   ***acceptance tests***
   - On `laptop` with peers `workstation` (answering, two :Session: items) and `box` (down), `GET /api/fleet` returns `laptop`, then `workstation` with two rows tagged `workstation`, then `box` with `ok: false` and an error starting `unreachable:`.
+
+> spec: §hosts.hold
+- In `GET /api/fleet` without `local=1`, a :Host: whose read fails keeps its last good entry for 2 minutes, so a :Host: under heavy load does not drop out of the list.
+  - The kept entry has `ok: true`, `stale: true`, the failure as `error`, and the `fetchedAt` and `sessions` of the last good read.
+  - It holds for a :Peer: and for :ThisHost:, whatever the failure.
+  - More than 2 minutes after the last good read, or with none since the :WebServer: started, the failed entry is returned.
+  - The next good read replaces it, without `stale`.
+  - `GET /api/fleet?local=1` returns the failed entry at once.
+
+  ***acceptance tests***
+  - `workstation` answered with two :Session: items, then times out: `GET /api/fleet` returns it with `ok: true`, `stale: true`, both items and an error starting `unreachable:`; after 2 minutes of timeouts it returns `ok: false` and no items.
 
 > spec: §hosts.proxy-once
 - A :HostRoute: for a :Peer: is proxied to that :Peer: once, with `local=1` added to its query; a request that carries `local=1` is never proxied again.

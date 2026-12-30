@@ -264,6 +264,8 @@ export interface Host {
   ok: boolean
   error?: string
   fetchedAt?: number
+  /** It missed the last reads: this is its last good entry (`fetchedAt`), `error` says why. Older servers omit it. */
+  stale?: boolean
   /** `false`: that host runs no agent sessions (config `spawn: false`) — offer no spawn there. Absent = it does. */
   spawn?: false
   spawnDirs?: SpawnDir[]

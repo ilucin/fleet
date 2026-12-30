@@ -75,7 +75,8 @@ function HostChip({
 }) {
   const [open, setOpen] = useState(false)
   const down = h.ok === false
-  const state = down ? 'unreachable' : `${count} session${count === 1 ? '' : 's'}${waiting ? `, ${waiting} waiting` : ''}`
+  const late = !down && h.stale === true
+  const state = down ? 'unreachable' : `${count} session${count === 1 ? '' : 's'}${waiting ? `, ${waiting} waiting` : ''}${late ? ', slow to answer' : ''}`
   const title = `${h.name}${isShared(h) ? ' (shared)' : ''}: ${state}\nClick: ${isShared(h) ? 'shared sheds' : 'my hosts'} · ⌘-click: only this host · ⇧-click: add · right-click: details & terminal`
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -93,6 +94,7 @@ function HostChip({
           className={cn(
             'relative flex h-7 items-center gap-1.5 rounded-md px-2 text-[0.6875rem] tabular-nums outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50',
             on ? 'bg-accent text-accent-foreground' : 'text-dimmer hover:text-foreground',
+            late && 'ring-1 ring-status-waiting/60 ring-inset',
             down && 'text-destructive ring-1 ring-destructive/60 ring-inset hover:text-destructive',
           )}
         >

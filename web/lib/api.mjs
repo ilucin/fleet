@@ -19,6 +19,7 @@ import {
   streamToPeer as defaultStreamToPeer,
   streamFromPeer as defaultStreamFromPeer,
 } from './peers.mjs';
+import { createHostHold } from './host-hold.mjs';
 import { createSnapshot } from './snapshot.mjs';
 import { DISABLED_GROUPS, LANES_OFF } from './grouping.mjs';
 import { DEFAULT_LANES, checkLanes, readLanes } from './lanes.mjs';
@@ -417,11 +418,12 @@ export function createApi({
 
   // `home`: a `~/…` path from the UI (the embed view's `dir`) is matched against the absolute
   // spawnDirs and session cwds.
+  const hold = createHostHold();
   async function buildFleet({ force = false } = {}) {
-    const selfHost = stampOperator({ ...(await fleet.localHost({ force })), ...spawnDirsInfo(), ...loadInfo(), home: os.homedir(), ...notesInfo(), ...uploadsInfo(), ...stacksInfo(), ...(await archInfo()) });
+    const selfHost = stampOperator({ ...hold(await fleet.localHost({ force })), ...spawnDirsInfo(), ...loadInfo(), home: os.homedir(), ...notesInfo(), ...uploadsInfo(), ...stacksInfo(), ...(await archInfo()) });
     const peerNames = Object.keys(config.peers);
     const peerHosts = await Promise.all(
-      peerNames.map((n) => fetchPeerHost(n, config.peers[n], { timeoutMs: peerFleetTimeoutMs })),
+      peerNames.map(async (n) => hold(await fetchPeerHost(n, config.peers[n], { timeoutMs: peerFleetTimeoutMs }))),
     );
     // Editor links are added per request (handleFleet): they depend on where the browser is.
     // A member of a stack homed on another host gets that stack on its row here.

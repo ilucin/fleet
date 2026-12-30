@@ -919,19 +919,25 @@ pub fn opening_prompts(s: &Session, n: usize) -> Vec<String> {
 /// The first `n` genuine user prompts of a Claude transcript: no slash commands, no
 /// `<…>`-wrapped injections, no interrupt markers.
 fn claude_prompts(cwd: &str, session_id: &str, n: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    let file = claude_home()
+    let path = claude_home()
         .join("projects")
         .join(encode_cwd(cwd))
         .join(format!("{session_id}.jsonl"));
-    let Ok(text) = std::fs::read_to_string(&file) else {
-        return out;
-    };
-    for line in text.lines().take(2000) {
+    std::fs::File::open(path)
+        .map(|f| prompts_in(std::io::BufReader::new(f), n))
+        .unwrap_or_default()
+}
+
+/// Reads line by line and stops at the `n`th prompt: `fleet list` asks this of every session on
+/// every poll, and a transcript can be hundreds of MB.
+fn prompts_in(reader: impl std::io::BufRead, n: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in reader.split(b'\n').map_while(Result::ok).take(2000) {
+        let line = String::from_utf8_lossy(&line);
         if !line.contains("\"type\":\"user\"") {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
         if v["message"]["role"] != "user" {
@@ -967,6 +973,35 @@ fn claude_prompts(cwd: &str, session_id: &str, n: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_prompts_are_read_without_reading_past_the_last_one() {
+        /// Fails the test when it is read: what follows the prompts must stay unread.
+        struct Unread;
+        impl std::io::Read for Unread {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("read past the last prompt")
+            }
+        }
+        let user = |t: &str| {
+            let v = serde_json::json!({"type": "user", "message": {"role": "user", "content": t}});
+            format!("{v}\n")
+        };
+        let head = [
+            user("<system>x</system>"),
+            user("/clear"),
+            user("fix it"),
+            user("and test"),
+        ]
+        .concat();
+        let read = |n| {
+            let r = std::io::Read::chain(head.as_bytes(), Unread);
+            prompts_in(std::io::BufReader::with_capacity(head.len(), r), n)
+        };
+        assert_eq!(read(1), ["fix it"]);
+        assert_eq!(read(2), ["fix it", "and test"]);
+        assert_eq!(prompts_in(head.as_bytes(), 9), ["fix it", "and test"]);
+    }
 
     // Without a screen to read (iTerm, a pane tmux would not capture), a pending escalated
     // command is taken as the approval prompt it almost always is.

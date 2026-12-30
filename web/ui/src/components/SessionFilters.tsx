@@ -169,7 +169,7 @@ function HostMenu({ list, trig, item, touch }: { list: SessionListState; trig: s
             className={item}
           >
             <HostDot host={h.name} shared={isShared(h)} />
-            <span className={cn(h.ok === false && 'text-destructive')}>{h.name}</span>
+            <span className={cn(h.ok === false ? 'text-destructive' : h.stale && 'text-status-waiting')}>{h.name}</span>
             <span className={count}>{h.ok === false ? '!' : (hostCounts.get(h.name) ?? 0)}</span>
           </DropdownMenuCheckboxItem>
         ))}

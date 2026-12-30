@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils'
  */
 export function HostCard({ host: h, self, now }: { host: Host; self: boolean; now: number }) {
   const down = h.ok === false
+  const late = !down && h.stale === true
   const checked = relTime(h.fetchedAt, now)
   const link = hostShellLink(h.name)
   const cmd = hostShellCommand(h.name)
@@ -25,14 +26,14 @@ export function HostCard({ host: h, self, now }: { host: Host; self: boolean; no
         <span className="font-semibold">{h.name}</span>
         {self ? <span className="text-xs text-dimmer">this server</span> : null}
         {h.shared ? <span className="text-xs text-dimmer">shared shed</span> : null}
-        <span className={cn('ml-auto text-xs font-medium', down ? 'text-destructive' : 'text-status-busy')}>{down ? 'Unreachable' : 'Connected'}</span>
+        <span className={cn('ml-auto text-xs font-medium', down ? 'text-destructive' : late ? 'text-status-waiting' : 'text-status-busy')}>{down ? 'Unreachable' : late ? 'Slow to answer' : 'Connected'}</span>
       </div>
       <div className="text-xs text-muted-foreground tabular-nums">
         {down ? 'No sessions from this host' : `${n} session${n === 1 ? '' : 's'}`}
         {checked ? ` · checked ${checked} ago` : ''}
       </div>
-      {down ? (
-        <div className="max-h-40 overflow-y-auto rounded-md bg-destructive/10 px-2 py-1.5 text-xs break-words text-destructive">
+      {down || late ? (
+        <div className={cn('max-h-40 overflow-y-auto rounded-md px-2 py-1.5 text-xs break-words', down ? 'bg-destructive/10 text-destructive' : 'bg-muted text-muted-foreground')}>
           {h.error?.replace(/^(unreachable:\s*)+/i, '') || 'no response'}
         </div>
       ) : null}

@@ -258,7 +258,7 @@ import:
   - With `laptop`, `workstation` and shared `shed`, ⌘-click on `workstation` shows only its sessions; Shift-click on `laptop` adds them and stores `mine`; a plain click on `shed` stores `shared`.
 
 > spec: §shell.host-card
-- A host card shows the name, `this server` for :ThisHost:, `shared shed`, `Connected` or `Unreachable`, the session count and `checked <age> ago`.
+- A host card shows the name, `this server` for :ThisHost:, `shared shed`, `Connected`, `Slow to answer` (an entry with `stale`, §hosts.hold) or `Unreachable`, the session count and `checked <age> ago`.
   - An unreachable :Host:'s card shows its error, else `no response`.
   - `Open terminal` opens `fleet://shell?host=<host>` in a :DesktopApp: that sets `data-host-shell="iterm"`.
   - Elsewhere `Copy tmux command` copies `fleet -H <host> new`.
